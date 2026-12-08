@@ -34,8 +34,6 @@
 #include "morphologywidget.h"
 #include "shapeinterpolationwidget.h"
 #include "snapshotwidget.h"
-#include "task/taskloginwidget.h"
-#include "task/taskmanagementwidget.h"
 #include "zoomwidget.h"
 #include "layerdialog.h"
 
@@ -45,7 +43,7 @@ struct WidgetContainer {
     WidgetContainer(QWidget * parent)
         : aboutDialog(parent), annotationWidget(parent), datasetBrowser(parent), datasetLoadWidget(parent), layerDialogWidget(parent)
         , preferencesWidget(parent), pythonInterpreterWidget(parent), pythonPropertyWidget(parent)
-        , historyWidget(parent), morphologyWidget(parent), shapeInterpolationWidget(parent), snapshotWidget(parent), taskManagementWidget(parent), zoomWidget(parent, &datasetLoadWidget)
+        , historyWidget(parent), morphologyWidget(parent), shapeInterpolationWidget(parent), snapshotWidget(parent), zoomWidget(parent, &datasetLoadWidget)
     {
         QObject::connect(&datasetLoadWidget, &DatasetLoadWidget::datasetSwitchZoomDefaults, &zoomWidget, &ZoomWidget::zoomDefaultsClicked);
         QObject::connect(&preferencesWidget.viewportTab.addArbVPCheckBox, &QCheckBox::toggled, &snapshotWidget.vpArbRadio, &QRadioButton::setVisible);
@@ -63,7 +61,6 @@ struct WidgetContainer {
     MorphologyWidget morphologyWidget;
     ShapeInterpolationWidget shapeInterpolationWidget;
     SnapshotWidget snapshotWidget;
-    TaskManagementWidget taskManagementWidget;
     ZoomWidget zoomWidget;
 
     void applyVisibility() {
@@ -82,7 +79,7 @@ struct WidgetContainer {
     }
 
     void hideAll() {
-        for (QWidget * widget : QVector<QWidget*>{&aboutDialog, &annotationWidget, &datasetBrowser, &layerDialogWidget, &preferencesWidget, &pythonPropertyWidget, &pythonInterpreterWidget, &historyWidget, &morphologyWidget, &shapeInterpolationWidget, &snapshotWidget, &taskManagementWidget, &zoomWidget}) {
+        for (QWidget * widget : QVector<QWidget*>{&aboutDialog, &annotationWidget, &datasetBrowser, &layerDialogWidget, &preferencesWidget, &pythonPropertyWidget, &pythonInterpreterWidget, &historyWidget, &morphologyWidget, &shapeInterpolationWidget, &snapshotWidget, &zoomWidget}) {
             widget->hide();
         }
     }

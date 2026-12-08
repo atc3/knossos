@@ -34,6 +34,7 @@
 #include "viewer.h"// Viewer::suspend
 
 #include <QApplication>
+#include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QHeaderView>
