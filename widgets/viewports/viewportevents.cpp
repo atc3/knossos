@@ -493,6 +493,13 @@ void ViewportOrtho::handleMouseButtonRight(const QMouseEvent *event) {
         if (state->viewerState->autoTracingMode != Recentering::Off) {
             if (viewportType == VIEWPORT_ARBITRARY) {
                 state->viewer->setPositionWithRecenteringAndRotation(clickedCoordinate);
+            } else if (Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_MergeTracing)) {
+                /* At once, not panned. Remote::process() animates anything closer than half
+                 * a supercube at the movement speed, which is the keyboard's speed too — so
+                 * the usual few-hundred-voxel hop to the next object took a second or more,
+                 * during which the next click could land on a moving view. In merge tracing
+                 * the click already says where you are going; the pan only delays it. */
+                state->viewer->jumpTo(clickedCoordinate);
             } else {
                 state->viewer->setPositionWithRecentering(clickedCoordinate);
             }

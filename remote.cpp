@@ -44,6 +44,7 @@ void Remote::process(const Coordinate & pos, bool rotate) {
     floatCoordinate deltaPos = pos - state->viewerState->currentPosition;
     const float jumpThreshold = 0.5f * Dataset::current().cubeShape.x * state->M * Dataset::current().magnification;//approximately inside sc WARNING
     if (deltaPos.length() > jumpThreshold) {
+        stop();// or a pan still under way would carry on from the new position
         state->viewer->setPosition(pos);
     } else if (pos != state->viewerState->currentPosition) {
         this->rotate = rotate;
@@ -54,6 +55,13 @@ void Remote::process(const Coordinate & pos, bool rotate) {
         state->viewer->userMoveClear();
         remoteWalk();
     }
+}
+
+void Remote::stop() {
+    timer.stop();
+    recenteringOffset = {};
+    targetPos = state->viewerState->currentPosition;
+    state->viewer->userMoveClear();
 }
 
 std::deque<floatCoordinate> Remote::getLastNodes() {

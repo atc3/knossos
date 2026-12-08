@@ -1003,6 +1003,11 @@ void Viewer::setPositionWithRecenteringAndRotation(const Coordinate &pos) {
     remote.process(pos, true);
 }
 
+void Viewer::jumpTo(const Coordinate & pos) {
+    remote.stop();
+    setPosition(pos, USERMOVE_NEUTRAL);
+}
+
 void Viewer::userMoveVoxels(const Coordinate & step, UserMoveType userMoveType, const floatCoordinate & viewportNormal) {
     auto & viewerState = *state->viewerState;
     boost::container::static_vector<ViewportOrtho*, 4> resliceVPs;

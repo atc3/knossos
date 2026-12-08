@@ -46,4 +46,6 @@ class Remote {
 public:
     Remote();
     void process(const Coordinate & pos, bool rotate = false);
+    // abandons a recentering pan in progress, for a move that has to land exactly where asked
+    void stop();
 };
