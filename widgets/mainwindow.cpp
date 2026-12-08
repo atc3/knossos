@@ -478,7 +478,6 @@ void MainWindow::createToolbars() {
     createToolToggleButton(widgetContainer.zoomWidget, ":/resources/icons/zoom.png", "Zoom");
     shapeInterpolationButton = createToolToggleButton(widgetContainer.shapeInterpolationWidget, ":/resources/icons/shapeinterpolation.png", "Shape Interpolation");
     createToolToggleButton(widgetContainer.snapshotWidget, ":/resources/icons/snapshot.png", "Snapshot");
-    createToolToggleButton(widgetContainer.taskManagementWidget, ":/resources/icons/tasks-management.png", "Task Management");
     defaultToolbar.addSeparator();
     createToolToggleButton(widgetContainer.pythonInterpreterWidget, ":/resources/icons/python.png", "Python Interpreter");
 
@@ -1324,7 +1323,6 @@ void MainWindow::createMenus() {
 
     auto windowMenu = menuBar()->addMenu("&Windows");
     windowMenu->addAction(QIcon{}, tr("Dataset Browser"), &widgetContainer.datasetBrowser, &DatasetBrowser::show);
-    windowMenu->addAction(QIcon(":/resources/icons/menubar/tasks-management.png"), tr("Task Management"), &widgetContainer.taskManagementWidget, &TaskManagementWidget::show);
     windowMenu->addAction(QIcon(":/resources/icons/layers.png"), tr("Layers"), &widgetContainer.layerDialogWidget, &LayerDialogWidget::show);
     windowMenu->addAction(QIcon(":/resources/icons/menubar/annotation.png"), tr("Annotation"), &widgetContainer.annotationWidget, &AnnotationWidget::show);
     windowMenu->addAction(QIcon(":/resources/icons/menubar/zoom.png"), tr("Zoom"), &widgetContainer.zoomWidget, &ZoomWidget::show);
@@ -2086,7 +2084,6 @@ void MainWindow::saveSettings() {
     settings.setValue(SEGMENTATION_ALIGN_CENTROIDS, ShapeInterpolation::singleton().centroidAlignment());
     settings.setValue(SEGMENTATION_FILL_ENCLOSED, Segmentation::singleton().fillEnclosedHoles);
     settings.setValue(VIEWPORT_LAYOUTS + '/' + "active", activeViewportLayout);
-    widgetContainer.taskManagementWidget.saveSettings();
     widgetContainer.zoomWidget.saveSettings();
 }
 

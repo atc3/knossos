@@ -41,7 +41,6 @@
         <file>resources/icons/menubar/save-annotation-as.png</file>
         <file>resources/icons/menubar/save-annotation.png</file>
         <file>resources/icons/menubar/snapshot.png</file>
-        <file>resources/icons/menubar/tasks-management.png</file>
         <file>resources/icons/menubar/trash.png</file>
         <file>resources/icons/menubar/zoom.png</file>
         <file>resources/icons/network-connect.png</file>
@@ -53,7 +52,6 @@
         <file>resources/icons/save-annotation.png</file>
         <file>resources/icons/snapshot.png</file>
         <file>resources/icons/system-shutdown.png</file>
-        <file>resources/icons/tasks-management.png</file>
         <file>resources/icons/text-x-readme.png</file>
         <file>resources/icons/warning_disabled_features.png</file>
         <file>resources/icons/zoom-original.png</file>

@@ -106,7 +106,6 @@ struct LoadingCursor {
 class MainWindow : public QMainWindow {
     const bool evilHack;
     Q_OBJECT
-    friend class TaskManagementWidget;
     friend class SkeletonProxy;
 
     QToolBar basicToolbar{"Basic Functionality"};
