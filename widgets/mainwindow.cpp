@@ -477,21 +477,14 @@ void MainWindow::createToolbars() {
     createToolToggleButton(widgetContainer.annotationWidget, ":/resources/icons/annotation.png", "Annotation");
     createToolToggleButton(widgetContainer.historyWidget, ":/resources/icons/history.png", "History");
     createToolToggleButton(widgetContainer.zoomWidget, ":/resources/icons/zoom.png", "Zoom");
-    shapeInterpolationButton = createToolToggleButton(widgetContainer.shapeInterpolationWidget, ":/resources/icons/shapeinterpolation.png", "Shape Interpolation");
     createToolToggleButton(widgetContainer.snapshotWidget, ":/resources/icons/snapshot.png", "Snapshot");
     defaultToolbar.addSeparator();
     createToolToggleButton(widgetContainer.pythonInterpreterWidget, ":/resources/icons/python.png", "Python Interpreter");
 
     defaultToolbar.addSeparator();
 
-    QObject::connect(&widgetContainer.shapeInterpolationWidget, &ShapeInterpolationWidget::acceptRequested, [this](){ shapeInterpolationAcceptAction->trigger(); });
-    QObject::connect(&widgetContainer.shapeInterpolationWidget, &ShapeInterpolationWidget::discardRequested, [this](){ shapeInterpolationDiscardAction->trigger(); });
-    QObject::connect(&widgetContainer.shapeInterpolationWidget, &ShapeInterpolationWidget::jumpToDepthRequested, [](const int depth){
-        auto & si = ShapeInterpolation::singleton();
-        auto pos = state->viewerState->currentPosition;
-        axisSet(pos, si.normalAxis(), depth);
-        state->viewer->setPosition(pos, USERMOVE_DRILL);
-    });
+    // queued: raised from the preview, which runs mid-paint
+    QObject::connect(&ShapeInterpolation::singleton(), &ShapeInterpolation::errorRaised, this, &MainWindow::warnShapeInterpolation, Qt::QueuedConnection);
 
     viewportLayoutButton = new QToolButton(this);
     viewportLayoutButton->setIcon(QIcon(":/resources/icons/viewportlayout.png"));
@@ -1896,10 +1889,6 @@ void MainWindow::setWorkMode(AnnotationMode workMode) {
                          shapeInterpolationDiscardAction, copySliceAction, pasteSliceAction}) {
         action->setVisible(shapeInterpolation);
         action->setEnabled(shapeInterpolation);// Return/Ctrl+P must not fire in other modes
-    }
-    shapeInterpolationButton->setVisible(shapeInterpolation);
-    if (!shapeInterpolation) {
-        widgetContainer.shapeInterpolationWidget.hide();
     }
     updateShapeInterpolationLabel();
     // `S` toggles shape interpolation only from the two painting modes it switches between;

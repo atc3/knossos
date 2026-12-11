@@ -37,7 +37,6 @@ const QString PREFERENCES_WIDGET = "preferences_widget";
 const QString PYTHON_PROPERTY_WIDGET = "pythonpropertywidget";
 const QString REDMINE_INTEGRATION = "redmine_integration";
 const QString SNAPSHOT_WIDGET = "snapshot_widget";
-const QString SHAPE_INTERPOLATION_WIDGET = "shape_interpolation_widget";
 const QString HISTORY_WIDGET = "history_widget";
 const QString VIEWPORT_LAYOUTS = "viewport_layouts";
 const QString SEGMENTATION_BRUSH_RADIUS = "segmentation_brush_radius";// nm, remembered across launches
