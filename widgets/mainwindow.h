@@ -184,7 +184,6 @@ class MainWindow : public QMainWindow {
     void refreshMagLockAction();
     QAction *undoAction{};
     QAction *redoAction{};
-    class QToolButton *shapeInterpolationButton{};
     // cell mode
     QAction *cytoAction{};
     QAction *plusNucAction{};

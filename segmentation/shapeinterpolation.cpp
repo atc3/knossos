@@ -603,6 +603,16 @@ void ShapeInterpolation::setPreviewEnabled(const bool enabled) {
     }
 }
 
+void ShapeInterpolation::reportError(const QString & message) {
+    error = message;
+    // the preview asks again on every repaint; say it once, and again only if it persists
+    if (message != lastRaised || !raisedClock.isValid() || raisedClock.elapsed() > 5000) {
+        lastRaised = message;
+        raisedClock.restart();
+        emit errorRaised(message);
+    }
+}
+
 const ShapeInterpolation::Interpolant * ShapeInterpolation::interpolantFor(const int z1, const int z2) {
     if (interpolantsGen != gen) {
         interpolants.clear();// any slice edit invalidates every distance transform
@@ -626,16 +636,16 @@ const ShapeInterpolation::Interpolant * ShapeInterpolation::interpolantFor(const
     const auto uSize = grid.uSize;
     const auto vSize = grid.vSize;
     if (uSize <= 0 || vSize <= 0) {
-        error = QObject::tr("Shape interpolation: empty region.");
+        reportError(QObject::tr("Shape interpolation: empty region."));
         return nullptr;
     }
     const auto pixels = static_cast<std::size_t>(uSize) * vSize;
     if (pixels > MAX_PIXELS) {
         // the useful remedy is a coarser magnification, which divides the grid by the mag
         // on both axes; splitting the run does not help, since the width is what bites
-        error = QObject::tr("Shape interpolation: slices %1 and %2 together span %3×%4 mask pixels, over the %5×%5 limit. "
+        reportError(QObject::tr("Shape interpolation: slices %1 and %2 together span %3×%4 mask pixels, over the %5×%5 limit. "
                             "Work at a coarser magnification, or trace this object in narrower pieces.")
-                    .arg(z1).arg(z2).arg(uSize).arg(vSize).arg(4096);
+                    .arg(z1).arg(z2).arg(uSize).arg(vSize).arg(4096));
         return nullptr;
     }
 
@@ -1321,9 +1331,9 @@ bool ShapeInterpolation::buildCrossSection(const int fixedAxis, const int fixedC
          * held, and building it would recompute the whole chain on every pan of either
          * perpendicular view — the freeze this guard exists to prevent. The preview in the
          * plane being painted is per depth and unaffected, and so is the commit. */
-        error = QObject::tr("Shape interpolation: this chain is too large to preview across slices "
+        reportError(QObject::tr("Shape interpolation: this chain is too large to preview across slices "
                             "(about %1 MiB of distance transforms). The preview in the painting plane, "
-                            "and accepting, still work.").arg((chainFloats * sizeof(float)) >> 20);
+                            "and accepting, still work.").arg((chainFloats * sizeof(float)) >> 20));
         return false;
     }
     for (const auto & [depth, slice] : slices) {
@@ -1339,7 +1349,7 @@ bool ShapeInterpolation::buildCrossSection(const int fixedAxis, const int fixedC
     const auto aSize = (std::rbegin(slices)->first - aMin) / aStep + 1;
     const auto wSize = (wMax - wMin) / wStep;
     if (static_cast<std::size_t>(aSize) * wSize > MAX_PIXELS) {
-        error = QObject::tr("Shape interpolation: the cross-section of this chain is too large to preview.");
+        reportError(QObject::tr("Shape interpolation: the cross-section of this chain is too large to preview."));
         return false;
     }
 

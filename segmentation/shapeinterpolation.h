@@ -27,6 +27,7 @@
 #include "segmentation/planarwrite.h"
 #include "segmentation/sislice.h"
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QString>
 #include <QTimer>
@@ -247,6 +248,10 @@ public:
 
 signals:
     void changed();
+    /* A problem worth telling the user about, e.g. a chain too large to preview. Raised
+     * from the preview path, which runs while painting, so connect it queued; repeats of the
+     * same message are held back for a few seconds. */
+    void errorRaised(const QString & message);
     void alignmentChanged(ShapeInterpolation::Alignment mode);
 
 private:
@@ -369,6 +374,9 @@ private:
     bool preview{true};
     std::uint64_t gen{1};
     QString error;
+    QString lastRaised;
+    QElapsedTimer raisedClock;
+    void reportError(const QString & message);
 };
 
 /* Magnification index to the number KNOSSOS shows. PyKnossos datasets number their mags
