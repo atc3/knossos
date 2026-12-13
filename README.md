@@ -49,6 +49,11 @@ An **Inventory** tab in the annotation window lists every object in the segmenta
 - The radius is a physical distance, so on anisotropic data it reaches further in-plane than through sections; the panel shows the reach per axis.
 - Fragments of a merged object grow as themselves. Works over a region about the crosshair. Ported from Paintera's algorithm.
 
+### Relabel by intensity (experimental)
+- **Action ▸ Relabel by Intensity…** gives the voxels of the selected object that are brighter (or darker) than a threshold in an image layer another label: a new object, an id you enter, or background. One undo step; the original object stays selected so you can try another threshold.
+- The threshold is the raw 8-bit intensity as stored, not as drawn, so contrast and bias in Layers don't change what it means. **Preview** reports the object's intensity distribution and how many voxels would change, updating live as the threshold moves; **Suggest** picks the Otsu split.
+- Works over a region about the crosshair (up to 512³ voxels) and waits until both the segmentation and the image blocks there are loaded.
+
 ### Datasets and loading
 - **Neuroglancer precomputed segmentations** (`ServerFormat = 'precomputed'` in a `.k.toml`): sharded and unsharded, `compressed_segmentation` and raw, uint64. Volumes the reader cannot handle yet (other data types, gzip shards, a non-zero `voxel_offset`) are refused with the reason rather than shown wrong.
 - **Google Cloud Storage** datasets load (they were mistaken for Brainmaps volumes, and sent auth requests GCS does not answer).

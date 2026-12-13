@@ -150,6 +150,12 @@ void Segmentation::createAndSelectObject(const Coordinate & position, const QStr
     selectObject(newObject);
 }
 
+Segmentation::Object & Segmentation::createObjectForSubobject(const std::uint64_t subobjectId, const Coordinate & location) {
+    auto & object = createObjectFromSubobjectId(subobjectId, location);
+    object.immutable = lockNewObjects;
+    return object;
+}
+
 Segmentation::Object & Segmentation::createObjectFromSubobjectId(const uint64_t initialSubobjectId, const Coordinate & location, uint64_t objectId, const bool todo, const bool immutable) {
     if (objectIdToIndex.find(objectId) != std::end(objectIdToIndex)) {
         objectId = ++Object::highestId;

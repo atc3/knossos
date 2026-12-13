@@ -291,6 +291,10 @@ public:
     }
     //data access
     void createAndSelectObject(const Coordinate & position, const QString & category = "");
+    /* An object for `subobjectId`, made without touching the selection — for an operation
+     * that writes some id other than the one being painted with and should leave the user's
+     * selection where it was. Honours Lock new objects, as createAndSelectObject() does. */
+    Object & createObjectForSubobject(const std::uint64_t subobjectId, const Coordinate & location);
     SubObject & subobjectFromId(const uint64_t & subobjectId, const Coordinate & location);
     uint64_t subobjectIdOfFirstSelectedObject(const Coordinate & newLocation);
     /* The id a stroke should write: the subobject that was picked, if it is still part of

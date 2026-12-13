@@ -352,3 +352,21 @@ lines key slices up with.
 ```bash
 c++ -std=c++17 -O2 -I .. -o /tmp/slicealign_test slicealign_test.cpp && /tmp/slicealign_test
 ```
+
+## intensityhistogram_test
+
+Exercises `segmentation/intensityhistogram.h`, the arithmetic behind Relabel by Intensity.
+- **The comparison is strict:** a voxel exactly at the threshold is neither brighter nor darker.
+- **The promised count is the written count:** `selected()` agrees with a voxel-by-voxel
+  `selects()` over 200 random objects, both sides, many thresholds.
+- **Percentiles:** min, median (lower middle for an even count), quartiles, 5th/95th, and
+  clamping of out-of-range fractions; an empty histogram reports none.
+- **Otsu:** nothing to split for zero or one grey level; two levels split in the middle of the
+  gap; a 4:1 dark/bright Gaussian mixture splits between the modes and selecting above the
+  suggestion picks the bright fifth.
+
+```bash
+c++ -std=c++17 -O2 -I .. -o /tmp/intensityhistogram_test intensityhistogram_test.cpp && /tmp/intensityhistogram_test
+```
+
+Exits non-zero on failure.

@@ -82,6 +82,15 @@ CubeCoordSet writeVoxelsWhere(const Coordinate & globalFirst, const Coordinate &
  * costs what writeVoxelsWhere() costs. */
 using VoxelValuer = std::function<std::optional<std::uint64_t>(const Coordinate &)>;
 CubeCoordSet writeVoxelsFrom(const Coordinate & globalFirst, const Coordinate & globalLast, const VoxelValuer & value, bool markChanged = true, bool respectPaintTarget = true);
+/* writeVoxelsFrom() for an operation that decides from what a voxel already holds.
+ *
+ * The rewriter is shown each voxel's current id as well as its position, and no paint
+ * target applies: this is for relabelling part of one object, where the caller has already
+ * said exactly which ids may change, and the paint target (written for strokes into
+ * whatever is there) would only second-guess that. Reading the id back through readVoxel()
+ * from inside a VoxelValuer would cost a mutex and a cube lookup per voxel instead. */
+using VoxelRewriter = std::function<std::optional<std::uint64_t>(std::uint64_t current, const Coordinate &)>;
+CubeCoordSet rewriteVoxels(const Coordinate & globalFirst, const Coordinate & globalLast, const VoxelRewriter & rewrite, bool markChanged = true);
 // Splits the cubes covering a region into (resident, missing).
 std::pair<CubeCoordSet, CubeCoordSet> regionCubeResidency(const Coordinate & globalFirst, const Coordinate & globalLast);
 

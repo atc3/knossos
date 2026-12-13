@@ -168,6 +168,7 @@ class MainWindow : public QMainWindow {
     QAction *eraseInventoryObjectAction{};
     QAction *dilateObjectAction{};
     QAction *erodeObjectAction{};
+    class IntensityRelabelWidget * intensityRelabelWidget{};// made on first use; experimental
     QAction *fillMayLoadAction{};
     // shape interpolation
     QAction *shapeInterpolationAcceptAction{};

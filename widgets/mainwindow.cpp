@@ -35,6 +35,7 @@
 #include "segmentation/floodfill.h"
 #include "segmentation/objectinventory.h"
 #include "segmentation/objectmorphology.h"
+#include "widgets/intensityrelabelwidget.h"
 #include "segmentation/shapeinterpolation.h"
 #include "segmentation/undostack.h"
 #include "skeleton/swc.h"
@@ -1089,6 +1090,15 @@ void MainWindow::createMenus() {
         widgetContainer.morphologyWidget.setVisible(true);
         widgetContainer.morphologyWidget.raise();
     })->setToolTip(tr("Radius, direction, what eroded voxels become, and the smoothing threshold."));
+    actionMenu.addAction(tr("Relabel by Intensity…"), [this]() {
+        if (intensityRelabelWidget == nullptr) {
+            intensityRelabelWidget = new IntensityRelabelWidget(this);
+        }
+        intensityRelabelWidget->setVisible(true);
+        intensityRelabelWidget->raise();
+        intensityRelabelWidget->activateWindow();
+    })->setToolTip(tr("Experimental: give the voxels of the selected object that are brighter or darker than a "
+                      "threshold in the image another label, over a region about the crosshair."));
 
     actionMenu.addSeparator();
     // shape interpolation. Bindings mirror Paintera's so the muscle memory carries over;
