@@ -532,6 +532,36 @@ CubeCoordSet writeVoxelsFrom(const Coordinate & globalFirst, const Coordinate & 
     return cubeChangeSet;
 }
 
+CubeCoordSet rewriteVoxels(const Coordinate & globalFirst, const Coordinate & globalLast, const VoxelRewriter & rewrite, const bool markChanged) {
+    std::unordered_set<std::uint64_t> replaced, written;
+    // runs of one id are long, so remembering the last one saves a hash insert per voxel
+    std::optional<std::uint64_t> lastReplaced, lastWritten;
+    const auto cubeChangeSet = processRegion(globalFirst, globalLast, [&](uint64_t & voxel, Coordinate globalPos){
+        const auto wanted = rewrite(voxel, globalPos);
+        if (!wanted || *wanted == voxel) {
+            return;
+        }
+        if (lastReplaced != voxel) {
+            replaced.insert(voxel);
+            lastReplaced = voxel;
+        }
+        if (lastWritten != *wanted) {
+            written.insert(*wanted);
+            lastWritten = *wanted;
+        }
+        voxel = *wanted;
+    });
+    if (markChanged) {
+        coordCubesMarkChanged(cubeChangeSet);
+    }
+    bool first = true;// see writeVoxelsFrom()
+    for (const auto id : written) {
+        Segmentation::singleton().notePainted(id, first ? replaced : std::unordered_set<std::uint64_t>{});
+        first = false;
+    }
+    return cubeChangeSet;
+}
+
 std::size_t processRegionReplacing(const Coordinate & globalFirst, const Coordinate & globalLast, const std::uint64_t from, const std::uint64_t to, const bool markChanged) {
     std::size_t changed{0};
     const auto cubeChangeSet = processRegion(globalFirst, globalLast, [from, to, &changed](uint64_t & voxel, Coordinate){
