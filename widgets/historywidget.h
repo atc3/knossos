@@ -28,6 +28,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QVBoxLayout>
 
 /* The segmentation edit history, newest at the top, with the current position marked.
@@ -40,6 +41,10 @@ class HistoryWidget : public DialogVisibilityNotify {
     QVBoxLayout mainLayout;
     QListWidget list;
     QLabel footer;
+    QHBoxLayout limitLayout;
+    QLabel limitLabel{tr("Keep the last")};
+    QSpinBox limitSpin;
+    QLabel limitSuffix{tr("steps")};
     QHBoxLayout buttonLayout;
     QPushButton undoButton{tr("Undo")};
     QPushButton redoButton{tr("Redo")};
