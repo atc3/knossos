@@ -27,18 +27,45 @@
 #include "widgets/historytimeline.h"
 
 #include <QLocale>
+#include <QSettings>
 
 HistoryWidget::HistoryWidget(QWidget * const parent) : DialogVisibilityNotify(HISTORY_WIDGET, parent) {
     setWindowTitle(tr("History"));
 
     list.setToolTip(tr("Segmentation edits, newest first. Click one to go back — or forward — to that point."));
     footer.setWordWrap(true);
+
+    limitSpin.setRange(1, static_cast<int>(UndoStack::MAX_STEPS_LIMIT));
+    /* Only on Enter, focus loss or an arrow — not per keystroke. Typing "50" would
+     * otherwise pass through "5" on the way, and a lower limit drops steps at once. */
+    limitSpin.setKeyboardTracking(false);
+    limitSpin.setToolTip(tr("How many edits can be undone (and redone). Each step holds compressed copies of the "
+                            "blocks it changed, usually well under a megabyte apiece; history is also capped at "
+                            "1 GiB in all, past which the oldest steps go whatever this says. Lowering it forgets "
+                            "the oldest steps straight away."));
+    limitLabel.setToolTip(limitSpin.toolTip());
+    limitSuffix.setToolTip(limitSpin.toolTip());
+    limitLayout.addWidget(&limitLabel);
+    limitLayout.addWidget(&limitSpin);
+    limitLayout.addWidget(&limitSuffix);
+    limitLayout.addStretch();
+    {
+        const auto saved = QSettings{}.value(HISTORY_WIDGET + '/' + HISTORY_MAX_STEPS,
+                                             static_cast<qulonglong>(UndoStack::DEFAULT_MAX_STEPS)).toULongLong();
+        UndoStack::singleton().setMaxSteps(static_cast<std::size_t>(saved));
+        limitSpin.setValue(static_cast<int>(UndoStack::singleton().maxStepCount()));// clamped
+    }
+    QObject::connect(&limitSpin, QOverload<int>::of(&QSpinBox::valueChanged), [](const int steps){
+        UndoStack::singleton().setMaxSteps(static_cast<std::size_t>(steps));
+        QSettings{}.setValue(HISTORY_WIDGET + '/' + HISTORY_MAX_STEPS, static_cast<qulonglong>(UndoStack::singleton().maxStepCount()));
+    });
     buttonLayout.addWidget(&undoButton);
     buttonLayout.addWidget(&redoButton);
     buttonLayout.addWidget(&clearButton);
 
     mainLayout.addWidget(&list);
     mainLayout.addWidget(&footer);
+    mainLayout.addLayout(&limitLayout);
     mainLayout.addLayout(&buttonLayout);
     setLayout(&mainLayout);
 
@@ -102,6 +129,9 @@ void HistoryWidget::refresh() {
     } else {
         footer.setText(tr("%1 held across %n step(s).", "", static_cast<int>(past.size() + future.size()))
                            .arg(QLocale::system().formattedDataSize(static_cast<qint64>(undoStack.totalBytes()))));
+        if (past.size() >= undoStack.maxStepCount()) {
+            footer.setText(footer.text() + tr(" At the limit: the next edit forgets the oldest."));
+        }
     }
     undoButton.setEnabled(undoStack.canUndo());
     redoButton.setEnabled(undoStack.canRedo());
