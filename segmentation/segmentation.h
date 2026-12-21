@@ -121,6 +121,11 @@ Q_OBJECT
         boost::optional<std::tuple<uint8_t, uint8_t, uint8_t>> color;
         QString comment;
         bool selected = false;
+        /* The fragment this object is coloured by, kept through merges by the merge origin;
+         * see objectcolor.h. Read it through colorKey(), which copes with the fragment
+         * having since been split off. */
+        std::optional<std::uint64_t> colorSource;
+        std::uint64_t colorKey() const;
 
         explicit Object(std::vector<std::reference_wrapper<SubObject>> initialVolumes, const Coordinate & location, const uint64_t id = ++highestId, const bool & todo = false, const bool & immutable = false);
         explicit Object(Object & first, Object & second);
@@ -175,6 +180,7 @@ Q_OBJECT
     // This array holds the table for overlay coloring.
     // The colors should be "maximally different".
     std::vector<std::tuple<uint8_t, uint8_t, uint8_t>> overlayColorMap;
+    std::uint64_t paletteSeed{0};
 
     Object & createObjectFromSubobjectId(const uint64_t initialSubobjectId, const Coordinate & location, uint64_t objectId = ++Object::highestId, const bool todo = false, const bool immutable = false);
     template<typename... Args>
@@ -267,6 +273,11 @@ public:
     void setLockNewObjects(const decltype(lockNewObjects));
     using color_t = std::tuple<std::uint8_t, std::uint8_t, std::uint8_t, std::uint8_t>;
     color_t subobjectColor(const uint64_t subObjectID) const;
+    // the palette colour for a colour key (a subobject id) at the current colour seed
+    color_t paletteColor(const std::uint64_t key) const;
+    std::uint64_t colorSeed() const { return paletteSeed; }
+    // 0 is the original palette order; anything else re-deals every colour (see objectcolor.h)
+    void setColorSeed(const std::uint64_t seed);
     color_t colorObjectFromIndex(const uint64_t objectIndex) const;
     color_t colorOfSelectedObject() const;
     color_t colorOfSelectedObject(const SubObject & subobject) const;
@@ -393,6 +404,7 @@ public:
         emit resetData();
     }
 signals:
+    void colorSeedChanged(quint64 seed);
     void beforeAppendRow();
     void beforeRemoveRow();
     void appendedRow();
@@ -430,6 +442,6 @@ public slots:
     bool placeCommentForSelectedObjects(const QString & comment);
     void setSelectedObjectsMutability(bool immutable);
     void restoreDefaultColorForSelectedObjects();
-    void generateColors();
+    void shuffleColors();// the next colour seed
     void toggleVolumeRender(const bool render);
 };

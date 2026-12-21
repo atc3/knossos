@@ -64,6 +64,8 @@ An **Inventory** tab in the annotation window lists every object in the segmenta
 - **Number keys 1–9** switch annotation mode, in the order of the mode list.
 - Default annotation file names start with the dataset name (`<dataset>_annotation-<date>.000.k.zip`).
 - **File ▸ Go To Annotations Folder**, and an **Action ▸ Memory Report**.
+- **Objects keep their color when selected.** An object is colored by the fragment it was made from, so a fragment looks the same before and after its first click; in a merge the object you are tracing keeps its color and the piece joining it adopts it. Saved with the annotation, with no change to the mergelist format.
+- **Action ▸ Shuffle Colors (Shift+L)** re-deals every color from the palette; **Reset Colors** goes back to the original. Remembered across launches; custom colors are kept.
 
 ### Fixes
 Crashes and freezes fixed include: dangling pointers into caches that evict under their readers; a large interpolation's preview freezing the application; the Layers panel crashing on a precomputed layer; inventory scans that hung, double-counted blocks on resume, or hid objects that grew past the size filter. Many smaller fixes to fills, undo and the interpolation chain are described in the commit history.
