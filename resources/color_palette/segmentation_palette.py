@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Build segmentation.json, the segmentation overlay palette, from default.json.
 
-default.json holds 256 colours shared by trees and the segmentation overlay. Some
+default.json holds 256 colors shared by trees and the segmentation overlay. Some
 of them are near-white (creams, pale pinks, light greys, pastel blues). At the
 overlay's translucency these are close to invisible on an EM image. This script
-copies default.json and replaces each such colour, at the same index, with a
-saturated mid-lightness colour, so every other object keeps its colour.
+copies default.json and replaces each such color, at the same index, with a
+saturated mid-lightness color, so every other object keeps its color.
 
 * Near-white means within CIEDE2000 WHITE_DISTANCE of white.
 * Replacements are chosen greedily from an sRGB grid of candidates with
   lightness L* in LIGHTNESS and chroma C* in CHROMA. Each pick is the candidate
-  farthest from every colour already in the palette, earlier picks included.
+  farthest from every color already in the palette, earlier picks included.
 
 Trees keep default.json.
 
@@ -46,7 +46,7 @@ def to_lab(rgb):
 
 
 def ciede2000(lab1, lab2):
-    """CIEDE2000 colour difference between broadcastable (..., 3) CIELAB arrays."""
+    """CIEDE2000 color difference between broadcastable (..., 3) CIELAB arrays."""
     L1, a1, b1 = np.moveaxis(lab1, -1, 0)
     L2, a2, b2 = np.moveaxis(lab2, -1, 0)
     mean_c = (np.hypot(a1, b1) + np.hypot(a2, b2)) / 2
@@ -98,7 +98,7 @@ def build(palette):
     usable = (lightness >= LIGHTNESS[0]) & (lightness <= LIGHTNESS[1]) & (chroma >= CHROMA[0]) & (chroma <= CHROMA[1])
     candidates, candidate_lab = candidates[usable], candidate_lab[usable]
 
-    # each candidate's distance to the nearest colour the palette keeps
+    # each candidate's distance to the nearest color the palette keeps
     nearest = np.full(len(candidates), np.inf)
     for kept in lab[~pale]:
         nearest = np.minimum(nearest, ciede2000(candidate_lab, kept))
@@ -130,7 +130,7 @@ def main():
         else:
             to_white = ciede2000(to_lab(committed), WHITE)
             if (to_white < WHITE_DISTANCE).any():
-                problems.append(f"colours within {WHITE_DISTANCE} of white at {np.flatnonzero(to_white < WHITE_DISTANCE).tolist()}")
+                problems.append(f"colors within {WHITE_DISTANCE} of white at {np.flatnonzero(to_white < WHITE_DISTANCE).tolist()}")
             changed = np.flatnonzero((committed != np.array(source)).any(1))
             if not np.array_equal(changed, replaced):
                 problems.append(f"changed indices {changed.tolist()} differ from near-white ones {replaced.tolist()}")
@@ -138,13 +138,13 @@ def main():
                 problems.append("segmentation.json differs from what this script produces; rerun it")
         for problem in problems:
             print("FAIL:", problem)
-        print("FAILED" if problems else f"OK: {len(replaced)} near-white colours replaced; none left within {WHITE_DISTANCE} of white")
+        print("FAILED" if problems else f"OK: {len(replaced)} near-white colors replaced; none left within {WHITE_DISTANCE} of white")
         return 1 if problems else 0
 
     TARGET.write_text(text)
     for index in replaced:
         print(f"{index:3d}: {source[index]} -> {palette[index].tolist()}")
-    print(f"wrote {TARGET.name}: {len(replaced)} of {len(source)} colours replaced")
+    print(f"wrote {TARGET.name}: {len(replaced)} of {len(source)} colors replaced")
     return 0
 
 

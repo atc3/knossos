@@ -64,7 +64,7 @@ An **Inventory** tab in the annotation window lists every object in the segmenta
 - **Number keys 1–9** switch annotation mode, in the order of the mode list.
 - Default annotation file names start with the dataset name (`<dataset>_annotation-<date>.000.k.zip`).
 - **File ▸ Go To Annotations Folder**, and an **Action ▸ Memory Report**.
-- The segmentation palette has no near-white colours. The 26 creams, pale pinks and pastel blues that were hard to see on EM are replaced with saturated ones at the same indices, so all other objects keep their colours. Trees keep the original palette.
+- The segmentation palette has no near-white colors. The 26 creams, pale pinks and pastel blues that were hard to see on EM are replaced with saturated ones at the same indices, so all other objects keep their colors. Trees keep the original palette.
 
 ### Fixes
 Crashes and freezes fixed include: dangling pointers into caches that evict under their readers; a large interpolation's preview freezing the application; the Layers panel crashing on a precomputed layer; inventory scans that hung, double-counted blocks on resume, or hid objects that grew past the size filter. Many smaller fixes to fills, undo and the interpolation chain are described in the commit history.
