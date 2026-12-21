@@ -103,6 +103,24 @@ int main() {
         check(agree, "the binary search agrees with a set lookup over 500 random objects");
     }
 
+    section("splitting the key fragment off");
+    {
+        // merge tracing: deleting the skeleton's first node unmerges the fragment the object was keyed on
+        check(colorKey({9, 30}, 5, 1, true) == 5, "a detached key is kept though its fragment has gone");
+        check(colorKey({}, 5, 1, true) == 5, "even when nothing is left");
+        check(colorKey({9, 30}, std::nullopt, 1, true) == 9, "detached with no key still falls back to the smallest");
+        bool distinct = true, stable = true;
+        for (std::uint64_t key = 0; key < 3000; ++key) {
+            for (const std::uint64_t seed : {0ull, 1ull, 7ull}) {
+                const auto other = objectcolor::distinctKey(key, seed, 256);
+                distinct = distinct && paletteIndex(other, seed, 256) != paletteIndex(key, seed, 256);
+                stable = stable && other == objectcolor::distinctKey(key, seed, 256);
+            }
+        }
+        check(distinct, "the piece taken away is always drawn in a different colour from the object it left");
+        check(stable, "and the same split always gives it the same colour");
+    }
+
     section("merging");
     {
         // the merge origin {40} absorbs {12}: the origin's key stays, the newcomer adopts it

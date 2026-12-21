@@ -41,14 +41,19 @@
  * joining it takes that colour on. Keying on the smallest fragment id instead would be
  * simpler and needs no state, but then a whole traced object would change colour whenever
  * a lower-numbered fragment joined it, which is the same jarring change in a new place.
- * If the key fragment is later split off, the smallest remaining one takes over.
+ * If the key fragment is later split off — in merge tracing, deleting the node that started
+ * the skeleton does exactly that — the object keeps the key anyway ("detached": no longer
+ * one of its fragments), and the piece taken away is given a different key instead, since
+ * it would otherwise be drawn in the very colour of the object it just left. Without that,
+ * deleting the first node recoloured the whole traced object.
  *
  * The key survives a save by being written as the *first* subobject of the object's
  * mergelist line (the rest stay sorted). Order within that list carries no meaning to any
  * reader — KNOSSOS sorts on load, and so far as anything else reads mergelists it treats
  * the list as a set — while the loader already builds each object from its first listed
  * fragment, so no format change is needed and old files, which are sorted, load keyed on
- * their smallest fragment.
+ * their smallest fragment. A detached key cannot be written that way, so the few objects
+ * holding one are listed in a separate .k.zip entry and in each undo snapshot.
  *
  * ## The seed
  *
@@ -84,11 +89,15 @@ constexpr std::size_t paletteIndex(const std::uint64_t key, const std::uint64_t 
 }
 
 /* The colour key of an object whose fragments are `sorted` (ascending by id, as Object keeps
- * them): `preferred` while it is still one of them, else the smallest; `fallback` for an
- * object with none. `idOf` reads an id out of an element, so this runs on Object's own
- * subobject list without copying it — it is asked once per colour lookup. */
+ * them): `preferred` while it is still one of them — or regardless, when `detached` — else
+ * the smallest; `fallback` for an object with none. `idOf` reads an id out of an element,
+ * so this runs on Object's own subobject list without copying it — it is asked once per
+ * colour lookup. */
 template<typename Sorted, typename IdOf>
-std::uint64_t colorKey(const Sorted & sorted, const std::optional<std::uint64_t> preferred, const std::uint64_t fallback, IdOf idOf) {
+std::uint64_t colorKey(const Sorted & sorted, const std::optional<std::uint64_t> preferred, const std::uint64_t fallback, IdOf idOf, const bool detached = false) {
+    if (preferred && detached) {
+        return *preferred;
+    }
     if (std::begin(sorted) == std::end(sorted)) {
         return fallback;
     }
@@ -102,8 +111,22 @@ std::uint64_t colorKey(const Sorted & sorted, const std::optional<std::uint64_t>
     }
     return idOf(*std::begin(sorted));
 }
-inline std::uint64_t colorKey(const std::vector<std::uint64_t> & sortedIds, const std::optional<std::uint64_t> preferred, const std::uint64_t fallback) {
-    return colorKey(sortedIds, preferred, fallback, [](const std::uint64_t id){ return id; });
+inline std::uint64_t colorKey(const std::vector<std::uint64_t> & sortedIds, const std::optional<std::uint64_t> preferred, const std::uint64_t fallback, const bool detached = false) {
+    return colorKey(sortedIds, preferred, fallback, [](const std::uint64_t id){ return id; }, detached);
+}
+
+/* A key for the piece split off an object along with that object's key fragment: one whose
+ * colour differs from `key`'s at this seed, so the two are told apart. Deterministic, so the
+ * same split always gives the same colour. Not a fragment id — it is stored as a detached key. */
+constexpr std::uint64_t distinctKey(const std::uint64_t key, const std::uint64_t seed, const std::size_t paletteSize) {
+    std::uint64_t candidate = key;
+    for (std::uint64_t step = 1; step < 64; ++step) {
+        candidate = mix(key + step * 0x9E3779B97F4A7C15ull);
+        if (paletteSize < 2 || paletteIndex(candidate, seed, paletteSize) != paletteIndex(key, seed, paletteSize)) {
+            return candidate;
+        }
+    }
+    return candidate;
 }
 
 // The order to write an object's fragments in: its key first, the rest ascending.

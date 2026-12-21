@@ -26,6 +26,7 @@
 #include "hash_list.h"
 #include "segmentationsplit.h"
 
+#include <QByteArray>
 #include <QColor>
 #include <QDebug>
 #include <QSet>
@@ -125,7 +126,10 @@ Q_OBJECT
          * see objectcolor.h. Read it through colorKey(), which copes with the fragment
          * having since been split off. */
         std::optional<std::uint64_t> colorSource;
+        // keep colorSource even though that fragment has left this object (see objectcolor.h)
+        bool colorDetached{false};
         std::uint64_t colorKey() const;
+        bool hasSubobject(std::uint64_t subobjectId) const;
 
         explicit Object(std::vector<std::reference_wrapper<SubObject>> initialVolumes, const Coordinate & location, const uint64_t id = ++highestId, const bool & todo = false, const bool & immutable = false);
         explicit Object(Object & first, Object & second);
@@ -278,6 +282,13 @@ public:
     std::uint64_t colorSeed() const { return paletteSeed; }
     // 0 is the original palette order; anything else re-deals every colour (see objectcolor.h)
     void setColorSeed(const std::uint64_t seed);
+    /* (object id, colour key) for every object whose key is no longer one of its fragments —
+     * the only keys the mergelist cannot carry. Saved beside it in the .k.zip and in each
+     * undo snapshot, and put back after the mergelist is loaded. */
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> detachedColorKeys() const;
+    void restoreDetachedColorKeys(const std::vector<std::pair<std::uint64_t, std::uint64_t>> & keys);
+    QByteArray detachedColorKeysJson() const;// empty when there are none
+    void importDetachedColorKeysJson(const QByteArray & json);
     color_t colorObjectFromIndex(const uint64_t objectIndex) const;
     color_t colorOfSelectedObject() const;
     color_t colorOfSelectedObject(const SubObject & subobject) const;

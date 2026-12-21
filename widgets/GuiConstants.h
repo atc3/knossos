@@ -60,6 +60,7 @@ const QString MORPH_FRAGMENTS_ONLY = "morph_fragments_only";
 const QString MORPH_EXTENT = "morph_region_extent";
 const QString VIEWPORT_LAYOUTS_FILE = "viewport_layouts.json";// entry name inside the .k.zip
 const QString OBJECT_INVENTORY_FILE = "object_inventory.json";// entry name inside the .k.zip
+const QString OBJECT_COLOR_KEYS_FILE = "object_color_keys.json";// entry name inside the .k.zip; see segmentation/objectcolor.h
 const QString VIEWER = "viewer";
 const QString ZOOM_WIDGET = "zoom_and_multires_widget";
 

@@ -1543,6 +1543,10 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
         // which objects have already been walked: a record of work, so it rides with the annotation
         widgetContainer.annotationWidget.inventoryTab.importStateJson(Annotation::singleton().extraFiles[OBJECT_INVENTORY_FILE]);
     }
+    // keyed by object id, which a merge into an open annotation can renumber, so only on a plain load
+    if (!mergeSegmentation && Annotation::singleton().extraFiles.contains(OBJECT_COLOR_KEYS_FILE)) {
+        Segmentation::singleton().importDetachedColorKeysJson(Annotation::singleton().extraFiles[OBJECT_COLOR_KEYS_FILE]);
+    }
 
     Annotation::singleton().setUnsavedChanges(multipleFiles || mergeSkeleton || mergeSegmentation);// merge implies changes
     if (!mergeSkeleton && !mergeSegmentation) { // if an annotation was already open don't change its filename, otherwise…
@@ -1803,6 +1807,12 @@ try {
         Annotation::singleton().extraFiles.remove(OBJECT_INVENTORY_FILE);
     } else {
         Annotation::singleton().extraFiles[OBJECT_INVENTORY_FILE] = visitedJson;
+    }
+    const auto colorKeysJson = Segmentation::singleton().detachedColorKeysJson();
+    if (colorKeysJson.isEmpty()) {
+        Annotation::singleton().extraFiles.remove(OBJECT_COLOR_KEYS_FILE);
+    } else {
+        Annotation::singleton().extraFiles[OBJECT_COLOR_KEYS_FILE] = colorKeysJson;
     }
     annotationFileSave(filename, onlySelectedTrees, saveTime, saveDatasetPath);
     Annotation::singleton().annotationFilename = filename;

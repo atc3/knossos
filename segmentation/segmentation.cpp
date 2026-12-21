@@ -31,6 +31,9 @@
 #include "stateInfo.h"
 #include "viewer.h"
 
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSignalBlocker>
 #include <QTextStream>
 
@@ -57,7 +60,7 @@ Segmentation::Object::Object(std::vector<std::reference_wrapper<SubObject>> init
 
 Segmentation::Object::Object(Object & first, Object & second)
     : id(++highestId), todo(true), immutable(false), location(second.location), selected{true}
-    , colorSource{second.colorKey()} {// `second` is the merge origin; see mergeSelectedObjects
+    , colorSource{second.colorKey()}, colorDetached{second.colorDetached} {// `second` is the merge origin; see mergeSelectedObjects
     subobjects.reserve(first.subobjects.size() + second.subobjects.size());
     merge(first, true);
     merge(second, true);
@@ -67,7 +70,14 @@ Segmentation::Object::Object(Object & first, Object & second)
 std::uint64_t Segmentation::Object::colorKey() const {
     return objectcolor::colorKey(subobjects, colorSource, id, [](const std::reference_wrapper<SubObject> & subobject){
         return subobject.get().id;
+    }, colorDetached);
+}
+
+bool Segmentation::Object::hasSubobject(const std::uint64_t subobjectId) const {
+    const auto it = std::lower_bound(std::begin(subobjects), std::end(subobjects), subobjectId, [](const std::reference_wrapper<SubObject> & subobject, const std::uint64_t id){
+        return subobject.get().id < id;
     });
+    return it != std::end(subobjects) && it->get().id == subobjectId;
 }
 
 bool Segmentation::Object::operator==(const Segmentation::Object & other) const {
@@ -153,6 +163,56 @@ void Segmentation::setColorSeed(const std::uint64_t seed) {
     paletteSeed = seed;
     emit colorSeedChanged(paletteSeed);
     emit resetData();// redraws every overlay
+}
+
+std::vector<std::pair<std::uint64_t, std::uint64_t>> Segmentation::detachedColorKeys() const {
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> keys;
+    for (const auto & object : objects) {
+        if (object.colorDetached && object.colorSource && !object.hasSubobject(*object.colorSource)) {
+            keys.emplace_back(object.id, *object.colorSource);
+        }
+    }
+    return keys;
+}
+
+void Segmentation::restoreDetachedColorKeys(const std::vector<std::pair<std::uint64_t, std::uint64_t>> & keys) {
+    if (keys.empty()) {
+        return;
+    }
+    for (const auto & [objectId, key] : keys) {
+        if (const auto it = objectIdToIndex.find(objectId); it != std::end(objectIdToIndex)) {
+            objects[it->second].colorSource = key;
+            objects[it->second].colorDetached = true;
+        }
+    }
+    emit resetData();// redraw, and move graphRevision so the next undo snapshot includes these
+}
+
+QByteArray Segmentation::detachedColorKeysJson() const {
+    const auto keys = detachedColorKeys();
+    if (keys.empty()) {
+        return {};
+    }
+    QJsonArray list;
+    for (const auto & [objectId, key] : keys) {
+        // as strings: ids are 64 bit and JSON numbers are doubles
+        list.append(QJsonObject{{"object", QString::number(objectId)}, {"colorKey", QString::number(key)}});
+    }
+    return QJsonDocument(QJsonObject{{"version", 1}, {"detachedColorKeys", list}}).toJson(QJsonDocument::Compact);
+}
+
+void Segmentation::importDetachedColorKeysJson(const QByteArray & json) {
+    const auto root = QJsonDocument::fromJson(json).object();
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> keys;
+    for (const auto & value : root.value("detachedColorKeys").toArray()) {
+        bool objectOk{false}, keyOk{false};
+        const auto objectId = value.toObject().value("object").toString().toULongLong(&objectOk);
+        const auto key = value.toObject().value("colorKey").toString().toULongLong(&keyOk);
+        if (objectOk && keyOk) {
+            keys.emplace_back(objectId, key);
+        }
+    }
+    restoreDetachedColorKeys(keys);
 }
 
 void Segmentation::loadOverlayLutFromFile(const QString & path) {
@@ -655,12 +715,19 @@ void Segmentation::unmergeObject(Segmentation::Object & object, Segmentation::Ob
     decltype(object.subobjects) tmp;
     std::set_difference(std::begin(object.subobjects), std::end(object.subobjects), std::begin(other.subobjects), std::end(other.subobjects), std::back_inserter(tmp));
     if (!tmp.empty()) {//only unmerge if subobjects remain
+        // by id and value, before createObject, which can reallocate `objects` under both references
+        const auto objectId = object.id;
+        const auto splitOffId = other.id;
+        const auto key = object.colorKey();
+        const auto keyDetached = object.colorDetached;
         auto otherId = other.id;
+        std::uint64_t keptIndex = object.index;
         if (object.immutable) {
-            const auto key = object.colorKey();// before createObject, which can move `object`
             unselectObject(object);
             createObject(tmp, position);
-            objects.back().colorSource = key;// colorKey() falls back if the key went with `other`
+            objects.back().colorSource = key;
+            objects.back().colorDetached = keyDetached;
+            keptIndex = objects.back().index;
             selectObject(objects.back());
             otherId = objects.back().id;
         } else {
@@ -673,7 +740,24 @@ void Segmentation::unmergeObject(Segmentation::Object & object, Segmentation::Ob
             selectObject(object);
             emit changedRow(object.index);
         }
-        emit unmerged(object.id, otherId);
+        /* What is left keeps its colour, even when its key fragment is what went — in merge
+         * tracing, deleting a skeleton's first node takes away exactly that fragment, and the
+         * whole traced object used to change colour. The piece taken away would then share
+         * that colour, being keyed on the same fragment, so it gets a different one. */
+        auto & kept = objects[keptIndex];
+        if (!kept.hasSubobject(key)) {
+            kept.colorSource = key;
+            kept.colorDetached = true;
+        }
+        if (const auto it = objectIdToIndex.find(splitOffId); it != std::end(objectIdToIndex)) {
+            auto & splitOff = objects[it->second];
+            if (splitOff.colorKey() == key) {
+                splitOff.colorSource = objectcolor::distinctKey(key, paletteSeed, overlayColorMap.size());
+                splitOff.colorDetached = true;
+                emit changedRow(static_cast<int>(splitOff.index));
+            }
+        }
+        emit unmerged(objectId, otherId);
     }
 }
 
@@ -769,9 +853,12 @@ void Segmentation::mergelistSave(QTextStream & stream) const {
          * across undo, which snapshots the graph through here). See objectcolor.h. */
         if (!obj.subobjects.empty()) {
             const auto key = obj.colorKey();
-            stream << ' ' << key;
+            const bool keyListed = obj.hasSubobject(key);// a detached key is saved separately
+            if (keyListed) {
+                stream << ' ' << key;
+            }
             for (const auto & subObj : obj.subobjects) {
-                if (subObj.get().id != key) {
+                if (!keyListed || subObj.get().id != key) {
                     stream << ' ' << subObj.get().id;
                 }
             }
@@ -917,6 +1004,7 @@ void Segmentation::mergeSelectedObjects() {
             selectedObjectIndices.emplace_front(newIndex);// move new index to front, to become the new merge origin
         } else {
             const auto originKey = firstObj->colorKey();
+            const auto originDetached = firstObj->colorDetached;
             if (firstObj->immutable) {
                 std::swap(firstObj, secondObj);
             }
@@ -926,6 +1014,7 @@ void Segmentation::mergeSelectedObjects() {
              * object do the absorbing — otherwise the object being traced would take on the
              * colour of the piece that joined it. A no-op in the usual, unswapped case. */
             firstObj->colorSource = originKey;
+            firstObj->colorDetached = originDetached && !firstObj->hasSubobject(originKey);
             emit changedRow(firstObj->index);
             if (!secondObj->immutable) {
                 removeObject(*secondObj);
