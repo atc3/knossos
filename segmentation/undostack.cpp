@@ -44,7 +44,6 @@
 #include <algorithm>
 
 namespace {
-constexpr std::size_t MAX_ENTRIES = 10;
 /* Ceiling on everything the stack retains, past and future together.
  *
  * Was 2 GiB, on the reasoning that label data is mostly runs of one id so a 16 MiB cube
@@ -76,6 +75,7 @@ QByteArray serializeMergelist() {
 // all reference one buffer.
 QByteArray cachedMergelist;
 std::vector<std::uint64_t> cachedSelection;
+std::vector<std::pair<std::uint64_t, std::uint64_t>> cachedDetachedColorKeys;
 std::uint64_t cachedRevision = std::numeric_limits<std::uint64_t>::max();
 
 }
@@ -94,6 +94,7 @@ void UndoStack::refreshGraphSnapshot() {
     if (revision != cachedRevision) {
         cachedMergelist = serializeMergelist();
         cachedSelection = selectedObjectIds();
+        cachedDetachedColorKeys = Segmentation::singleton().detachedColorKeys();
         cachedRevision = revision;
     }
 }
@@ -109,6 +110,7 @@ void UndoStack::restoreGraph(const UndoEntry & entry) {
         QByteArray copy = entry.mergelist;
         QTextStream stream(&copy, QIODevice::ReadOnly);
         seg.mergelistLoad(stream);
+        seg.restoreDetachedColorKeys(entry.detachedColorKeys);
         for (const auto id : entry.selectedObjectIds) {
             if (const auto it = seg.objectIdToIndex.find(id); it != std::end(seg.objectIdToIndex)) {
                 seg.selectObject(it->second);
@@ -164,6 +166,16 @@ std::size_t UndoStack::totalBytes() const {
     return bytes;
 }
 
+void UndoStack::setMaxSteps(const std::size_t steps) {
+    const auto clamped = std::clamp<std::size_t>(steps, 1, MAX_STEPS_LIMIT);
+    if (clamped == maxSteps) {
+        return;
+    }
+    maxSteps = clamped;
+    enforceBudget();// a lower limit takes effect at once, oldest steps first
+    emit changed();
+}
+
 void UndoStack::beginScope(const QString & description) {
     if (depth++ != 0) {
         return;// nested scopes collapse into the outermost operation
@@ -177,6 +189,7 @@ void UndoStack::beginScope(const QString & description) {
     refreshGraphSnapshot();
     pending.mergelist = cachedMergelist;
     pending.selectedObjectIds = cachedSelection;
+    pending.detachedColorKeys = cachedDetachedColorKeys;
     pending.subObjectHighestId = seg.highestSubobjectId();
     pending.objectHighestId = Segmentation::Object::highestId;
     pending.objectHighestIndex = Segmentation::Object::highestIndex;
@@ -263,14 +276,14 @@ void UndoStack::endScope() {
  * endScope() clears `future` before calling this, so historically it only ever saw an
  * empty redo tail and measuring `past` alone was equivalent. That stopped being true once
  * undo() and redo() started calling it: a run of undos moves entries into `future`, where
- * nothing but the ten-entry count limit applied to them. Charging them against the same
+ * nothing but the step-count limit applied to them. Charging them against the same
  * allowance keeps the total bounded however the entries are distributed between the two. */
 void UndoStack::enforceBudget() {
     std::size_t futureBytes{0};
     for (const auto & entry : future) {
         futureBytes += entry.bytes;
     }
-    while (future.size() > MAX_ENTRIES) {
+    while (future.size() > maxSteps) {
         futureBytes -= future.front().bytes;
         future.pop_front();
     }
@@ -280,7 +293,7 @@ void UndoStack::enforceBudget() {
         sizes.push_back(entry.bytes);
     }
     const auto allowance = futureBytes < MAX_BYTES ? MAX_BYTES - futureBytes : 0;
-    for (auto evict = entriesToEvict(sizes, MAX_ENTRIES, allowance); evict != 0; --evict) {
+    for (auto evict = entriesToEvict(sizes, maxSteps, allowance); evict != 0; --evict) {
         past.pop_front();
     }
 }
@@ -300,6 +313,7 @@ void UndoStack::applyEntry(UndoEntry & entry, std::deque<UndoEntry> & opposite, 
     refreshGraphSnapshot();
     inverse.mergelist = cachedMergelist;
     inverse.selectedObjectIds = cachedSelection;
+    inverse.detachedColorKeys = cachedDetachedColorKeys;
     inverse.subObjectHighestId = seg.highestSubobjectId();
     inverse.objectHighestId = Segmentation::Object::highestId;
     inverse.objectHighestIndex = Segmentation::Object::highestIndex;
@@ -388,7 +402,7 @@ void UndoStack::applyEntry(UndoEntry & entry, std::deque<UndoEntry> & opposite, 
     }
     accountForEntry(inverse);
     opposite.push_back(std::move(inverse));
-    while (opposite.size() > MAX_ENTRIES) {
+    while (opposite.size() > maxSteps) {
         opposite.pop_front();
     }
 }

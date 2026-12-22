@@ -63,6 +63,8 @@ struct UndoEntry {
     std::unordered_map<CoordOfCube, std::string> cubes;// compressed contents *before* the edit
     QByteArray mergelist;  // empty when the operation left the object graph alone
     std::vector<std::uint64_t> selectedObjectIds;// not part of the mergelist format
+    // colour keys the mergelist cannot carry; see Segmentation::detachedColorKeys
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> detachedColorKeys;
     std::uint64_t subObjectHighestId{0}, objectHighestId{0}, objectHighestIndex{0};
     // key slices live in memory, not in the overlay, so they roll back with the voxels
     ShapeInterpolation::State shapeInterpolation;
@@ -90,6 +92,16 @@ public:
     const std::deque<UndoEntry> & redoEntries() const { return future; }
     std::size_t totalBytes() const;
     bool droppedForSize() const { return droppedBecauseTooLarge; }
+
+    /* How many steps are kept, undo and redo each. Set from the History window and
+     * remembered across launches. The step count is the limit you normally meet; under it
+     * there is also a ceiling on memory (MAX_BYTES in undostack.cpp), which evicts the
+     * oldest steps whatever the count when a few very large ones fill it. Lowering the
+     * count drops the oldest steps straight away. */
+    static constexpr std::size_t DEFAULT_MAX_STEPS = 30;
+    static constexpr std::size_t MAX_STEPS_LIMIT = 500;
+    std::size_t maxStepCount() const { return maxSteps; }
+    void setMaxSteps(std::size_t steps);
 
     void undo(QWidget * parent);
     // Undoes the newest step and forgets it, leaving nothing to redo — for an edit
@@ -128,6 +140,7 @@ private:
     std::deque<UndoEntry> past, future;
     UndoEntry pending;
     int depth{0};
+    std::size_t maxSteps{DEFAULT_MAX_STEPS};
     std::uint64_t graphRevisionAtScopeStart{0};
     std::uint64_t mergeRevisionAtScopeStart{0};
     bool droppedBecauseTooLarge{false};

@@ -31,7 +31,7 @@ A new **Segmentation Shape Interpolation** mode, natively and on the scale of wh
 - **Lock painting to a magnification** (Action menu).
 
 ### Undo
-- **Undo / redo for segmentation edits** (Ctrl+Z / Ctrl+Shift+Z) with a **History** window. Each stroke, fill, interpolation or morphology run is one step; edits to blocks that have since been evicted still undo.
+- **Undo / redo for segmentation edits** (Ctrl+Z / Ctrl+Shift+Z) with a **History** window. Each stroke, fill, interpolation or morphology run is one step; edits to blocks that have since been evicted still undo. The last 30 steps are kept by default; change it with **Keep the last N steps** in the History window (1–500, remembered across launches).
 - **Merges are undoable** — in Segmentation Merge mode, from the Segmentation tab's Merge, and in Merge Tracing mode (where undo removes the node that caused the merge).
 
 ### Object inventory
@@ -64,6 +64,8 @@ An **Inventory** tab in the annotation window lists every object in the segmenta
 - **Number keys 1–9** switch annotation mode, in the order of the mode list.
 - Default annotation file names start with the dataset name (`<dataset>_annotation-<date>.000.k.zip`).
 - **File ▸ Go To Annotations Folder**, and an **Action ▸ Memory Report**.
+- **Objects keep their color when selected.** An object is colored by the fragment it was made from, so a fragment looks the same before and after its first click; in a merge the object you are tracing keeps its color and the piece joining it adopts it, and deleting any node of a merge-traced skeleton — the first included — leaves the object's color alone. Saved with the annotation, with no change to the mergelist format.
+- **Action ▸ Shuffle Colors (Shift+L)** re-deals every color from the palette; **Reset Colors** goes back to the original. Remembered across launches; custom colors are kept.
 - The segmentation palette has no near-white colors. The 26 creams, pale pinks and pastel blues that were hard to see on EM are replaced with saturated ones at the same indices, so all other objects keep their colors. Trees keep the original palette.
 
 ### Fixes

@@ -22,6 +22,7 @@
 
 #include "segmentation.h"
 #include "undostack.h"
+#include "segmentation/objectcolor.h"
 
 #include "annotation/annotation.h"
 #include "annotation/file_io.h"
@@ -30,6 +31,9 @@
 #include "stateInfo.h"
 #include "viewer.h"
 
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSignalBlocker>
 #include <QTextStream>
 
@@ -43,6 +47,11 @@
 Segmentation::Object::Object(std::vector<std::reference_wrapper<SubObject>> initialVolumes, const Coordinate & location, const uint64_t id, const bool & todo, const bool & immutable)
     : id(id), todo(todo), immutable(immutable), location(location) {
     highestId = std::max(id, highestId);
+    if (!initialVolumes.empty()) {
+        // the fragment it was made from: a fragment keeps its colour when first selected,
+        // and mergelistLoad passes the first listed fragment here, which is how the key is saved
+        colorSource = initialVolumes.front().get().id;
+    }
     for (auto & elem : initialVolumes) {
         addExistingSubObject(elem);
     }
@@ -50,11 +59,25 @@ Segmentation::Object::Object(std::vector<std::reference_wrapper<SubObject>> init
 }
 
 Segmentation::Object::Object(Object & first, Object & second)
-    : id(++highestId), todo(true), immutable(false), location(second.location), selected{true} {
+    : id(++highestId), todo(true), immutable(false), location(second.location), selected{true}
+    , colorSource{second.colorKey()}, colorDetached{second.colorDetached} {// `second` is the merge origin; see mergeSelectedObjects
     subobjects.reserve(first.subobjects.size() + second.subobjects.size());
     merge(first, true);
     merge(second, true);
     subobjects.shrink_to_fit();
+}
+
+std::uint64_t Segmentation::Object::colorKey() const {
+    return objectcolor::colorKey(subobjects, colorSource, id, [](const std::reference_wrapper<SubObject> & subobject){
+        return subobject.get().id;
+    }, colorDetached);
+}
+
+bool Segmentation::Object::hasSubobject(const std::uint64_t subobjectId) const {
+    const auto it = std::lower_bound(std::begin(subobjects), std::end(subobjects), subobjectId, [](const std::reference_wrapper<SubObject> & subobject, const std::uint64_t id){
+        return subobject.get().id < id;
+    });
+    return it != std::end(subobjects) && it->get().id == subobjectId;
 }
 
 bool Segmentation::Object::operator==(const Segmentation::Object & other) const {
@@ -122,9 +145,74 @@ void Segmentation::clear() {
     mergelistClear();
 }
 
+Segmentation::color_t Segmentation::paletteColor(const std::uint64_t key) const {
+    if (overlayColorMap.empty()) {
+        return {};
+    }
+    return std::tuple_cat(overlayColorMap[objectcolor::paletteIndex(key, paletteSeed, overlayColorMap.size())], std::make_tuple(alpha));
+}
+
 Segmentation::color_t Segmentation::subobjectColor(const uint64_t subObjectID) const {
-    const auto colorIndex = subObjectID % overlayColorMap.size();
-    return std::tuple_cat(overlayColorMap[colorIndex], std::make_tuple(alpha));
+    return paletteColor(subObjectID);
+}
+
+void Segmentation::setColorSeed(const std::uint64_t seed) {
+    if (seed == paletteSeed) {
+        return;
+    }
+    paletteSeed = seed;
+    emit colorSeedChanged(paletteSeed);
+    emit resetData();// redraws every overlay
+}
+
+std::vector<std::pair<std::uint64_t, std::uint64_t>> Segmentation::detachedColorKeys() const {
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> keys;
+    for (const auto & object : objects) {
+        if (object.colorDetached && object.colorSource && !object.hasSubobject(*object.colorSource)) {
+            keys.emplace_back(object.id, *object.colorSource);
+        }
+    }
+    return keys;
+}
+
+void Segmentation::restoreDetachedColorKeys(const std::vector<std::pair<std::uint64_t, std::uint64_t>> & keys) {
+    if (keys.empty()) {
+        return;
+    }
+    for (const auto & [objectId, key] : keys) {
+        if (const auto it = objectIdToIndex.find(objectId); it != std::end(objectIdToIndex)) {
+            objects[it->second].colorSource = key;
+            objects[it->second].colorDetached = true;
+        }
+    }
+    emit resetData();// redraw, and move graphRevision so the next undo snapshot includes these
+}
+
+QByteArray Segmentation::detachedColorKeysJson() const {
+    const auto keys = detachedColorKeys();
+    if (keys.empty()) {
+        return {};
+    }
+    QJsonArray list;
+    for (const auto & [objectId, key] : keys) {
+        // as strings: ids are 64 bit and JSON numbers are doubles
+        list.append(QJsonObject{{"object", QString::number(objectId)}, {"colorKey", QString::number(key)}});
+    }
+    return QJsonDocument(QJsonObject{{"version", 1}, {"detachedColorKeys", list}}).toJson(QJsonDocument::Compact);
+}
+
+void Segmentation::importDetachedColorKeysJson(const QByteArray & json) {
+    const auto root = QJsonDocument::fromJson(json).object();
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> keys;
+    for (const auto & value : root.value("detachedColorKeys").toArray()) {
+        bool objectOk{false}, keyOk{false};
+        const auto objectId = value.toObject().value("object").toString().toULongLong(&objectOk);
+        const auto key = value.toObject().value("colorKey").toString().toULongLong(&keyOk);
+        if (objectOk && keyOk) {
+            keys.emplace_back(objectId, key);
+        }
+    }
+    restoreDetachedColorKeys(keys);
 }
 
 void Segmentation::loadOverlayLutFromFile(const QString & path) {
@@ -292,7 +380,7 @@ Segmentation::color_t Segmentation::colorObjectFromIndex(const uint64_t objectIn
     if (objects[objectIndex].color) {
         return std::tuple_cat(objects[objectIndex].color.get(), std::make_tuple(alpha));
     } else {
-        const auto & objectId = objects[objectIndex].id;
+        const auto key = objects[objectIndex].colorKey();
         if (segmentationColor == SegmentationColor::Class && !objects[objectIndex].category.isEmpty()) {
             std::uint16_t hash{0b1010101010101010};
             for (const auto & c : objects[objectIndex].category) {
@@ -308,10 +396,11 @@ Segmentation::color_t Segmentation::colorObjectFromIndex(const uint64_t objectIn
                 }
                 return table;
             }();
-            const auto qc = QColor::fromHsl(hash % 360, 255, table[objectId % table.size()], alpha);
+            // hue from the class; lightness varies per object, and is re-dealt by the seed too
+            const auto qc = QColor::fromHsl(hash % 360, 255, table[objectcolor::paletteIndex(key, paletteSeed, table.size())], alpha);
             return {qc.red(), qc.green(), qc.blue(), qc.alpha()};
         }
-        return std::tuple_cat(overlayColorMap[objectId % overlayColorMap.size()], std::make_tuple(alpha));
+        return paletteColor(key);
     }
 }
 
@@ -626,10 +715,19 @@ void Segmentation::unmergeObject(Segmentation::Object & object, Segmentation::Ob
     decltype(object.subobjects) tmp;
     std::set_difference(std::begin(object.subobjects), std::end(object.subobjects), std::begin(other.subobjects), std::end(other.subobjects), std::back_inserter(tmp));
     if (!tmp.empty()) {//only unmerge if subobjects remain
+        // by id and value, before createObject, which can reallocate `objects` under both references
+        const auto objectId = object.id;
+        const auto splitOffId = other.id;
+        const auto key = object.colorKey();
+        const auto keyDetached = object.colorDetached;
         auto otherId = other.id;
+        std::uint64_t keptIndex = object.index;
         if (object.immutable) {
             unselectObject(object);
             createObject(tmp, position);
+            objects.back().colorSource = key;
+            objects.back().colorDetached = keyDetached;
+            keptIndex = objects.back().index;
             selectObject(objects.back());
             otherId = objects.back().id;
         } else {
@@ -642,7 +740,24 @@ void Segmentation::unmergeObject(Segmentation::Object & object, Segmentation::Ob
             selectObject(object);
             emit changedRow(object.index);
         }
-        emit unmerged(object.id, otherId);
+        /* What is left keeps its colour, even when its key fragment is what went — in merge
+         * tracing, deleting a skeleton's first node takes away exactly that fragment, and the
+         * whole traced object used to change colour. The piece taken away would then share
+         * that colour, being keyed on the same fragment, so it gets a different one. */
+        auto & kept = objects[keptIndex];
+        if (!kept.hasSubobject(key)) {
+            kept.colorSource = key;
+            kept.colorDetached = true;
+        }
+        if (const auto it = objectIdToIndex.find(splitOffId); it != std::end(objectIdToIndex)) {
+            auto & splitOff = objects[it->second];
+            if (splitOff.colorKey() == key) {
+                splitOff.colorSource = objectcolor::distinctKey(key, paletteSeed, overlayColorMap.size());
+                splitOff.colorDetached = true;
+                emit changedRow(static_cast<int>(splitOff.index));
+            }
+        }
+        emit unmerged(objectId, otherId);
     }
 }
 
@@ -733,8 +848,20 @@ void Segmentation::mergelistClear() {
 void Segmentation::mergelistSave(QTextStream & stream) const {
     for (const auto & obj : objects) {
         stream << obj.id << ' ' << obj.todo << ' ' << obj.immutable;
-        for (const auto & subObj : obj.subobjects) {
-            stream << ' ' << subObj.get().id;
+        /* The colour key first, then the rest in order: mergelistLoad makes the object from
+         * its first listed fragment, so this is what carries the colour across a save (and
+         * across undo, which snapshots the graph through here). See objectcolor.h. */
+        if (!obj.subobjects.empty()) {
+            const auto key = obj.colorKey();
+            const bool keyListed = obj.hasSubobject(key);// a detached key is saved separately
+            if (keyListed) {
+                stream << ' ' << key;
+            }
+            for (const auto & subObj : obj.subobjects) {
+                if (!keyListed || subObj.get().id != key) {
+                    stream << ' ' << subObj.get().id;
+                }
+            }
         }
         stream << '\n';
         stream << obj.location.x << ' ' << obj.location.y << ' ' << obj.location.z << ' ';
@@ -876,11 +1003,18 @@ void Segmentation::mergeSelectedObjects() {
             const auto newIndex = createObject(*secondObj, *firstObj).index;
             selectedObjectIndices.emplace_front(newIndex);// move new index to front, to become the new merge origin
         } else {
+            const auto originKey = firstObj->colorKey();
+            const auto originDetached = firstObj->colorDetached;
             if (firstObj->immutable) {
                 std::swap(firstObj, secondObj);
             }
             flat_deselect(*secondObj);
             firstObj->merge(*secondObj, true);
+            /* The result looks like the merge origin even when a locked origin made the other
+             * object do the absorbing — otherwise the object being traced would take on the
+             * colour of the piece that joined it. A no-op in the usual, unswapped case. */
+            firstObj->colorSource = originKey;
+            firstObj->colorDetached = originDetached && !firstObj->hasSubobject(originKey);
             emit changedRow(firstObj->index);
             if (!secondObj->immutable) {
                 removeObject(*secondObj);
@@ -926,22 +1060,22 @@ void Segmentation::setSelectedObjectsMutability(bool immutable) {
 
 void Segmentation::restoreDefaultColorForSelectedObjects() {
     if (!selectedObjectIndices.empty()) {
+        /* Clears the custom colour rather than pinning the palette's current one: "default" is
+         * the palette colour, which follows the seed. Pinning it would freeze the object
+         * through the next shuffle and write it into the mergelist as a custom colour. */
         for (auto index : selectedObjectIndices) {
-            auto & colormap = Segmentation::singleton().overlayColorMap;
-            auto & obj = objects[index];
-            obj.color = colormap[obj.id % colormap.size()];
+            objects[index].color = boost::none;
+            emit changedRow(static_cast<int>(index));
         }
         emit resetData();
     }
 }
 
-void Segmentation::generateColors() {
-    std::uniform_int_distribution<uint8_t> dist;
-    std::mt19937 rng(std::random_device{}());
-    for (auto & elem : overlayColorMap) {
-        elem = std::make_tuple(dist(rng), dist(rng), dist(rng));
-    }
-    emit resetData();
+/* Re-deals the palette by stepping the seed, rather than overwriting the palette with random
+ * RGB as this used to: the colours stay the curated, mutually distinct set, any shuffle can
+ * be returned to by its seed, and seed 0 is always the original assignment. */
+void Segmentation::shuffleColors() {
+    setColorSeed(paletteSeed + 1);
 }
 
 void Segmentation::toggleVolumeRender(const bool render) {

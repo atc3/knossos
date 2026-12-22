@@ -145,7 +145,8 @@ class MainWindow : public QMainWindow {
     QAction *createSynapse;
     static constexpr int FILE_DIALOG_HISTORY_MAX_ENTRIES = 10;
     std::array<QAction*, FILE_DIALOG_HISTORY_MAX_ENTRIES> historyEntryActions;
-    QAction *generateLUTAction;
+    QAction *generateLUTAction;// Shuffle Colors
+    QAction *resetColorsAction{};
     QAction *jumpToCycle;
     QAction *newTreeAction;
     QAction *popBranchAction;
