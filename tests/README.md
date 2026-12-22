@@ -353,6 +353,26 @@ lines key slices up with.
 c++ -std=c++17 -O2 -I .. -o /tmp/slicealign_test slicealign_test.cpp && /tmp/slicealign_test
 ```
 
+## intensitywindow_test
+
+Exercises `widgets/intensitywindow.h`, the brightness/contrast window of the Layers panel.
+- **Render settings:** a window converts to the renderer's bias and range delta and back
+  exactly. Fed to a copy of the renderer's own formula (`datasetAdjustment` in `viewer.cpp`),
+  every window, inverted or not, shows its black point black and its white point white,
+  clips outside, and is monotonic in between. A zero-width window does not divide by zero.
+- **Percentiles:** min–max, 1–99% and 5–95% agree with a sort over 2000 random histograms.
+  Empty histograms give nothing, a flat image widens to one value, and the auto buttons keep
+  an inverted window inverted.
+- **Histogram of the screen:** counting a rectangle of a viewport's raw-value buffer, which is
+  laid out in cube-sized blocks like the texture, agrees with counting the same rectangle of
+  a plain image. This covers rectangles reaching past the texture, and skips no-data texels.
+
+```bash
+c++ -std=c++17 -O2 -I .. -o /tmp/intensitywindow_test intensitywindow_test.cpp && /tmp/intensitywindow_test
+```
+
+Exits non-zero on failure.
+
 ## objectcolor_test
 
 Exercises `segmentation/objectcolor.h`, which decides the palette color of an object or a bare

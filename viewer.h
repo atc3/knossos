@@ -26,6 +26,7 @@
 #include "slicer/gpucuber.h"
 #include "usermove.h"
 #include "widgets/preferences/navigationtab.h"
+#include "widgets/intensitywindow.h"
 #include "widgets/mainwindow.h"
 #include "widgets/viewports/viewportbase.h"
 
@@ -188,7 +189,7 @@ private:
 
     void vpGenerateTexture(ViewportArb & vp, const std::size_t layerId);
 
-    void dcSliceExtract(std::uint8_t * datacube, Coordinate cubePosInAbsPx, std::uint8_t * slice, ViewportOrtho & vp, const std::size_t layerId, const boost::optional<decltype(Dataset::LayerRenderSettings::combineSlicesType)> combineType);
+    void dcSliceExtract(std::uint8_t * datacube, Coordinate cubePosInAbsPx, std::uint8_t * slice, std::uint16_t * raw, ViewportOrtho & vp, const std::size_t layerId, const boost::optional<decltype(Dataset::LayerRenderSettings::combineSlicesType)> combineType);
     void dcSliceExtract(std::uint8_t * datacube, floatCoordinate *currentPxInDc_float, std::uint8_t * slice, int s, int *t, const floatCoordinate & v2, const std::size_t layerId, float usedSizeInCubePixels);
 
     void ocSliceExtract(std::uint64_t * datacube, Coordinate cubePosInAbsPx, std::uint8_t * slice, ViewportOrtho & vp, const std::size_t layerId);
@@ -197,6 +198,8 @@ private:
 
     Remote remote;
 public:
+    // the data values of an image layer in the visible part of the visible ortho viewports, before its window is applied
+    intensitywindow::Histogram visibleHistogram(const std::size_t layerId) const;
     Viewer();
     // there’s a problem (mesa only?)
     // rendering knossos at full speed and displaying a i.e. file dialog or uploading a file
