@@ -23,9 +23,11 @@
 #include "skeletonview.h"
 
 #include "annotation/annotation.h"
+#include "dataset.h"
 #include "action_helper.h"
 #include "gui_wrapper.h"
 #include "model_helper.h"
+#include "segmentation/cubeloader.h"
 #include "segmentation/segmentation.h"
 #include "segmentation/skeletonwatershedrun.h"
 #include "skeleton/node.h"
@@ -47,6 +49,9 @@
 #include <QRegExpValidator>
 #include <QSignalBlocker>
 #include <QStandardPaths>
+
+#include <algorithm>
+#include <map>
 
 template<typename Func>
 void question(Func func, const QString & acceptButtonText, const QString & text, const QString & extraText = "") {
@@ -94,6 +99,17 @@ QString propertyStringWithoutComment(const QVariantHash & properties) {
 }
 
 namespace {
+// selects the object of a segmentation id, alone: its object if it has one, else a new one for it, as clicking the voxel does
+void selectObjectOfId(const std::uint64_t id, const Coordinate & position) {
+    auto & seg = Segmentation::singleton();
+    seg.clearObjectSelection();
+    if (const auto objectIndex = seg.objectIndexOfSubobject(id)) {
+        seg.selectObject(*objectIndex);
+    } else {
+        seg.selectMergedObjectFromSubObject(id, position);
+    }
+}
+
 bool isWatershedProperty(const QString & key) {
     return key.startsWith(skelwsprop::Prefix);
 }
@@ -406,7 +422,7 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
     treeWatershedFilterCombo.setToolTip(tr("List trees by what the skeleton watershed did with them. Z and Shift+Z step through the listed trees;\n"
                                            "with Split or Changed since split they also select the tree's piece."));
 
-    goToButton.setToolTip(tr("Center the view on the selected tree's first node.\n"
+    goToButton.setToolTip(tr("Center the view on the selected tree's first node, and select the object it lies on.\n"
                              "Enter in the tree table does the same, as does double-clicking a tree's ID."));
     goToButton.setEnabled(false);
     watershedButton.setToolTip(tr("Split the objects the selected trees lie on, one piece per tree on the object.\n"
@@ -603,6 +619,8 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
         treeRecreate();
     });
     QObject::connect(&goToButton, &QPushButton::clicked, [this](){ jumpToSelectedTree(); });
+    goToObjectTimer.setSingleShot(true);
+    QObject::connect(&goToObjectTimer, &QTimer::timeout, this, &SkeletonView::selectGoToObject);
     // a tree stays selected while there is one, so this goes off only with the last tree deleted or the skeleton cleared
     const auto updateGoTo = [this](){ goToButton.setEnabled(!state->skeletonState->selectedTrees.empty()); };
     QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::treeSelectionChangedSignal, this, updateGoTo);
@@ -1090,10 +1108,61 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
     });
 }
 
-void SkeletonView::jumpToSelectedTree() const {
+void SkeletonView::jumpToSelectedTree() {
     const auto & trees = state->skeletonState->selectedTrees;
-    if (!trees.empty() && !trees.front()->nodes.empty()) {
-        Skeletonizer::singleton().jumpToNode(trees.front()->nodes.front());
+    if (trees.empty() || trees.front()->nodes.empty()) {
+        return;
+    }
+    Skeletonizer::singleton().jumpToNode(trees.front()->nodes.front());
+    goToTreeId = trees.front()->treeID;
+    goToPosition = state->viewerState->currentPosition;
+    goToObjectWaited.start();
+    Segmentation::singleton().clearObjectSelection();// not the last object's outline while this one loads
+    selectGoToObject();
+}
+
+/* Selects the object Go to's tree lies on, so its voxels are outlined: a split tree's piece, else
+ * the id under its first node, else (that node on background, say a cut line) the most common id
+ * under its other nodes that are loaded. The first node's block is usually not in memory straight
+ * after the jump, so this tries again until it is, and gives up if you move on first. */
+void SkeletonView::selectGoToObject() {
+    goToObjectTimer.stop();
+    auto & seg = Segmentation::singleton();
+    const auto * tree = Skeletonizer::singleton().findTreeByTreeID(goToTreeId);
+    if (tree == nullptr || tree->nodes.empty() || !seg.enabled || seg.layerId >= Dataset::datasets.size()
+            || state->viewerState->currentPosition != goToPosition) {
+        return;
+    }
+    const auto & first = tree->nodes.front().position;
+    bool ok = false;
+    const auto piece = tree->properties.value(skelwsprop::Piece).toString().toULongLong(&ok);
+    if (ok && watershedStatusOf(*tree) == skelwsprop::Done) {
+        selectObjectOfId(piece, first);
+        return;
+    }
+    const auto background = seg.getBackgroundId();
+    const auto underFirst = readLayerVoxel(first, seg.layerId);
+    if (!underFirst) {
+        if (goToObjectWaited.elapsed() < 20000) {
+            goToObjectTimer.start(100);
+        }
+        return;
+    }
+    if (*underFirst != background) {
+        selectObjectOfId(*underFirst, first);
+        return;
+    }
+    std::map<std::uint64_t, std::pair<std::size_t, Coordinate>> under;
+    for (const auto & node : tree->nodes) {
+        const auto id = readLayerVoxel(node.position, seg.layerId);
+        if (id && *id != background) {
+            auto & entry = under.emplace(*id, std::pair<std::size_t, Coordinate>{0, node.position}).first->second;
+            ++entry.first;
+        }
+    }
+    if (!under.empty()) {
+        const auto best = std::max_element(std::begin(under), std::end(under), [](const auto & a, const auto & b){ return a.second.first < b.second.first; });
+        selectObjectOfId(best->first, best->second.second);
     }
 }
 
@@ -1146,13 +1215,7 @@ void SkeletonView::jumpToNextTree(const bool forward) const {
         bool ok = false;
         const auto piece = elem.properties.value(skelwsprop::Piece).toString().toULongLong(&ok);
         if (selectPiece && ok && watershedStatusOf(elem) == skelwsprop::Done && !elem.nodes.empty()) {
-            auto & seg = Segmentation::singleton();
-            seg.clearObjectSelection();
-            if (const auto objectIndex = seg.objectIndexOfSubobject(piece)) {
-                seg.selectObject(*objectIndex);
-            } else {
-                seg.selectMergedObjectFromSubObject(piece, elem.nodes.front().position);
-            }
+            selectObjectOfId(piece, elem.nodes.front().position);
         }
     });
 }

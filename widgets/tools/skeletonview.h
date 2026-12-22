@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include "coordinate.h"
 #include "widgets/Spoiler.h"
 #include "widgets/UserOrientableSplitter.h"
 #include "widgets/flowlayout.h"
@@ -40,6 +41,8 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QSortFilterProxyModel>
+#include <QElapsedTimer>
+#include <QTimer>
 #include <QTreeView>
 #include <QVBoxLayout>
 
@@ -132,6 +135,11 @@ class SkeletonView : public QWidget {
     // skeleton watershed: split the objects the trees lie on, one piece per tree
     FlowLayout watershedLayout;
     QPushButton goToButton{tr("Go to")};// the selected tree's first node; Enter in the tree table
+    // Go to also selects the tree's object, once the voxel under its first node has loaded
+    QTimer goToObjectTimer;
+    QElapsedTimer goToObjectWaited;
+    std::uint64_t goToTreeId{0};
+    Coordinate goToPosition;
     QPushButton watershedButton{tr("Watershed")};
     QPushButton watershedAllButton{tr("Watershed all")};
     QLabel watershedTagLabel{tr("Tag:")};
@@ -201,7 +209,8 @@ class SkeletonView : public QWidget {
 
     void exportSWC(const bool pixelSpace);
     void runWatershed(bool all);
-    void jumpToSelectedTree() const;
+    void jumpToSelectedTree();
+    void selectGoToObject();
     bool eventFilter(QObject * watched, QEvent * event) override;
 public:
     /* Skeletons in the slice viewports, on or off — the same switch as Preferences ▸ Trees ▸
