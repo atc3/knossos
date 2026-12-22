@@ -178,6 +178,7 @@ class MainWindow : public QMainWindow {
     QAction *shapeInterpolationToggleModeAction{};
     QAction *jumpToActiveNodeAction{};// held so its `S` shortcut can yield in paint modes
     QAction *nextNodeInTableAction{};// held so its `N` shortcut can yield in paint modes
+    QAction *showSkeletonsAction{};// checkable, kept in step with Preferences ▸ Trees and the Skeletons tab
     /* Held only so their auto-repeat can be turned off. Unlike nextNodeInTableAction these
      * two stay enabled in every work mode on purpose — see the comment at their binding. */
     QAction *nextInventoryObjectAction{}, *prevInventoryObjectAction{};

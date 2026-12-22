@@ -1302,6 +1302,23 @@ void MainWindow::createMenus() {
     addApplicationShortcut(*viewMenu, QIcon(), tr("Previous Node in Table"), this, [this](){widgetContainer.annotationWidget.skeletonTab.jumpToNextNode(false);}, Qt::Key_P);
     addApplicationShortcut(*viewMenu, QIcon(), tr("Next Tree in Table"), this, [this](){widgetContainer.annotationWidget.skeletonTab.jumpToNextTree(true);}, Qt::Key_Z);
     addApplicationShortcut(*viewMenu, QIcon(), tr("Previous Tree in Table"), this, [this](){widgetContainer.annotationWidget.skeletonTab.jumpToNextTree(false);}, Qt::SHIFT + Qt::Key_Z);
+    /* Skeletons in the slice viewports, on or off. Preferences ▸ Trees owns the setting (and
+     * saves it); this entry, its shortcut and the Skeletons tab's checkbox all drive it and
+     * follow it, so whichever is used the other two agree. A hidden skeleton is not drawn in
+     * the picking pass either, so clicks while painting go to the voxels underneath. */
+    auto * treesTab = &widgetContainer.preferencesWidget.treesTab;
+    auto * showSkeletonsCheck = &widgetContainer.annotationWidget.skeletonTab.showSkeletonsCheck;
+    showSkeletonsAction = &addApplicationShortcut(*viewMenu, QIcon(), tr("Show Skeletons"), this, [this, treesTab](){
+        treesTab->setShowInOrtho(showSkeletonsAction->isChecked());
+    }, Qt::CTRL + Qt::SHIFT + Qt::Key_T);
+    showSkeletonsAction->setCheckable(true);
+    showSkeletonsAction->setChecked(treesTab->showsInOrtho());
+    showSkeletonsCheck->setChecked(treesTab->showsInOrtho());
+    QObject::connect(treesTab, &TreesTab::orthoVisibilityChanged, this, [this, showSkeletonsCheck](const bool shown){
+        showSkeletonsAction->setChecked(shown);
+        showSkeletonsCheck->setChecked(shown);
+    });
+    QObject::connect(showSkeletonsCheck, &QCheckBox::toggled, treesTab, &TreesTab::setShowInOrtho);
     /* Next / previous object in the scanned inventory. Deliberately absent from every list
      * in setWorkMode(): finding an existing object to refine is wanted in all of them, and
      * unlike N and P above these two are not contended, so nothing has to yield. Comma and
