@@ -375,3 +375,19 @@ c++ -std=c++17 -O2 -I .. -o /tmp/objectcolor_test objectcolor_test.cpp && /tmp/o
 ```
 
 Exits non-zero on failure.
+
+## segmentation palette
+
+Not a C++ test. `resources/color_palette/segmentation.json`, the segmentation overlay
+palette, is generated from `default.json` by `resources/color_palette/segmentation_palette.py`.
+That script replaces each color within CIEDE2000 25 of white, at its own index, with a
+saturated mid-lightness color. `--check` fails if any of these hold:
+- A committed color is within that distance of white.
+- An index other than the near-white ones changed.
+- The file differs from what the script produces.
+
+```bash
+python3 ../resources/color_palette/segmentation_palette.py --check
+```
+
+Needs numpy.

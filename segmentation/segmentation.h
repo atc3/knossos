@@ -405,7 +405,8 @@ public:
     void mergelistSave(QTextStream & stream) const;
     void mergelistLoad(QIODevice & file);
     void mergelistLoad(QTextStream & stream);
-    void loadOverlayLutFromFile(const QString & filename = ":/resources/color_palette/default.json");
+    // segmentation.json is default.json with its near-white colors replaced; see resources/color_palette/segmentation_palette.py
+    void loadOverlayLutFromFile(const QString & filename = ":/resources/color_palette/segmentation.json");
     template<typename Func>
     void bulkOperation(Func func) {
         {
