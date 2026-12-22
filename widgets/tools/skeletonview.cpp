@@ -39,6 +39,7 @@
 #include <QFormLayout>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QKeySequence>
 #include <QMessageBox>
 #include <QRegExpValidator>
 #include <QSignalBlocker>
@@ -376,7 +377,14 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
 
     treeCommentLayout.addWidget(&treeCommentFilter);
     treeCommentLayout.addWidget(&treeRegex);
-    treeLayout.addWidget(&treeFilterCombo);
+    showSkeletonsCheck.setChecked(true);
+    showSkeletonsCheck.setToolTip(tr("Show skeletons in the slice viewports (%1).\n"
+                                     "Hidden skeletons cannot be clicked either, so painting goes through them.")
+                                  .arg(QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_T).toString(QKeySequence::NativeText)));
+    treeTopLayout.addWidget(&treeFilterCombo);
+    treeTopLayout.addStretch();
+    treeTopLayout.addWidget(&showSkeletonsCheck);
+    treeLayout.addLayout(&treeTopLayout);
     treeLayout.addLayout(&treeCommentLayout);
     treeLayout.addWidget(&treeView);
     treeLayout.addWidget(&treeCountLabel);

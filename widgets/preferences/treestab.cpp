@@ -132,8 +132,9 @@ TreesTab::TreesTab(QWidget *parent) : QWidget(parent) {
     QObject::connect(&vp3dGroup, &QGroupBox::toggled, [](const bool checked) {
         state->viewerState->skeletonDisplayVP3D.setFlag(TreeDisplay::ShowIn3DVP, checked);
     });
-    QObject::connect(&vpOrthoGroup, &QGroupBox::toggled, [](const bool checked) {
+    QObject::connect(&vpOrthoGroup, &QGroupBox::toggled, [this](const bool checked) {
         state->viewerState->skeletonDisplayVPOrtho.setFlag(TreeDisplay::ShowInOrthoVPs, checked);
+        emit orthoVisibilityChanged(checked);
     });
     QObject::connect(&vp3dButtonGroup, &QButtonGroup::idToggled, [](const auto buttonID, const bool clicked) {
         if (buttonID == TreeDisplay::OnlySelected) {

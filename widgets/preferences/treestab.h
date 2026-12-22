@@ -98,8 +98,12 @@ class TreesTab : public QWidget
     void loadSettings(const QSettings & settings);
 public:
     explicit TreesTab(QWidget *parent = nullptr);
+    bool showsInOrtho() const { return vpOrthoGroup.isChecked(); }
+    // the one switch for skeletons in the slice viewports; the Skeletons tab and the View menu drive it too
+    void setShowInOrtho(const bool show) { vpOrthoGroup.setChecked(show); }
 
 signals:
+    void orthoVisibilityChanged(bool shown);
 
 public slots:
     void setTreeVisibility(const bool showIn3d, const bool onlySelectedIn3d, const bool showInOrtho, const bool onlySelectedInOrtho);
