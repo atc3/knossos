@@ -185,6 +185,8 @@ class Skeletonizer : public QObject {
     Q_OBJECT
     QSet<QString> textProperties;
     QSet<QString> numberProperties;
+    // set while delTree removes a tree's nodes, so their fragments return to their own colours
+    bool deletingTree{false};
 public:
     bool simpleEnough(const std::vector<nodeListElement*> & nodes) {
         return nodes.size() < 100;
