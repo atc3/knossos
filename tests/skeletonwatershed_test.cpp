@@ -201,6 +201,47 @@ void invariants() {
     }
 }
 
+// ---- lines are drawn where the offline script draws them ----
+
+/* line_nd rounds half to even, so a line that passes exactly between two voxels lands on
+ * one or the other depending on where it is drawn. The offline script draws node − box
+ * start; treeVoxels(tree, origin) must equal drawing the tree moved to that frame. */
+void lineFrame() {
+    // a line with such ties, from a real object: moved one voxel, it picks other voxels
+    std::vector<skelws::Voxel> a, b;
+    skelws::lineNd({78, 81, 67}, {60, 84, 82}, a);
+    skelws::lineNd({79, 82, 68}, {61, 85, 83}, b);
+    bool moved = a.size() == b.size();
+    bool same = moved;
+    for (std::size_t i = 0; moved && i < a.size(); ++i) {
+        same = same && b[i] == skelws::Voxel{a[i][0] + 1, a[i][1] + 1, a[i][2] + 1};
+    }
+    check(moved && !same, "a line with ties is not the same line moved");
+
+    std::mt19937 rng(7);
+    std::uniform_int_distribution<int> coord(0, 60), off(-3, 40), count(1, 4);
+    int failed = 0;
+    for (int trial = 0; trial < 500; ++trial) {
+        skelws::Tree tree;
+        const int nodes = count(rng);
+        for (int i = 0; i < nodes; ++i) {
+            tree.nodes.push_back({coord(rng), coord(rng), coord(rng)});
+            tree.targets.push_back(i + 1 < nodes ? std::vector<int>{i + 1} : std::vector<int>{});
+        }
+        const skelws::Voxel o{off(rng), off(rng), off(rng)};
+        auto moved = tree;
+        for (auto & v : moved.nodes) {
+            v = {v[0] + o[0], v[1] + o[1], v[2] + o[2]};
+        }
+        auto want = skelws::treeVoxels(tree);
+        for (auto & v : want) {
+            v = {v[0] + o[0], v[1] + o[1], v[2] + o[2]};
+        }
+        failed += skelws::treeVoxels(moved, o) != want;
+    }
+    check(failed == 0, "treeVoxels(tree moved by o, o) is the tree's own line moved by o (" + std::to_string(failed) + " of 500 differ)");
+}
+
 void binning() {
     // a grid made of 2x2x2 blocks bins to the block grid exactly
     std::mt19937 rng(3);
@@ -285,6 +326,8 @@ void fixture(const std::string & path) {
     }
     skelws::Params params;
     params.iterations = iterations;
+    // the generator's box is the array, which starts `pad` into the grid (half that binned)
+    params.lineOrigin = binned ? skelws::Voxel{pad / 2, pad / 2, pad / 2} : skelws::Voxel{pad, pad, pad};
     std::vector<std::uint16_t> got(n, 0);
     if (!binned) {
         const auto r = skelws::split(full, trees, params);
@@ -351,6 +394,7 @@ void fixtures(const std::string & dir) {
 int main(int argc, char ** argv) {
     edtAgainstBruteForce();
     invariants();
+    lineFrame();
     binning();
     if (argc > 1) {
         fixtures(argv[1]);

@@ -60,7 +60,7 @@ Split an object by placing one skeleton tree inside each piece it should become,
 - The table can be filtered by that status; **Z** / **Shift+Z** then step through the listed trees. With *Split* or *Changed since split*, each step also selects the tree's piece.
 - A run is one undo step. If it outgrows the undo size limit it is split into more steps, and the report says so. Undo also restores the tree statuses, tags and inventory rows.
 - Trees are never moved or deleted. Their status is saved with the annotation, as `skelws*` attributes of the tree.
-- An object whose bounding box exceeds 6×10⁷ voxels is split at half resolution, as offline; above eight times that it is refused. The watershed is refused in Merge Tracing mode.
+- An object whose bounding box exceeds 6×10⁷ voxels is split at half resolution, and its cut is two voxels wide; above eight times that it is refused. The offline script switches to half resolution only above 3×10⁸ voxels, so between the two thresholds the result differs from offline. The watershed is refused in Merge Tracing mode.
 
 ### Datasets and loading
 - **Neuroglancer precomputed segmentations** (`ServerFormat = 'precomputed'` in a `.k.toml`): sharded and unsharded, `compressed_segmentation` and raw, uint64. Volumes the reader cannot handle yet (other data types, gzip shards, a non-zero `voxel_offset`) are refused with the reason rather than shown wrong.

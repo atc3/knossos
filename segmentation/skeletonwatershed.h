@@ -159,9 +159,16 @@ inline void lineNd(const Voxel & start, const Voxel & stop, std::vector<Voxel> &
     }
 }
 
-// The voxels of one tree's skeleton, before dilation, as the offline script draws them.
-inline std::vector<Voxel> treeVoxels(const Tree & tree) {
+/* The voxels of one tree's skeleton, before dilation, as the offline script draws them.
+ *
+ * `origin` is where the offline script's box starts, in grid coordinates, and each line is
+ * drawn relative to it, as the script draws node − box start. Where a line passes exactly
+ * between two voxels, the half-to-even rounding picks the even one, so drawing the same line
+ * one voxel further along can pick the other voxel. A seed one voxel off is enough to move
+ * the cut in a thin object. */
+inline std::vector<Voxel> treeVoxels(const Tree & tree, const Voxel & origin = {0, 0, 0}) {
     std::vector<Voxel> out;
+    const auto local = [&](const Voxel & v){ return Voxel{v[0] - origin[0], v[1] - origin[1], v[2] - origin[2]}; };
     for (std::size_t i = 0; i < tree.nodes.size(); ++i) {
         const auto & targets = i < tree.targets.size() ? tree.targets[i] : std::vector<int>{};
         if (targets.empty()) {
@@ -172,7 +179,13 @@ inline std::vector<Voxel> treeVoxels(const Tree & tree) {
             if (tree.nodes[t] == tree.nodes[i]) {
                 out.push_back(tree.nodes[i]);
             } else {
-                lineNd(tree.nodes[i], tree.nodes[t], out);
+                const auto first = out.size();
+                lineNd(local(tree.nodes[i]), local(tree.nodes[t]), out);
+                for (auto j = first; j < out.size(); ++j) {
+                    for (int a = 0; a < 3; ++a) {
+                        out[j][a] += origin[a];
+                    }
+                }
             }
         }
     }
@@ -186,10 +199,10 @@ inline std::vector<Voxel> treeVoxels(const Tree & tree) {
  * grid, so a hundred trees cost a hundred small boxes and not a hundred passes over the
  * object. Line voxels outside the grid are dropped first, as the offline script clips them
  * to its box. */
-inline std::vector<Label> seeds(const Grid & grid, const std::vector<Tree> & trees, const int iterations) {
+inline std::vector<Label> seeds(const Grid & grid, const std::vector<Tree> & trees, const int iterations, const Voxel & origin = {0, 0, 0}) {
     std::vector<Label> markers(grid.voxels(), 0);
     for (std::size_t k = 0; k < trees.size() && k < MAX_TREES; ++k) {
-        auto line = treeVoxels(trees[k]);
+        auto line = treeVoxels(trees[k], origin);
         line.erase(std::remove_if(std::begin(line), std::end(line), [&](const Voxel & v){
             return !grid.inside(v[0], v[1], v[2]);
         }), std::end(line));
@@ -414,6 +427,9 @@ inline std::vector<std::size_t> oneSidedLines(const Grid & grid, const std::vect
 struct Params {
     int iterations{1};                  // seed dilation, as --marker-iters
     double spacing[3]{1, 1, 1};         // nanometres per voxel, x y z
+    /* Where the offline script's box starts, in grid coordinates (it may lie outside the
+     * grid). The skeleton lines are drawn relative to it; see treeVoxels(). */
+    Voxel lineOrigin{0, 0, 0};
 };
 
 struct Result {
@@ -430,7 +446,7 @@ struct Result {
 
 inline Result split(const Grid & grid, const std::vector<Tree> & trees, const Params & params, const std::atomic<bool> * cancel = nullptr) {
     Result result;
-    result.labels = seeds(grid, trees, params.iterations);
+    result.labels = seeds(grid, trees, params.iterations, params.lineOrigin);
     {
         auto level = squaredDepth(grid, params.spacing);
         for (auto & v : level) {

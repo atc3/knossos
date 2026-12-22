@@ -174,6 +174,25 @@ def cases(rng):
                     pts.append(q)
             trees.append(path(pts))
         yield f"random{r}", m, trees, int(rng.integers(0, 3))
+    # 21.. thin tubes seeded along their length. Where a line passes exactly between two
+    # voxels, line_nd's half-to-even rounding depends on where the box starts; in a tube this
+    # thin, a seed voxel off by one moves the cut, which the thick shapes above never show.
+    for r in range(10):
+        m = np.zeros(S, bool)
+        pts = [(int(rng.integers(4, 60)), int(rng.integers(4, 36)), int(rng.integers(4, 36))) for _ in range(int(rng.integers(5, 9)))]
+        for a, b in zip(pts, pts[1:]):
+            m |= capsule(S, a, b, float(rng.choice([1.0, 1.5, 2.0])))
+        trees = []
+        for a, b in zip(pts, pts[1:]):
+            if rng.random() < 0.9:
+                t = rng.uniform(0.2, 0.45)
+                u = rng.uniform(0.55, 0.8)
+                p0 = tuple(int(round(a[i] + t * (b[i] - a[i]))) for i in range(3))
+                p1 = tuple(int(round(a[i] + u * (b[i] - a[i]))) for i in range(3))
+                trees.append(path([p0, p1]))
+        if len(trees) < 2:
+            trees = [path([pts[0], pts[1]]), path([pts[-2], pts[-1]])]
+        yield f"thin{r}", m, trees, int(rng.integers(0, 2))
 
 
 def expected_from(mask, ws):
@@ -233,7 +252,7 @@ def main():
         write(out / f"{name}.bin", mask, trees, iters, 0, exp)
         n += 1
         # the same object at 2x binning, as apply_knossos_skeleton_splits.py does it
-        if name in ("dumbbell", "beads", "tripod", "random0", "random3"):
+        if name in ("dumbbell", "beads", "tripod", "random0", "random3", "thin2", "thin6"):
             pad = [(0, s % 2) for s in mask.shape]
             sz, sy, sx = (s // 2 for s in np.pad(mask, pad).shape)
             mb = np.pad(mask, pad).reshape(sz, 2, sy, 2, sx, 2).any(axis=(1, 3, 5))

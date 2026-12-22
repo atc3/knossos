@@ -38,6 +38,11 @@
  * only edges between kept nodes are drawn. A tree alone on its object changes nothing.
  * Synapse trees are not seeds.
  *
+ * The order only matters where two trees' seeds overlap (the later one keeps the voxels) and
+ * where two pieces of equal size meet (the later one gives up the cut). The offline script
+ * takes its trees from knossos_utils, which holds them in a set, so it has no fixed order
+ * there and those two cases can come out either way from one run to the next.
+ *
  * ## What it reads
  *
  * Only the label layer (LabelOnlyLoading). The object's extent is not known in advance, so

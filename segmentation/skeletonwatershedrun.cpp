@@ -65,6 +65,8 @@ namespace {
  * holds about 10 bytes a voxel — the grid, the labels, the depth — plus the flood's heap, so
  * this is roughly a 700 MB ceiling, which a laptop can spare for a moment. */
 constexpr std::size_t BIG_BOX_VOXELS = 60'000'000;
+// apply_knossos_skeleton_splits.py's BOX_PAD: its box is the object's grown by this
+constexpr int OFFLINE_BOX_PAD = 32;
 // Past this even the binned split is refused: the object is most of a dataset.
 constexpr std::size_t REFUSE_BOX_VOXELS = 8 * BIG_BOX_VOXELS;
 // A safety net on the block search, far above anything the voxel cap allows.
@@ -568,7 +570,9 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
     SkelwsReport report;
     auto & seg = Segmentation::singleton();
     auto & annotation = Annotation::singleton();
-    if (!seg.enabled || !seg.hasSegData() || seg.layerId >= Dataset::datasets.size()) {
+    /* Not hasSegData(), which morphology checks: that says whether the annotation has objects
+     * or painted blocks yet, and a session that has only placed skeletons has neither. */
+    if (!seg.enabled || seg.layerId >= Dataset::datasets.size()) {
         report.message = QObject::tr("Watershed: there is no segmentation layer to split.");
         return report;
     }
@@ -683,13 +687,14 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
     }
 
     Tally tally;
+    // in trees: a tree split earlier is alone on its piece now, and still counts as split
     std::size_t toSplit = 0, treesOnThem = 0, singles = 0, already = 0;
     for (const auto & g : groups) {
         const bool allDone = std::all_of(std::begin(g.trees), std::end(g.trees), [](const TreeRec * t){ return t->doneUnchanged(); });
-        if (g.trees.size() < 2) {
+        if (allDone && (g.trees.size() < 2 || request.all)) {
+            already += g.trees.size();
+        } else if (g.trees.size() < 2) {
             ++singles;
-        } else if (request.all && allDone) {
-            ++already;
         } else {
             ++toSplit;
             treesOnThem += g.trees.size();
@@ -698,15 +703,15 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
     if (request.all) {
         if (toSplit == 0) {
             finish();
-            report.message = QObject::tr("Watershed all: no object has two or more trees that are not split already (%1 alone on their object, %2 already split, %3 not on an object).")
-                    .arg(singles).arg(already).arg(offObject.size());
+            report.message = QObject::tr("Watershed all: nothing to split. %1 tree(s) already split and not changed since, %2 alone on their object, %3 not on an object.")
+                    .arg(already).arg(singles).arg(offObject.size());
             return report;
         }
         progress.hide();
         const auto answer = QMessageBox::question(parent, QObject::tr("Watershed all skeletons"),
                 QObject::tr("Split %n object(s) along the %1 trees on them?", "", static_cast<int>(toSplit)).arg(treesOnThem)
-                + QObject::tr("\n\nLeft as they are: %1 tree(s) alone on their object, %2 object(s) already split and not changed since, %3 tree(s) not on any object.")
-                  .arg(singles).arg(already).arg(offObject.size())
+                + QObject::tr("\n\nLeft as they are: %1 tree(s) already split and not changed since, %2 alone on their object, %3 not on any object.")
+                  .arg(already).arg(singles).arg(offObject.size())
                 + QObject::tr("\n\nThe whole run is one step in the undo history."),
                 QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Ok);
         if (answer != QMessageBox::Ok) {
@@ -948,6 +953,18 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         params.spacing[0] = spacing.x;
         params.spacing[1] = spacing.y;
         params.spacing[2] = spacing.z;
+        /* The offline script's box starts 32 voxels below the object, clipped at the volume's
+         * start, and on an even voxel when it bins. It draws the skeleton lines relative to
+         * that start, so this has to as well: see skelws::treeVoxels. */
+        for (int a = 0; a < 3; ++a) {
+            auto start = std::max(ext.box.lo[a] - OFFLINE_BOX_PAD, 0);
+            if (binned) {
+                start -= start % 2;
+                params.lineOrigin[a] = start / 2 - origin[a];
+            } else {
+                params.lineOrigin[a] = start - origin[a];
+            }
+        }
         std::atomic<bool> stop{false};
         skelws::Result result;
         auto future = QtConcurrent::run([&result, &grid, &trees, params, &stop](){ result = skelws::split(grid, trees, params, &stop); });
