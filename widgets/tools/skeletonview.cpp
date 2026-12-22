@@ -41,6 +41,7 @@
 #include <QFormLayout>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QKeyEvent>
 #include <QKeySequence>
 #include <QMessageBox>
 #include <QRegExpValidator>
@@ -405,6 +406,9 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
     treeWatershedFilterCombo.setToolTip(tr("List trees by what the skeleton watershed did with them. Z and Shift+Z step through the listed trees;\n"
                                            "with Split or Changed since split they also select the tree's piece."));
 
+    goToButton.setToolTip(tr("Center the view on the selected tree's first node.\n"
+                             "Enter in the tree table does the same, as does double-clicking a tree's ID."));
+    goToButton.setEnabled(false);
     watershedButton.setToolTip(tr("Split the objects the selected trees lie on, one piece per tree on the object.\n"
                                   "The cut runs through the narrowest neck between two trees; the trees themselves are not changed."));
     watershedAllButton.setToolTip(tr("Split every object with two or more trees on it, except those already split and not changed since."));
@@ -415,7 +419,7 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
     watershedDilationSpin.setRange(0, 5);
     watershedDilationSpin.setValue(1);
     watershedDilationSpin.setToolTip(tr("How many voxels each tree's line is grown by to make its seed (the offline --marker-iters)."));
-    for (auto * button : {&watershedButton, &watershedAllButton}) {
+    for (auto * button : {&goToButton, &watershedButton, &watershedAllButton}) {
         button->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         button->setMinimumWidth(20);
     }
@@ -476,6 +480,7 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
     treeTopLayout.addStretch();
     treeTopLayout.addWidget(&showSkeletonsCheck);
     treeLayout.addLayout(&treeTopLayout);
+    watershedLayout.addWidget(&goToButton);
     watershedLayout.addWidget(&watershedButton);
     watershedLayout.addWidget(&watershedAllButton);
     watershedLayout.addWidget(&watershedTagLabel);
@@ -597,6 +602,12 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
         treeModel.watershedFilter = static_cast<TreeModel::WatershedFilter>(index);
         treeRecreate();
     });
+    QObject::connect(&goToButton, &QPushButton::clicked, [this](){ jumpToSelectedTree(); });
+    // a tree stays selected while there is one, so this goes off only with the last tree deleted or the skeleton cleared
+    const auto updateGoTo = [this](){ goToButton.setEnabled(!state->skeletonState->selectedTrees.empty()); };
+    QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::treeSelectionChangedSignal, this, updateGoTo);
+    QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::treeRemovedSignal, this, updateGoTo);
+    QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::resetData, this, updateGoTo);
     QObject::connect(&watershedButton, &QPushButton::clicked, [this](){ runWatershed(false); });
     QObject::connect(&watershedAllButton, &QPushButton::clicked, [this](){ runWatershed(true); });
 
@@ -810,12 +821,7 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
         nodeContextMenu.actions().at(deleteActionIndex)->setEnabled(true);
     });
 
-    QObject::connect(treeContextMenu.addAction("&Jump to first node"), &QAction::triggered, [](){
-        const auto * tree = state->skeletonState->selectedTrees.front();
-        if (!tree->nodes.empty()) {
-            Skeletonizer::singleton().jumpToNode(tree->nodes.front());
-        }
-    });
+    QObject::connect(treeContextMenu.addAction("&Jump to first node"), &QAction::triggered, [this](){ jumpToSelectedTree(); });
     addDisabledSeparator(treeContextMenu);
     QObject::connect(treeContextMenu.addAction("Jump to preSynapse"), &QAction::triggered, [](){
         const auto * tree = state->skeletonState->selectedTrees.front();
@@ -1069,12 +1075,42 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
             treeContextMenu.defaultAction()->trigger();
         }
     });
+    // Enter in the tree table presses Go to (eventFilter). The window is a dialog, so making Go to its
+    // default button for good would also fire it on Enter in this tab's filter and tag fields; it is
+    // drawn as the default only while the table has the focus, which is when Enter does press it.
+    treeView.installEventFilter(this);
+    QObject::connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget * now){
+        goToButton.setDefault(now == &treeView);
+    });
     nodeContextMenu.setDefaultAction(nodeContextMenu.actions().front());
     QObject::connect(&nodeView, &QAbstractItemView::doubleClicked, [this](const QModelIndex & index){
         if (index.column() == 0) {
             nodeContextMenu.defaultAction()->trigger();
         }
     });
+}
+
+void SkeletonView::jumpToSelectedTree() const {
+    const auto & trees = state->skeletonState->selectedTrees;
+    if (!trees.empty() && !trees.front()->nodes.empty()) {
+        Skeletonizer::singleton().jumpToNode(trees.front()->nodes.front());
+    }
+}
+
+bool SkeletonView::eventFilter(QObject * watched, QEvent * event) {
+    if (watched == &treeView && (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress)) {
+        const auto & key = *static_cast<QKeyEvent *>(event);
+        if ((key.key() == Qt::Key_Return || key.key() == Qt::Key_Enter) && (key.modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier) {
+            // claim the key first: Return is also the application shortcut that accepts an interpolated
+            // shape, and the view itself would open a comment for editing with it on macOS
+            event->accept();
+            if (event->type() == QEvent::KeyPress) {
+                jumpToSelectedTree();
+            }
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 auto jumoTo = [](const auto & view, const auto & model, const auto & proxy, const bool forward, auto func) {
