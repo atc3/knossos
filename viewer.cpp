@@ -21,6 +21,7 @@
  */
 
 #include "viewer.h"
+#include "widgets/intensitywindowsettings.h"
 
 #include "annotation/annotation.h"
 #include "annotation/file_io.h"
@@ -1287,13 +1288,48 @@ intensitywindow::Histogram Viewer::visibleHistogram(const std::size_t layerId) c
     return histogram;
 }
 
+namespace {
+void applyWindow(Dataset & layer, const intensitywindow::Window & window) {
+    const auto settings = intensitywindow::toRenderSettings(window);
+    layer.renderSettings.bias = settings.bias;
+    layer.renderSettings.rangeDelta = settings.rangeDelta;
+}
+}
+
 void Viewer::datasetColorAdjustmentsChanged() {
-    for (std::size_t layerId{0}; layerId < Dataset::datasets.size(); ++layerId) {
-        Dataset::datasets[layerId].renderSettings.rangeDelta = state->viewerState->luminanceRangeDelta;
-        Dataset::datasets[layerId].renderSettings.bias = state->viewerState->luminanceBias;
+    for (auto & layer : Dataset::datasets) {
+        if (!layer.isOverlay()) {
+            applyWindow(layer, intensitywindow::savedWindow(layer).value_or(viewerState.defaultWindow));
+        }
     }
     reslice_notify();
     emit layerRenderSettingsChanged();
+}
+
+void Viewer::setLayerWindow(const std::size_t layerId, const intensitywindow::Window & window) {
+    if (layerId < Dataset::datasets.size() && !Dataset::datasets[layerId].isOverlay()) {
+        applyWindow(Dataset::datasets[layerId], window);
+        intensitywindow::saveWindow(Dataset::datasets[layerId], window);
+        reslice_notify(layerId);
+    }
+}
+
+void Viewer::resetLayerWindow(const std::size_t layerId) {
+    if (layerId < Dataset::datasets.size() && !Dataset::datasets[layerId].isOverlay()) {
+        intensitywindow::forgetWindow(Dataset::datasets[layerId]);
+        applyWindow(Dataset::datasets[layerId], viewerState.defaultWindow);
+        reslice_notify(layerId);
+        emit layerRenderSettingsChanged();
+    }
+}
+
+bool Viewer::layerHasOwnWindow(const std::size_t layerId) const {
+    return layerId < Dataset::datasets.size() && intensitywindow::savedWindow(Dataset::datasets[layerId]).has_value();
+}
+
+void Viewer::setDefaultWindow(const intensitywindow::Window & window) {
+    viewerState.defaultWindow = window;
+    datasetColorAdjustmentsChanged();// layers without their own follow it
 }
 
 void Viewer::addRotation(const QQuaternion & quaternion) {

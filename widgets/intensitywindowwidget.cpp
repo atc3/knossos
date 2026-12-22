@@ -179,6 +179,8 @@ IntensityWindowWidget::IntensityWindowWidget(QWidget * parent) : QWidget(parent)
     percentile5Button.setText(tr("5–95%"));
     fullButton.setText(tr("full"));
     invertButton.setText(tr("invert"));
+    defaultButton.setText(tr("default"));
+    defaultButton.hide();
     blackSpin.setPrefix(tr("black "));
     whiteSpin.setPrefix(tr("white "));
     blackSpin.setToolTip(tr("Values at or below this show black"));
@@ -188,12 +190,13 @@ IntensityWindowWidget::IntensityWindowWidget(QWidget * parent) : QWidget(parent)
     percentile5Button.setToolTip(tr("From the 5th to the 95th percentile of the values on screen"));
     fullButton.setToolTip(tr("Reset: 0 shows black and 255 white, as with no adjustment"));
     invertButton.setToolTip(tr("Swap the black and white points"));
+    defaultButton.setToolTip(tr("Forget this layer's own window and use the default one from Preferences ▸ Dataset & Segmentation"));
 
     auto * buttons = new QHBoxLayout;
     buttons->setContentsMargins(0, 0, 0, 0);
     buttons->addWidget(&blackSpin);
     buttons->addStretch();
-    for (auto * button : {&minMaxButton, &percentile1Button, &percentile5Button, &fullButton, &invertButton}) {
+    for (auto * button : {&minMaxButton, &percentile1Button, &percentile5Button, &fullButton, &invertButton, &defaultButton}) {
         buttons->addWidget(button);
     }
     buttons->addStretch();
@@ -218,9 +221,15 @@ IntensityWindowWidget::IntensityWindowWidget(QWidget * parent) : QWidget(parent)
     QObject::connect(&percentile5Button, &QToolButton::clicked, this, [this]{ fitTo(0.05, 0.95); });
     QObject::connect(&fullButton, &QToolButton::clicked, this, [this]{ apply(Window{}); });
     QObject::connect(&invertButton, &QToolButton::clicked, this, [this]{ apply({current.white, current.black}); });
+    QObject::connect(&defaultButton, &QToolButton::clicked, this, &IntensityWindowWidget::defaultRequested);
 
     refreshTimer.setInterval(300);
     QObject::connect(&refreshTimer, &QTimer::timeout, this, &IntensityWindowWidget::refreshHistogram);
+}
+
+void IntensityWindowWidget::showDefaultButton(const bool shown, const bool enabled) {
+    defaultButton.setVisible(shown);
+    defaultButton.setEnabled(enabled);
 }
 
 void IntensityWindowWidget::setHistogramSource(std::function<Histogram()> newSource) {

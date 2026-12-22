@@ -298,11 +298,13 @@ LayerDialogWidget::LayerDialogWidget(QWidget *parent) : DialogVisibilityNotify(P
     });
     QObject::connect(&windowWidget, &IntensityWindowWidget::windowChanged, this, [this](const double black, const double white){
         if (const auto layer = currentLayer()) {
-            const auto settings = intensitywindow::toRenderSettings({black, white});
-            auto & layerSettings = Dataset::datasets[*layer].renderSettings;
-            layerSettings.bias = settings.bias;
-            layerSettings.rangeDelta = settings.rangeDelta;
-            state->viewer->reslice_notify(*layer);
+            state->viewer->setLayerWindow(*layer, {black, white});// and saves it for this dataset
+            windowWidget.showDefaultButton(true, true);
+        }
+    });
+    QObject::connect(&windowWidget, &IntensityWindowWidget::defaultRequested, this, [this]{
+        if (const auto layer = currentLayer()) {
+            state->viewer->resetLayerWindow(*layer);
         }
     });
 
@@ -432,6 +434,7 @@ void LayerDialogWidget::updateLayerProperties() {
         const bool isImage = !Dataset::datasets[ordered_index].isOverlay();
         const bool lookupTable = state->viewerState->datasetColortableOn;
         windowWidget.setEnabled(isImage && !lookupTable);
+        windowWidget.showDefaultButton(true, state->viewer->layerHasOwnWindow(ordered_index));
         windowLabel.setEnabled(windowWidget.isEnabled());
         windowWidget.setToolTip(!isImage ? tr("Segmentation layers have no brightness or contrast")
                               : lookupTable ? tr("A dataset color lookup table is loaded (Preferences ▸ Dataset & Segmentation), which replaces the window")

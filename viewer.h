@@ -132,8 +132,8 @@ struct ViewerState {
     float outsideMovementAreaFactor{80.f};
 
     // dataset & segmentation rendering options
-    double luminanceRangeDelta{1.};
-    double luminanceBias{0.};
+    // for image layers without a window of their own, see widgets/intensitywindowsettings.h
+    intensitywindow::Window defaultWindow;
     bool showOnlyRawData{false};
     std::vector<std::tuple<uint8_t, uint8_t, uint8_t>> datasetColortable;//user LUT
     bool datasetColortableOn{false};
@@ -200,6 +200,11 @@ private:
 public:
     // the data values of an image layer in the visible part of the visible ortho viewports, before its window is applied
     intensitywindow::Histogram visibleHistogram(const std::size_t layerId) const;
+    // brightness/contrast windows of image layers: their own, saved per dataset, or the default
+    void setLayerWindow(const std::size_t layerId, const intensitywindow::Window & window);
+    void resetLayerWindow(const std::size_t layerId);// forgets its own, back to the default
+    bool layerHasOwnWindow(const std::size_t layerId) const;
+    void setDefaultWindow(const intensitywindow::Window & window);
     Viewer();
     // there’s a problem (mesa only?)
     // rendering knossos at full speed and displaying a i.e. file dialog or uploading a file
@@ -272,7 +277,7 @@ public slots:
     void loader_notify(const UserMoveType userMoveType = USERMOVE_NEUTRAL, const floatCoordinate & direction = {0, 0, 0});
     void defaultDatasetLUT();
     void loadDatasetLUT(const QString & path);
-    void datasetColorAdjustmentsChanged();
+    void datasetColorAdjustmentsChanged();// gives every image layer its own window or the default
     void vpGenerateTexture(ViewportOrtho & vp, const std::size_t layerId);
     void addRotation(const QQuaternion & quaternion);
     void resetRotation();

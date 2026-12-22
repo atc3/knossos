@@ -60,9 +60,13 @@ public:
     void setWindow(const intensitywindow::Window & window);
     intensitywindow::Window window() const { return current; }
     void refreshHistogram();
+    /* A "default" button, for a layer's window: shown at all if `shown`, enabled if the layer
+     * has a window of its own to forget. Hidden unless asked for. */
+    void showDefaultButton(bool shown, bool enabled);
 
 signals:
     void windowChanged(double black, double white);
+    void defaultRequested();
 
 protected:
     void showEvent(QShowEvent * event) override;
@@ -80,6 +84,7 @@ private:
     QToolButton percentile5Button;
     QToolButton fullButton;
     QToolButton invertButton;
+    QToolButton defaultButton;
     QTimer refreshTimer;
     std::function<intensitywindow::Histogram()> source;
     intensitywindow::Histogram histogram{};
