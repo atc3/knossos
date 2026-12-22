@@ -24,6 +24,7 @@
 #include "stateInfo.h"
 #include "viewer.h"
 #include "widgets/GuiConstants.h"
+#include "widgets/flowlayout.h"
 
 #include <QColorDialog>
 #include <QComboBox>
@@ -121,7 +122,7 @@ void CommentsTab::itemDoubleClicked(const QModelIndex &index) {
 CommentsTab::CommentsTab(QWidget *parent) : QWidget(parent) {
     auto mainlayout = new QVBoxLayout();
 
-    auto checkboxLayout = new QHBoxLayout();
+    auto checkboxLayout = new FlowLayout();// folds in a narrow window
     checkboxLayout->addWidget(&useCommentColorCheckbox);
     checkboxLayout->addWidget(&useCommentRadiusCheckbox);
     checkboxLayout->addWidget(&appendCommentCheckbox);

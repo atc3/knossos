@@ -25,6 +25,7 @@
 #include "segmentation/segmentation.h"
 #include "widgets/PreventDeferredDelete.h"
 #include "widgets/UserOrientableSplitter.h"
+#include "widgets/flowlayout.h"
 
 #include <QAbstractListModel>
 #include <QButtonGroup>
@@ -107,7 +108,12 @@ public:
 class SegmentationView : public QWidget {
 Q_OBJECT
     QVBoxLayout layout;
-    QGridLayout toolsLayout;
+    /* Folds the brush controls under the options in a narrow window, rather than holding
+     * the Annotation window at the width of both side by side. */
+    FlowLayout toolsLayout;
+    QWidget optionsBox, brushBox;
+    QVBoxLayout optionsLayout;
+    QGridLayout brushLayout;
     QButtonGroup modeGroup;
     QLabel brushRadiusLabel{"Brush radius"};
     QDoubleSpinBox brushRadiusEdit;

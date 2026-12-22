@@ -76,6 +76,7 @@ Split an object by placing one skeleton tree inside each piece it should become,
 - **Viewport layouts:** stock arrangements plus your own named presets.
 - **Number keys 1–9** switch annotation mode, in the order of the mode list.
 - Default annotation file names start with the dataset name (`<dataset>_annotation-<date>.000.k.zip`).
+- **The Annotation window can be made narrow** (about 290 pixels, from over 800). Its rows of buttons and filters (Inventory, Segmentation, Comments) fold onto further lines instead of setting the window's minimum width.
 - **File ▸ Go To Annotations Folder**, and an **Action ▸ Memory Report**.
 - **Objects keep their color when selected.** An object is colored by the fragment it was made from, so a fragment looks the same before and after its first click; in a merge the object you are tracing keeps its color and the piece joining it adopts it, and deleting any node of a merge-traced skeleton — the first included — leaves the object's color alone. Saved with the annotation, with no change to the mergelist format.
 - **Action ▸ Shuffle Colors (Shift+L)** re-deals every color from the palette; **Reset Colors** goes back to the original. Remembered across launches; custom colors are kept.

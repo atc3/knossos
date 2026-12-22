@@ -37,6 +37,7 @@
  * more honest, since several inventory rows can belong to one merged object. */
 
 #include "segmentation/objectinventory.h"
+#include "widgets/flowlayout.h"
 #include "widgets/tools/inventoryfilter.h"
 
 #include <QAbstractTableModel>
@@ -120,7 +121,9 @@ private:
 class ObjectInventoryView : public QWidget {
     Q_OBJECT
     QVBoxLayout layout;
-    QHBoxLayout controlLayout, filterLayout, bottomLayout;
+    // fold onto further lines in a narrow window (FlowLayout), instead of setting its width
+    FlowLayout controlLayout, filterLayout;
+    QHBoxLayout bottomLayout;
 
     QPushButton scanButton{tr("Scan")};
     QPushButton rescanButton{tr("Rescan")};
