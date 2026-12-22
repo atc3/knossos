@@ -115,6 +115,7 @@ class SkeletonView : public QWidget {
 
     QWidget treeDummyWidget;
     QVBoxLayout treeLayout;
+    QHBoxLayout treeTopLayout;
     QComboBox treeFilterCombo;
     // tree comment filter
     QHBoxLayout treeCommentLayout;
@@ -178,6 +179,10 @@ class SkeletonView : public QWidget {
 
     void exportSWC(const bool pixelSpace);
 public:
+    /* Skeletons in the slice viewports, on or off — the same switch as Preferences ▸ Trees ▸
+     * "In orthogonal viewports" and View ▸ Show Skeletons; MainWindow keeps the three in step.
+     * Here so it is at hand while painting, where a node over the voxels is in the way. */
+    QCheckBox showSkeletonsCheck{tr("Show skeletons")};
     explicit SkeletonView(QWidget * const parent = nullptr);
     void jumpToNextNode(const bool forward) const;
     void jumpToNextTree(const bool forward) const;
