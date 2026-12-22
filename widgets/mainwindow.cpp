@@ -846,7 +846,23 @@ void MainWindow::createMenus() {
     auto changeOverlayOpacity = [](int value) {
         Segmentation::singleton().alpha = static_cast<uint8_t>(std::max(0, std::min(255, static_cast<int>(Segmentation::singleton().alpha) + value)));
     };
-    generateLUTAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Change colors"), &Segmentation::singleton(), &Segmentation::generateColors, Qt::SHIFT + Qt::Key_L);
+    /* Colours are dealt from the palette by a seed (see segmentation/objectcolor.h): Shift+L
+     * steps it, which recolours everything at once while keeping the palette's distinct
+     * colours, and Reset goes back to seed 0, the original assignment. A custom colour set on
+     * an object is left alone by both. Remembered across launches, so a shuffle that happened
+     * to separate two neighbours is still there tomorrow. */
+    Segmentation::singleton().setColorSeed(QSettings{}.value(SEGMENTATION_COLOR_SEED, 0).toULongLong());
+    QObject::connect(&Segmentation::singleton(), &Segmentation::colorSeedChanged, this, [this](const quint64 seed){
+        QSettings{}.setValue(SEGMENTATION_COLOR_SEED, seed);
+        resetColorsAction->setEnabled(seed != 0);
+        statusBar()->showMessage(seed == 0 ? tr("Colors: original palette.")
+                                           : tr("Colors: shuffle %1 (Action ▸ Reset Colors goes back to the original).").arg(seed), 4000);
+    });
+    generateLUTAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Shuffle Colors"), &Segmentation::singleton(), &Segmentation::shuffleColors, Qt::SHIFT + Qt::Key_L);
+    generateLUTAction->setToolTip(tr("Re-deal every object's color from the palette. Objects you gave a custom color keep it."));
+    resetColorsAction = actionMenu.addAction(tr("Reset Colors"), [](){ Segmentation::singleton().setColorSeed(0); });
+    resetColorsAction->setToolTip(tr("Back to the original color for every object."));
+    resetColorsAction->setEnabled(Segmentation::singleton().colorSeed() != 0);
     increaseOpacityAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Increase Overlay Opacity"), this, [&]() { changeOverlayOpacity(10); emit overlayOpacityChanged(); }, Qt::Key_Plus);
     decreaseOpacityAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Decrease Overlay Opacity"), this, [&]() { changeOverlayOpacity(-10); emit overlayOpacityChanged(); }, Qt::Key_Minus);
     enlargeBrushAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Increase Brush Size (Shift + Scroll)"), &Segmentation::singleton(),
@@ -1527,6 +1543,10 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
         // which objects have already been walked: a record of work, so it rides with the annotation
         widgetContainer.annotationWidget.inventoryTab.importStateJson(Annotation::singleton().extraFiles[OBJECT_INVENTORY_FILE]);
     }
+    // keyed by object id, which a merge into an open annotation can renumber, so only on a plain load
+    if (!mergeSegmentation && Annotation::singleton().extraFiles.contains(OBJECT_COLOR_KEYS_FILE)) {
+        Segmentation::singleton().importDetachedColorKeysJson(Annotation::singleton().extraFiles[OBJECT_COLOR_KEYS_FILE]);
+    }
 
     Annotation::singleton().setUnsavedChanges(multipleFiles || mergeSkeleton || mergeSegmentation);// merge implies changes
     if (!mergeSkeleton && !mergeSegmentation) { // if an annotation was already open don't change its filename, otherwise…
@@ -1788,6 +1808,12 @@ try {
     } else {
         Annotation::singleton().extraFiles[OBJECT_INVENTORY_FILE] = visitedJson;
     }
+    const auto colorKeysJson = Segmentation::singleton().detachedColorKeysJson();
+    if (colorKeysJson.isEmpty()) {
+        Annotation::singleton().extraFiles.remove(OBJECT_COLOR_KEYS_FILE);
+    } else {
+        Annotation::singleton().extraFiles[OBJECT_COLOR_KEYS_FILE] = colorKeysJson;
+    }
     annotationFileSave(filename, onlySelectedTrees, saveTime, saveDatasetPath);
     Annotation::singleton().annotationFilename = filename;
     updateRecentFile(filename);
@@ -1862,6 +1888,7 @@ void MainWindow::setWorkMode(AnnotationMode workMode) {
     swapSynapticNodes->setVisible((mode.testFlag(AnnotationMode::Mode_TracingAdvanced)));
     clearSkeletonAction->setVisible(skeleton && !mode.testFlag(AnnotationMode::Mode_MergeTracing));
     generateLUTAction->setVisible(segmentation);
+    resetColorsAction->setVisible(segmentation);
     for (auto * action : {subobjectIdLabelAction, subobjectIdAction, paintTargetAction}) {
         action->setVisible(segmentation);
     }

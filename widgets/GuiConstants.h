@@ -44,6 +44,7 @@ const QString SEGMENTATION_BRUSH_RADIUS = "segmentation_brush_radius";// nm, rem
 const QString SEGMENTATION_ALIGN_CENTROIDS = "segmentation_interpolation_align_centroids";// before SEGMENTATION_ALIGNMENT; read once to migrate
 const QString SEGMENTATION_ALIGNMENT = "segmentation_interpolation_alignment";// ShapeInterpolation::Alignment, remembered across launches
 const QString SEGMENTATION_FILL_ENCLOSED = "segmentation_fill_enclosed_holes";// remembered across launches
+const QString SEGMENTATION_COLOR_SEED = "segmentation_color_seed";// Segmentation::colorSeed, remembered across launches
 const QString OBJECT_INVENTORY_TAB = "object_inventory_tab";
 const QString INVENTORY_MIN_VOXELS = "inventory_min_voxels";
 const QString INVENTORY_HIDE_KNOWN = "inventory_hide_known";
@@ -60,6 +61,7 @@ const QString MORPH_FRAGMENTS_ONLY = "morph_fragments_only";
 const QString MORPH_EXTENT = "morph_region_extent";
 const QString VIEWPORT_LAYOUTS_FILE = "viewport_layouts.json";// entry name inside the .k.zip
 const QString OBJECT_INVENTORY_FILE = "object_inventory.json";// entry name inside the .k.zip
+const QString OBJECT_COLOR_KEYS_FILE = "object_color_keys.json";// entry name inside the .k.zip; see segmentation/objectcolor.h
 const QString VIEWER = "viewer";
 const QString ZOOM_WIDGET = "zoom_and_multires_widget";
 

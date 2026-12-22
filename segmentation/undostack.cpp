@@ -75,6 +75,7 @@ QByteArray serializeMergelist() {
 // all reference one buffer.
 QByteArray cachedMergelist;
 std::vector<std::uint64_t> cachedSelection;
+std::vector<std::pair<std::uint64_t, std::uint64_t>> cachedDetachedColorKeys;
 std::uint64_t cachedRevision = std::numeric_limits<std::uint64_t>::max();
 
 }
@@ -93,6 +94,7 @@ void UndoStack::refreshGraphSnapshot() {
     if (revision != cachedRevision) {
         cachedMergelist = serializeMergelist();
         cachedSelection = selectedObjectIds();
+        cachedDetachedColorKeys = Segmentation::singleton().detachedColorKeys();
         cachedRevision = revision;
     }
 }
@@ -108,6 +110,7 @@ void UndoStack::restoreGraph(const UndoEntry & entry) {
         QByteArray copy = entry.mergelist;
         QTextStream stream(&copy, QIODevice::ReadOnly);
         seg.mergelistLoad(stream);
+        seg.restoreDetachedColorKeys(entry.detachedColorKeys);
         for (const auto id : entry.selectedObjectIds) {
             if (const auto it = seg.objectIdToIndex.find(id); it != std::end(seg.objectIdToIndex)) {
                 seg.selectObject(it->second);
@@ -186,6 +189,7 @@ void UndoStack::beginScope(const QString & description) {
     refreshGraphSnapshot();
     pending.mergelist = cachedMergelist;
     pending.selectedObjectIds = cachedSelection;
+    pending.detachedColorKeys = cachedDetachedColorKeys;
     pending.subObjectHighestId = seg.highestSubobjectId();
     pending.objectHighestId = Segmentation::Object::highestId;
     pending.objectHighestIndex = Segmentation::Object::highestIndex;
@@ -309,6 +313,7 @@ void UndoStack::applyEntry(UndoEntry & entry, std::deque<UndoEntry> & opposite, 
     refreshGraphSnapshot();
     inverse.mergelist = cachedMergelist;
     inverse.selectedObjectIds = cachedSelection;
+    inverse.detachedColorKeys = cachedDetachedColorKeys;
     inverse.subObjectHighestId = seg.highestSubobjectId();
     inverse.objectHighestId = Segmentation::Object::highestId;
     inverse.objectHighestIndex = Segmentation::Object::highestIndex;

@@ -352,3 +352,26 @@ lines key slices up with.
 ```bash
 c++ -std=c++17 -O2 -I .. -o /tmp/slicealign_test slicealign_test.cpp && /tmp/slicealign_test
 ```
+
+## objectcolor_test
+
+Exercises `segmentation/objectcolor.h`, which decides the palette color of an object or a bare
+fragment.
+- **Palette index:** seed 0 is exactly the old `key % palette size`; a seeded index is in range
+  and deterministic; one seed step recolors ~99% of ids, separates ~99.8% of the pairs that
+  collide at seed 0, and uses the palette evenly.
+- **Color key:** a one-fragment object is keyed on that fragment, so it looks the same as before
+  it was selected; the key survives while its fragment is present and falls back to the
+  smallest when it is split off; the binary search agrees with a set lookup on random objects.
+- **Splitting the key off:** an object keeps a key whose fragment has left it (merge tracing's
+  first node deleted), and the piece taken away always gets a different, deterministic color.
+- **Merging:** the merge origin keeps its color when a lower-numbered fragment joins it.
+- **Save and reload:** writing the key first and loading the way `mergelistLoad` does gives back
+  the same fragments and the same key over 500 random objects; old sorted mergelists load keyed
+  on their smallest fragment.
+
+```bash
+c++ -std=c++17 -O2 -I .. -o /tmp/objectcolor_test objectcolor_test.cpp && /tmp/objectcolor_test
+```
+
+Exits non-zero on failure.

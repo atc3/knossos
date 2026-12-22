@@ -63,6 +63,8 @@ struct UndoEntry {
     std::unordered_map<CoordOfCube, std::string> cubes;// compressed contents *before* the edit
     QByteArray mergelist;  // empty when the operation left the object graph alone
     std::vector<std::uint64_t> selectedObjectIds;// not part of the mergelist format
+    // colour keys the mergelist cannot carry; see Segmentation::detachedColorKeys
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> detachedColorKeys;
     std::uint64_t subObjectHighestId{0}, objectHighestId{0}, objectHighestIndex{0};
     // key slices live in memory, not in the overlay, so they roll back with the voxels
     ShapeInterpolation::State shapeInterpolation;
