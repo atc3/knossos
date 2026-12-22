@@ -447,11 +447,46 @@ std::vector<CoordOfCube> seedBlocks(const std::vector<skelws::Tree> & trees, con
     return {std::begin(blocks), std::end(blocks)};
 }
 
-/* Tree properties, inventory tags and added rows as they were before a step, for undo.
- * See UndoSide. */
+/* Merge tracing's record of the fragment a node was placed on: the node's subobjectId, counted
+ * per tree in subobjectCount (skeleton/segmentationSkeletonBridge.cpp). Merge tracing reads it to
+ * select a node's object, and to merge into it when the tree is extended.
+ *
+ * A split leaves that record naming the old id, which then has no voxels under the tree. Left so,
+ * the next node placed on a split tree would merge its fragment into the old object, and doing that
+ * on two trees would merge their pieces back together. So a split moves the record of every node it
+ * split to the node's own piece; see the end of runSkeletonWatershed(). */
+const QString FragmentKey = QStringLiteral("subobjectId");
+
+std::optional<std::uint64_t> fragmentOf(const nodeListElement & node) {
+    const auto it = node.properties.find(FragmentKey);
+    return it == node.properties.end() ? std::nullopt : std::optional<std::uint64_t>{it->toULongLong()};
+}
+
+// changes the record and the tree's count, and nothing else: no merge or unmerge, as moving a node would do
+void setFragment(nodeListElement & node, const std::optional<std::uint64_t> to) {
+    const auto from = fragmentOf(node);
+    if (from == to) {
+        return;
+    }
+    auto & counts = node.correspondingTree->subobjectCount;
+    if (from && --counts[*from] <= 0) {
+        counts.remove(*from);
+    }
+    if (to) {
+        node.properties.insert(FragmentKey, static_cast<qulonglong>(*to));
+        ++counts[*to];
+    } else {
+        node.properties.remove(FragmentKey);
+    }
+    emit Skeletonizer::singleton().nodeChangedSignal(node);
+}
+
+/* Tree properties, node fragments, inventory tags and added rows as they were before a step,
+ * for undo. See UndoSide. */
 class SkelwsSide : public UndoSide {
 public:
     std::vector<std::pair<std::uint64_t, QVariantHash>> trees;// skelws* properties only
+    std::vector<std::pair<std::uint64_t, std::optional<std::uint64_t>>> nodes;// node id, fragment
     std::vector<std::pair<std::uint64_t, QString>> tags;
     std::vector<std::pair<std::uint64_t, std::optional<objinv::Record>>> rows;
 
@@ -474,11 +509,19 @@ public:
         tags.emplace_back(id, objinv::Inventory::singleton().tagFor(id));
         rows.emplace_back(id, objinv::Inventory::singleton().addedRecord(id));
     }
+    void captureNode(const nodeListElement & node) {
+        nodes.emplace_back(node.nodeID, fragmentOf(node));
+    }
 
     std::shared_ptr<const UndoSide> current() const override {
         auto now = std::make_shared<SkelwsSide>();
         for (const auto & [treeId, props] : trees) {
             now->captureTree(treeId);
+        }
+        for (const auto & [nodeId, fragment] : nodes) {
+            if (const auto * node = Skeletonizer::singleton().findNodeByNodeID(nodeId)) {
+                now->captureNode(*node);
+            }
         }
         for (const auto & [id, tag] : tags) {
             now->tags.emplace_back(id, objinv::Inventory::singleton().tagFor(id));
@@ -505,6 +548,11 @@ public:
                 changes.insert(it.key(), it.value());
             }
             Skeletonizer::singleton().setTreeProperties(*tree, changes);
+        }
+        for (const auto & [nodeId, fragment] : nodes) {
+            if (auto * node = Skeletonizer::singleton().findNodeByNodeID(nodeId)) {
+                setFragment(*node, fragment);
+            }
         }
         auto & inventory = objinv::Inventory::singleton();
         std::vector<objinv::Record> add;
@@ -574,10 +622,6 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
      * or painted blocks yet, and a session that has only placed skeletons has neither. */
     if (!seg.enabled || seg.layerId >= Dataset::datasets.size()) {
         report.message = QObject::tr("Watershed: there is no segmentation layer to split.");
-        return report;
-    }
-    if (annotation.annotationMode.testFlag(AnnotationMode::Mode_MergeTracing)) {
-        report.message = QObject::tr("Watershed: not in merge tracing mode, where placing a node merges — switch to another mode first.");
         return report;
     }
     const auto & layer = Dataset::datasets[seg.layerId];
@@ -1101,6 +1145,24 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         for (auto * t : g.trees) {
             side->captureTree(t->treeId);
         }
+        // the nodes this split moves onto their pieces: those merge tracing recorded a fragment for, on the object
+        std::vector<std::pair<nodeListElement *, std::uint64_t>> movedNodes;
+        for (std::size_t k = 0; k < g.trees.size() && pushed; ++k) {
+            const auto & t = *g.trees[k];
+            const auto piece = k + 1 < newId.size() ? newId[k + 1] : 0;
+            auto * tree = Skeletonizer::singleton().findTreeByTreeID(t.treeId);
+            if (piece == 0 || tree == nullptr || tree->nodes.size() != t.labels.size()) {
+                continue;
+            }
+            std::size_t i = 0;
+            for (auto & node : tree->nodes) {
+                const auto & label = t.labels[i++];
+                if (label && g.ids.count(*label) != 0 && fragmentOf(node)) {
+                    side->captureNode(node);
+                    movedNodes.emplace_back(&node, piece);
+                }
+            }
+        }
         if (pushed) {
             batch = undo.foldIntoBatch(batch, QObject::tr("Skeleton watershed"));
             batches.insert(batch);
@@ -1114,6 +1176,9 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         }
         for (const auto id : g.ids) {
             inventory.setTag(id, request.tag);// the remainder, and so the object as it was
+        }
+        for (const auto & [node, piece] : movedNodes) {
+            setFragment(*node, piece);
         }
         for (std::size_t k = 0; k < g.trees.size(); ++k) {
             auto & t = *g.trees[k];
