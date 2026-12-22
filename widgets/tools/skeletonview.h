@@ -24,6 +24,7 @@
 
 #include "widgets/Spoiler.h"
 #include "widgets/UserOrientableSplitter.h"
+#include "widgets/flowlayout.h"
 
 #include <QAbstractListModel>
 #include <QButtonGroup>
@@ -125,11 +126,11 @@ class SkeletonView : public QWidget {
 
     QWidget treeDummyWidget;
     QVBoxLayout treeLayout;
-    QHBoxLayout treeTopLayout;
+    FlowLayout treeTopLayout;// these two fold onto further lines in a narrow window
     QComboBox treeFilterCombo;
     QComboBox treeWatershedFilterCombo;
     // skeleton watershed: split the objects the trees lie on, one piece per tree
-    QHBoxLayout watershedLayout;
+    FlowLayout watershedLayout;
     QPushButton watershedButton{tr("Watershed")};
     QPushButton watershedAllButton{tr("Watershed all")};
     QLabel watershedTagLabel{tr("Tag:")};

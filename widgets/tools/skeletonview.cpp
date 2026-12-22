@@ -409,7 +409,8 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
                                   "The cut runs through the narrowest neck between two trees; the trees themselves are not changed."));
     watershedAllButton.setToolTip(tr("Split every object with two or more trees on it, except those already split and not changed since."));
     watershedTagEdit.setToolTip(tr("The tag the new pieces get in the Inventory, to filter for them there."));
-    watershedTagEdit.setMinimumWidth(40);
+    // narrow, but wide enough for the default tag; takes whatever its line has to spare
+    watershedTagEdit.setMinimumWidth(watershedTagEdit.fontMetrics().horizontalAdvance(QStringLiteral("skelws_00")) + 12);
     watershedTagEdit.setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     watershedDilationSpin.setRange(0, 5);
     watershedDilationSpin.setValue(1);
@@ -478,7 +479,7 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
     watershedLayout.addWidget(&watershedButton);
     watershedLayout.addWidget(&watershedAllButton);
     watershedLayout.addWidget(&watershedTagLabel);
-    watershedLayout.addWidget(&watershedTagEdit, 1);
+    watershedLayout.addWidget(&watershedTagEdit);// expanding: takes the line's spare width
     watershedLayout.addWidget(&watershedDilationLabel);
     watershedLayout.addWidget(&watershedDilationSpin);
     treeLayout.addLayout(&watershedLayout);
