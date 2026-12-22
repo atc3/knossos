@@ -22,6 +22,8 @@
 
 #pragma once
 
+#include "widgets/intensitywindowwidget.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QGridLayout>
@@ -47,9 +49,9 @@ class DatasetAndSegmentationTab : public QWidget {
     QCheckBox useOwnDatasetColorsCheckBox{"Use own dataset colors"};
     QPushButton useOwnDatasetColorsButton{"Load …"};
     QString lutFilePath;
-    QLabel datasetDynamicRangeLabel{"Dataset dynamic range"}, biasLabel{"Bias"}, rangeDeltaLabel{"Range delta"};
-    QSpinBox biasSpinBox, rangeDeltaSpinBox;
-    QSlider biasSlider{Qt::Horizontal}, rangeDeltaSlider{Qt::Horizontal};
+    QLabel defaultContrastLabel{tr("Default contrast")};
+    QLabel defaultContrastNote{tr("For image layers without a contrast of their own. A layer's contrast set in the Layers panel is saved for its dataset and takes precedence.")};
+    IntensityWindowWidget defaultContrastWidget;
     // segmentation overlay
     QGroupBox segmentationGroup{tr("Segmentation")};
     QCheckBox createPaintObjectCheck{tr("Painting can create Objects")};

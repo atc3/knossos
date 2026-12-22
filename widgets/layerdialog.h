@@ -3,6 +3,7 @@
 #include "dataset.h"
 #include "widgets/datasetloadwidget.h"
 #include "widgets/DialogVisibilityNotify.h"
+#include "widgets/intensitywindowwidget.h"
 #include "widgets/Spoiler.h"
 
 #include <QAbstractItemModel>
@@ -22,6 +23,8 @@
 #include <QTreeView>
 #include <QVBoxLayout>
 #include <QSpinBox>
+
+#include <optional>
 
 class LayerItemModel : public QAbstractListModel {
 Q_OBJECT
@@ -47,10 +50,8 @@ public:
 class LayerDialogWidget : public DialogVisibilityNotify {
 Q_OBJECT
     void updateLayerProperties();
-
-private slots:
-    void updateBiasHandle(const int value);
-    void updateRangeDeltaHandle(const int value);
+    // the dataset index of the selected layer, if any
+    std::optional<std::size_t> currentLayer() const;
 
 public:
     explicit LayerDialogWidget(QWidget * parent = nullptr);
@@ -61,12 +62,8 @@ public:
     QGridLayout optionsLayout;
     QLabel opacitySliderLabel{"opacity"};
     QSlider opacitySlider{Qt::Horizontal};
-    QLabel rangeDeltaSliderLabel{"range delta"};
-    QSlider rangeDeltaSlider{Qt::Horizontal};
-    QSpinBox rangeDeltaSpinBox;
-    QLabel biasSliderLabel{"bias"};
-    QSlider biasSlider{Qt::Horizontal};
-    QSpinBox biasSpinBox;
+    QLabel windowLabel{"contrast"};
+    IntensityWindowWidget windowWidget;
     QCheckBox combineSlicesCheck{"combine consecutive slices"};
     QComboBox combineSlicesType;
     QSpinBox combineSlicesSpin;

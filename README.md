@@ -60,6 +60,7 @@ An **Inventory** tab in the annotation window lists every object in the segmenta
 - Selecting a dataset in the dataset dialog no longer stalls on auth requests; pasted paths and URLs have surrounding whitespace trimmed.
 
 ### Interface
+- **Layers ▸ layer options ▸ contrast** replaces the bias and range delta sliders with a brightness/contrast window drawn over the cumulative histogram of the image on screen. Drag the black and white points (one past the other inverts), type them, or set them from what is on screen with **min–max**, **1–99%** or **5–95%**. Padding beyond the dataset's edge, such as a crop's black border, is not counted. A layer's window is saved for its dataset and comes back when the dataset is opened again; **default** forgets it. Layers without one use the **default contrast** in Preferences ▸ Dataset & Segmentation, which replaces the old global bias and range delta sliders (their values carry over).
 - **Viewport layouts:** stock arrangements plus your own named presets.
 - **Number keys 1–9** switch annotation mode, in the order of the mode list.
 - Default annotation file names start with the dataset name (`<dataset>_annotation-<date>.000.k.zip`).
