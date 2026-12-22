@@ -983,17 +983,26 @@ Inventory::Inventory() {
         if (first == 0) {
             recs.clear();
             index.clear();
+            scanCount = 0;
         }
-        if (first != recs.size()) {
+        if (first != scanCount) {
             return;// out of step with the worker; the next full start will resynchronise
         }
+        /* Added rows are normally off the list while the worker feeds it, but a cancel stops
+         * the state at once and the worker's last batch still arrives afterwards — by then
+         * they are back. Take them off, append, and put them back after. */
+        const bool hadAttached = recs.size() > scanCount;
+        detachExtras();
         const auto count = batch.size();
         recs.reserve(recs.size() + count);
         for (auto & r : batch) {
             index.emplace(r.id, recs.size());
             recs.push_back(r);
         }
-        if (count != 0) {
+        scanCount = recs.size();
+        if (hadAttached) {
+            attachExtras(true);
+        } else if (count != 0) {
             emit recordsAppended(first, count);
         }
     });
@@ -1002,7 +1011,7 @@ Inventory::Inventory() {
             return;
         }
         for (std::size_t k = 0; k < indices.size(); ++k) {
-            if (indices[k] < recs.size()) {
+            if (indices[k] < scanCount) {// never an added row: the worker does not know of those
                 recs[indices[k]] = updated[k];
             }
         }
@@ -1011,6 +1020,16 @@ Inventory::Inventory() {
     QObject::connect(worker.get(), &Scanner::warning, this, &Inventory::warning);
     /* Recorded whoever did the writing and whatever was selected at the time, which is the
      * point: a false positive removed with the bucket on background never selects anything. */
+    // tags and added rows belong to an annotation; a new or reopened one starts without them
+    QObject::connect(&Annotation::singleton(), &Annotation::clearedAnnotation, this, [this](){
+        const bool had = !tags.empty() || !extras.empty();
+        tags.clear();
+        extras.clear();
+        attachExtras();
+        if (had) {
+            emit tagsChanged();
+        }
+    });
     QObject::connect(&Segmentation::singleton(), &Segmentation::subobjectPainted,
                      this, &Inventory::noteSubobjectPainted);
     QObject::connect(&Segmentation::singleton(), &Segmentation::subobjectOverwritten,
@@ -1020,6 +1039,7 @@ Inventory::Inventory() {
             timestamp = QDateTime::currentDateTime();
         }
         setState(outcome, detail);
+        attachExtras();// the worker is done appending, so the added rows can go back on
         if (!detail.isEmpty()) {
             emit warning(detail);
         }
@@ -1217,6 +1237,7 @@ void Inventory::startScan(const int requested) {
     fromAnnotation = false;
     recs.clear();
     index.clear();
+    scanCount = 0;// the added rows wait for the scan to stop; see attachExtras()
     warnedTruncated = false;
     done = total = 0;
     /* Said now rather than when the worker's first batch arrives: until then the table would
@@ -1261,6 +1282,7 @@ void Inventory::cancel() {
     }
     QMetaObject::invokeMethod(worker.get(), "cancel", Qt::QueuedConnection);
     setState(State::Idle);
+    attachExtras();
 }
 
 void Inventory::rescan() {
@@ -1271,6 +1293,7 @@ void Inventory::rescan() {
     }
     recs.clear();
     index.clear();
+    scanCount = 0;
     done = total = 0;
     setState(State::Idle);
     startScan(mag);
@@ -1280,6 +1303,7 @@ void Inventory::onDatasetChanged() {
     QMetaObject::invokeMethod(worker.get(), "cancel", Qt::QueuedConnection);
     recs.clear();
     index.clear();
+    scanCount = 0;
     mags.clear();
     probedThisDataset = false;
     pendingScanMag = -1;
@@ -1298,6 +1322,7 @@ void Inventory::onDatasetChanged() {
     } else {
         setState(State::Unsupported, why);
     }
+    attachExtras();
 }
 
 bool Inventory::datasetHasSegmentation() const {
@@ -1378,10 +1403,7 @@ void Inventory::scanAnnotation(QWidget * const parent) {
     progress.setValue(static_cast<int>(total));
 
     recs = acc.records();
-    index.clear();
-    for (std::size_t i = 0; i < recs.size(); ++i) {
-        index.emplace(recs[i].id, i);
-    }
+    adoptScanRecords();
     mag = 1;// annotation cubes carry their own magnification; the list is in mag-1 coordinates
     done = total;
     this->total = total;
@@ -1389,6 +1411,7 @@ void Inventory::scanAnnotation(QWidget * const parent) {
     fromAnnotation = true;
     setState(cancelled ? State::Idle : State::Complete, {});
     emit recordsAppended(0, recs.size());
+    attachExtras();// after: an id the annotation scan found is shown from the scan
     emit progressChanged(done, this->total, recs.size());
     if (acc.truncated()) {
         emit warning(tr("Stopped at %1 objects — raise the ceiling to list more.").arg(recs.size()));
@@ -1572,10 +1595,7 @@ void Inventory::loadCache() {
             continue;
         }
         recs = cached.records;
-        index.clear();
-        for (std::size_t i = 0; i < recs.size(); ++i) {
-            index.emplace(recs[i].id, i);
-        }
+        adoptScanRecords();
         mag = candidate;
         timestamp = QDateTime::fromSecsSinceEpoch(cached.scannedAt);
         done = cached.cubesDone;
@@ -1583,6 +1603,7 @@ void Inventory::loadCache() {
         setState(cached.complete ? State::Complete : State::Idle,
                  cached.complete ? QString{} : tr("a previous scan stopped partway — resume to finish it"));
         emit recordsAppended(0, recs.size());
+        attachExtras();
         return;
     }
 }
@@ -1674,9 +1695,60 @@ void Inventory::refreshSkeletonFlags() {
  *
  * It is a record of what has been done, not a property of the dataset, so it belongs to the
  * annotation rather than to the per-dataset cache — and keying on the id means a rescan that
- * finds things in a different order keeps all of it. */
-QByteArray Inventory::flagsJson() const {
-    if (flags.empty()) {
+ * finds things in a different order keeps all of it.
+ *
+ * Version 3 adds the tags and the added rows. Ids and the large sums are strings, because a
+ * JSON number is a double and stops being exact above 2^53. */
+namespace {
+QJsonArray stringTriple(const std::int64_t (& v)[3]) {
+    return {QString::number(v[0]), QString::number(v[1]), QString::number(v[2])};
+}
+QJsonArray stringTriple(const std::uint64_t (& v)[3]) {
+    return {QString::number(v[0]), QString::number(v[1]), QString::number(v[2])};
+}
+QJsonArray intTriple(const std::int32_t (& v)[3]) {
+    return {v[0], v[1], v[2]};
+}
+QJsonObject recordJson(const Record & r) {
+    QJsonObject o;
+    o["id"] = QString::number(r.id);
+    o["voxels"] = QString::number(r.voxels);
+    o["sum"] = stringTriple(r.sum);
+    o["rep"] = intTriple(r.rep);
+    o["min"] = intTriple(r.bboxMin);
+    o["max"] = intTriple(r.bboxMax);
+    o["faces"] = stringTriple(r.faces);
+    o["best"] = static_cast<qint64>(r.bestCubeVoxels);
+    o["measures"] = static_cast<qint64>(r.measures);
+    return o;
+}
+std::optional<Record> recordFromJson(const QJsonObject & o) {
+    Record r;
+    bool ok = false;
+    r.id = o["id"].toString().toULongLong(&ok);
+    if (!ok || r.id == 0) {
+        return std::nullopt;
+    }
+    r.voxels = o["voxels"].toString().toULongLong();
+    const auto sum = o["sum"].toArray(), rep = o["rep"].toArray(), lo = o["min"].toArray(), hi = o["max"].toArray(), faces = o["faces"].toArray();
+    if (sum.size() != 3 || rep.size() != 3 || lo.size() != 3 || hi.size() != 3) {
+        return std::nullopt;
+    }
+    for (int a = 0; a < 3; ++a) {
+        r.sum[a] = sum[a].toString().toLongLong();
+        r.rep[a] = rep[a].toInt();
+        r.bboxMin[a] = lo[a].toInt();
+        r.bboxMax[a] = hi[a].toInt();
+        r.faces[a] = faces.size() == 3 ? faces[a].toString().toULongLong() : 0;
+    }
+    r.bestCubeVoxels = static_cast<std::uint32_t>(o["best"].toDouble());
+    r.measures = static_cast<std::uint32_t>(o["measures"].toDouble());
+    return r;
+}
+}
+
+QByteArray Inventory::stateJson() const {
+    if (flags.empty() && tags.empty() && extras.empty()) {
         return {};
     }
     QJsonObject bits;
@@ -1686,9 +1758,23 @@ QByteArray Inventory::flagsJson() const {
         }
     }
     QJsonObject root;
-    root["version"] = 2;
+    root["version"] = 3;
     root["mag"] = mag;
     root["flags"] = bits;
+    if (!tags.empty()) {
+        QJsonObject named;
+        for (const auto & [soid, tag] : tags) {
+            named[QString::number(soid)] = tagNames[tag - 1];
+        }
+        root["tags"] = named;
+    }
+    if (!extras.empty()) {
+        QJsonArray added;
+        for (const auto & r : extras) {
+            added.append(recordJson(r));
+        }
+        root["added"] = added;
+    }
     return QJsonDocument{root}.toJson(QJsonDocument::Compact);
 }
 
@@ -1716,7 +1802,215 @@ void Inventory::importStateJson(const QByteArray & json) {
             flags[soid] |= Flag::Visited;
         }
     }
+    // version 3: tags and added rows; absent before, which reads as none
+    tags.clear();
+    const auto named = root["tags"].toObject();
+    for (auto it = named.begin(); it != named.end(); ++it) {
+        bool ok = false;
+        const auto soid = it.key().toULongLong(&ok);
+        const auto tag = it.value().toString();
+        if (ok && !tag.isEmpty()) {
+            tags[soid] = internTag(tag);
+        }
+    }
+    extras.clear();
+    for (const auto value : root["added"].toArray()) {
+        if (const auto r = recordFromJson(value.toObject())) {
+            extras.push_back(*r);
+        }
+    }
+    attachExtras(true);
     emit flagsChanged();
+    emit tagsChanged();
+}
+
+// ---------------------------------------------------------------------------------- tags
+
+std::uint32_t Inventory::internTag(const QString & tag) {
+    const auto it = std::find(std::begin(tagNames), std::end(tagNames), tag);
+    if (it != std::end(tagNames)) {
+        return static_cast<std::uint32_t>(it - std::begin(tagNames)) + 1;
+    }
+    tagNames.push_back(tag);
+    return static_cast<std::uint32_t>(tagNames.size());
+}
+
+QString Inventory::tagFor(const std::uint64_t id) const {
+    const auto tag = tagIdFor(id);
+    return tag == 0 ? QString{} : tagNames[tag - 1];
+}
+
+std::uint32_t Inventory::tagIdFor(const std::uint64_t id) const {
+    const auto it = tags.find(id);
+    return it == std::end(tags) ? 0 : it->second;
+}
+
+std::uint32_t Inventory::tagIdOf(const QString & tag) const {
+    const auto it = std::find(std::begin(tagNames), std::end(tagNames), tag);
+    return it == std::end(tagNames) ? 0 : static_cast<std::uint32_t>(it - std::begin(tagNames)) + 1;
+}
+
+void Inventory::setTag(const std::uint64_t id, const QString & tag) {
+    const auto trimmed = tag.trimmed();
+    if (trimmed.isEmpty()) {
+        if (tags.erase(id) != 0) {
+            emit tagsChanged();
+        }
+        return;
+    }
+    const auto interned = internTag(trimmed);
+    auto & slot = tags[id];
+    if (slot != interned) {
+        slot = interned;
+        emit tagsChanged();
+    }
+}
+
+QStringList Inventory::tagsInUse() const {
+    std::vector<bool> used(tagNames.size(), false);
+    for (const auto & entry : tags) {
+        used[entry.second - 1] = true;
+    }
+    QStringList names;
+    for (std::size_t k = 0; k < tagNames.size(); ++k) {
+        if (used[k]) {
+            names << tagNames[k];
+        }
+    }
+    names.sort(Qt::CaseInsensitive);
+    return names;
+}
+
+// ---------------------------------------------------------------------------- added rows
+
+namespace {
+/* An added row as the scan would have counted it. Added rows are kept in magnification-1
+ * units, because the scan's magnification can change under them; the table shows the
+ * scan's, so voxel counts, face counts and the running coordinate sums are rescaled by the
+ * ratio of voxel sizes (taken from the declared scales, so an anisotropic pyramid comes out
+ * right). Positions and boxes are magnification-1 coordinates either way. */
+Record inScanUnits(Record r, const int scanMag) {
+    const auto layerId = Segmentation::singleton().layerId;
+    if (scanMag <= 1 || layerId >= Dataset::datasets.size() || Dataset::datasets[layerId].scales.empty()) {
+        return r;
+    }
+    const auto & scales = Dataset::datasets[layerId].scales;
+    const auto magIndex = static_cast<std::size_t>(std::lround(std::log2(scanMag)));
+    const auto & fine = scales.front();
+    const auto & coarse = scales[std::min(magIndex, scales.size() - 1)];
+    const double f[3]{fine.x, fine.y, fine.z}, c[3]{coarse.x, coarse.y, coarse.z};
+    if (f[0] * f[1] * f[2] <= 0 || c[0] * c[1] * c[2] <= 0) {
+        return r;
+    }
+    const auto before = r.voxels;
+    const auto volumeRatio = (c[0] * c[1] * c[2]) / (f[0] * f[1] * f[2]);
+    r.voxels = before == 0 ? 0 : std::max<std::uint64_t>(1, static_cast<std::uint64_t>(std::llround(before / volumeRatio)));
+    for (int a = 0; a < 3; ++a) {
+        const int b = (a + 1) % 3, d = (a + 2) % 3;
+        r.faces[a] = static_cast<std::uint64_t>(std::llround(r.faces[a] * (f[b] * f[d]) / (c[b] * c[d])));
+        r.sum[a] = before == 0 ? 0 : static_cast<std::int64_t>(std::llround(static_cast<double>(r.sum[a]) * r.voxels / before));
+    }
+    return r;
+}
+
+bool sameRecord(const Record & a, const Record & b) {
+    return a.id == b.id && a.voxels == b.voxels && std::equal(std::begin(a.sum), std::end(a.sum), std::begin(b.sum))
+            && std::equal(std::begin(a.rep), std::end(a.rep), std::begin(b.rep))
+            && std::equal(std::begin(a.bboxMin), std::end(a.bboxMin), std::begin(b.bboxMin))
+            && std::equal(std::begin(a.bboxMax), std::end(a.bboxMax), std::begin(b.bboxMax))
+            && std::equal(std::begin(a.faces), std::end(a.faces), std::begin(b.faces)) && a.measures == b.measures;
+}
+}
+
+void Inventory::adoptScanRecords() {
+    scanCount = recs.size();
+    index.clear();
+    for (std::size_t i = 0; i < recs.size(); ++i) {
+        index.emplace(recs[i].id, i);
+    }
+}
+
+void Inventory::detachExtras() {
+    for (std::size_t i = scanCount; i < recs.size(); ++i) {
+        const auto it = index.find(recs[i].id);
+        if (it != std::end(index) && it->second == i) {
+            index.erase(it);
+        }
+    }
+    recs.resize(scanCount);
+}
+
+/* Brings the added rows on the end of recs in line with `extras`.
+ *
+ * The common case is new pieces after the ones already shown, which is a plain append and is
+ * reported as one, so the table appends rows rather than rebuilding under a walk. Anything
+ * else — a row removed by an undo, one replaced, the scan magnification changed — rebuilds
+ * the tail and asks the table to rebuild too. */
+void Inventory::attachExtras(const bool forceReset) {
+    if (!canAttach()) {
+        return;
+    }
+    std::vector<Record> want;
+    want.reserve(extras.size());
+    for (const auto & extra : extras) {
+        const auto it = index.find(extra.id);
+        if (it != std::end(index) && it->second < scanCount) {
+            continue;// the scan has it, and the scan's count is the measured one
+        }
+        if (std::any_of(std::begin(want), std::end(want), [&](const Record & w){ return w.id == extra.id; })) {
+            continue;
+        }
+        want.push_back(inScanUnits(extra, std::max(1, mag)));
+    }
+    const auto attached = recs.size() - scanCount;
+    bool prefix = !forceReset && attached <= want.size();
+    for (std::size_t i = 0; prefix && i < attached; ++i) {
+        prefix = sameRecord(recs[scanCount + i], want[i]);
+    }
+    if (prefix) {
+        if (want.size() == attached) {
+            return;
+        }
+        const auto first = recs.size();
+        for (std::size_t i = attached; i < want.size(); ++i) {
+            index[want[i].id] = recs.size();
+            recs.push_back(want[i]);
+        }
+        emit recordsAppended(first, want.size() - attached);
+        return;
+    }
+    detachExtras();
+    for (const auto & r : want) {
+        index[r.id] = recs.size();
+        recs.push_back(r);
+    }
+    emit recordsAppended(0, recs.size());
+}
+
+void Inventory::addRecords(const std::vector<Record> & mag1Records) {
+    for (const auto & r : mag1Records) {
+        const auto it = std::find_if(std::begin(extras), std::end(extras), [&](const Record & e){ return e.id == r.id; });
+        if (it != std::end(extras)) {
+            *it = r;
+        } else {
+            extras.push_back(r);
+        }
+    }
+    attachExtras();
+}
+
+void Inventory::removeRecords(const std::vector<std::uint64_t> & ids) {
+    const std::unordered_set<std::uint64_t> gone{std::begin(ids), std::end(ids)};
+    const auto before = extras.size();
+    extras.erase(std::remove_if(std::begin(extras), std::end(extras), [&](const Record & e){ return gone.count(e.id) != 0; }), std::end(extras));
+    if (extras.size() != before) {
+        attachExtras();
+    }
+}
+
+std::optional<Record> Inventory::addedRecord(const std::uint64_t id) const {
+    const auto it = std::find_if(std::begin(extras), std::end(extras), [&](const Record & e){ return e.id == id; });
+    return it == std::end(extras) ? std::nullopt : std::optional<Record>{*it};
 }
 
 bool Inventory::mayBeStale() const {

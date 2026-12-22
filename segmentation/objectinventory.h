@@ -65,6 +65,7 @@
 #include <QNetworkReply>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QThread>
 #include <QVector>
 
@@ -260,8 +261,39 @@ public:
      * recorded when they were placed, which is what happens in the segmentation-aware
      * tracing modes — a node dropped with no segmentation loaded leaves no trace to find. */
     void refreshSkeletonFlags();
-    QByteArray flagsJson() const;
+    /* Everything the annotation carries for the inventory: the flags, the tags and the added
+     * rows. Version 3; a version-2 file (flags only) still loads. */
+    QByteArray stateJson() const;
     void importStateJson(const QByteArray &);
+
+    /* A short label per id, set by whatever made the object — the skeleton watershed tags the
+     * pieces it cuts — so that a batch of new objects can be listed on its own and walked.
+     * Kept by id like the flags, so a rescan keeps them, and saved with the annotation.
+     *
+     * Interned to small integers for the filter (see inventoryfilter.h); the numbering lasts
+     * for the session and is never written down, only the names are. */
+    QString tagFor(std::uint64_t id) const;
+    std::uint32_t tagIdFor(std::uint64_t id) const;// 0 for none
+    std::uint32_t tagIdOf(const QString & tag) const;// 0 if no id has ever carried it
+    void setTag(std::uint64_t id, const QString & tag);// empty removes it
+    // the tags some id carries now, sorted, for the filter combo
+    QStringList tagsInUse() const;
+
+    /* Rows for objects that the dataset scan cannot know about, because they were made in
+     * this annotation — the skeleton watershed's pieces. Given in magnification-1 units and
+     * shown converted to the scan's.
+     *
+     * Kept apart from the scan's own rows on purpose. The worker owns the numbering of those
+     * (`appended` carries an index it expects to land at), so rows slipped in among them
+     * would make it drop every batch that followed. These sit after the scan's rows, and only
+     * while no scan is feeding the list; a scan that starts takes them off and they come back
+     * when it stops. An id the scan itself found is shown from the scan, not from here.
+     * Saved with the annotation, so they survive a reload without a rescan. */
+    void addRecords(const std::vector<Record> & mag1Records);// replaces any with the same id
+    void removeRecords(const std::vector<std::uint64_t> & ids);
+    std::optional<Record> addedRecord(std::uint64_t id) const;
+    std::size_t addedCount() const { return extras.size(); }
+    std::size_t scanRecordCount() const { return scanCount; }
     QString statusLine() const;
     /* Finds out which magnifications exist, if that has not been done for this dataset yet.
      * Called when the Inventory tab is first shown rather than on every dataset load: it is
@@ -308,6 +340,7 @@ public slots:
 signals:
     void stateChanged(objinv::State);
     void flagsChanged();
+    void tagsChanged();
     void progressChanged(quint64 done, quint64 total, quint64 objects);
     /* quint64 rather than std::size_t here too. These are delivered directly, both ends
      * being on the GUI thread, so the name would not matter today — but it would the moment
@@ -330,9 +363,21 @@ private:
      * anything was found at a few blocks, which is why a scan no longer waits for it. */
     void buildMagOptions();
 
-    std::vector<Record> recs;
+    std::vector<Record> recs;// the scan's rows, [0, scanCount), then the added ones attached
+    std::size_t scanCount{0};
     std::unordered_map<std::uint64_t, std::size_t> index;
     std::unordered_map<std::uint64_t, quint8> flags;
+    std::unordered_map<std::uint64_t, std::uint32_t> tags;// id -> interned tag
+    std::vector<QString> tagNames;// interned tag k is tagNames[k - 1]
+    std::vector<Record> extras;// added rows, magnification-1 units, in the order added
+    // whether added rows may sit in recs now: not while a scan is still appending to it
+    bool canAttach() const { return currentState != State::Scanning && currentState != State::Paused; }
+    // take the added rows off the end of recs, or put them back (reporting the change)
+    void detachExtras();
+    void attachExtras(bool forceReset = false);
+    // the scan's rows were replaced wholesale: they are all the scan's, nothing attached
+    void adoptScanRecords();
+    std::uint32_t internTag(const QString &);
     QVector<MagOption> mags;
     State currentState{State::Idle};
     QString currentDetail;

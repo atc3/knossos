@@ -41,6 +41,7 @@ An **Inventory** tab in the annotation window lists every object in the segmenta
 - **Route** column: sort by it to walk the list loading as few blocks as possible — nearest-first, or a sweep along a Hilbert curve when the dataset is bigger than the memory cache, whichever is cheaper. While you look at one object the next two are downloaded in the background. **Re-route** plans it again over the objects shown now, from where you are — after narrowing the filter, or with “hide visited” on to pick up where you left off.
 - **ID range** filter: the two boxes after “hide visited” show only ids from A to B, inclusive; leave one empty for no bound on that side.
 - Tracks per object whether it has been visited, painted, erased or has a skeleton; this state is saved in the `.k.zip`.
+- **Tag** column and **tag** filter: objects made inside KNOSSOS can carry a short label (the skeleton watershed tags the pieces it cuts), and the filter lists only one tag, or any tag, so . and , walk just those. Rows for such objects are added to the list without a rescan, kept after the scan's own rows, and saved in the `.k.zip` with the tags.
 - **Erase** an object entirely: the Erase button, **Ctrl/Cmd+Backspace** from anywhere, or **Delete / Backspace** while the list has focus. Confirmed first, one undo step.
 - Works for KNOSSOS cube datasets and for Neuroglancer precomputed volumes.
 
