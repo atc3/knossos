@@ -364,7 +364,8 @@ fragment.
   it was selected; the key survives while its fragment is present and falls back to the
   smallest when it is split off; the binary search agrees with a set lookup on random objects.
 - **Splitting the key off:** an object keeps a key whose fragment has left it (merge tracing's
-  first node deleted), and the piece taken away always gets a different, deterministic color.
+  first node deleted), and `distinctKey`, used when the piece taken away should look different
+  (a manual unmerge), always gives it a different, deterministic color.
 - **Merging:** the merge origin keeps its color when a lower-numbered fragment joins it.
 - **Save and reload:** writing the key first and loading the way `mergelistLoad` does gives back
   the same fragments and the same key over 500 random objects; old sorted mergelists load keyed

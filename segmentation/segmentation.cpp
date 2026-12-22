@@ -711,7 +711,7 @@ std::vector<std::reference_wrapper<Segmentation::Object>> Segmentation::todolist
 }
 
 
-void Segmentation::unmergeObject(Segmentation::Object & object, Segmentation::Object & other, const Coordinate & position) {
+void Segmentation::unmergeObject(Segmentation::Object & object, Segmentation::Object & other, const Coordinate & position, const SplitOffColor splitOffColor) {
     decltype(object.subobjects) tmp;
     std::set_difference(std::begin(object.subobjects), std::end(object.subobjects), std::begin(other.subobjects), std::end(other.subobjects), std::back_inserter(tmp));
     if (!tmp.empty()) {//only unmerge if subobjects remain
@@ -720,6 +720,7 @@ void Segmentation::unmergeObject(Segmentation::Object & object, Segmentation::Ob
         const auto splitOffId = other.id;
         const auto key = object.colorKey();
         const auto keyDetached = object.colorDetached;
+        const auto customColor = object.color;
         auto otherId = other.id;
         std::uint64_t keptIndex = object.index;
         if (object.immutable) {
@@ -727,6 +728,7 @@ void Segmentation::unmergeObject(Segmentation::Object & object, Segmentation::Ob
             createObject(tmp, position);
             objects.back().colorSource = key;
             objects.back().colorDetached = keyDetached;
+            objects.back().color = customColor;
             keptIndex = objects.back().index;
             selectObject(objects.back());
             otherId = objects.back().id;
@@ -742,8 +744,9 @@ void Segmentation::unmergeObject(Segmentation::Object & object, Segmentation::Ob
         }
         /* What is left keeps its colour, even when its key fragment is what went — in merge
          * tracing, deleting a skeleton's first node takes away exactly that fragment, and the
-         * whole traced object used to change colour. The piece taken away would then share
-         * that colour, being keyed on the same fragment, so it gets a different one. */
+         * whole traced object used to change colour. What the piece taken away shows is up to
+         * splitOffColor; by default, keyed on the same fragment it would match what it left, so
+         * it gets a different colour. */
         auto & kept = objects[keptIndex];
         if (!kept.hasSubobject(key)) {
             kept.colorSource = key;
@@ -751,7 +754,12 @@ void Segmentation::unmergeObject(Segmentation::Object & object, Segmentation::Ob
         }
         if (const auto it = objectIdToIndex.find(splitOffId); it != std::end(objectIdToIndex)) {
             auto & splitOff = objects[it->second];
-            if (splitOff.colorKey() == key) {
+            if (splitOffColor == SplitOffColor::Kept) {
+                splitOff.colorSource = key;
+                splitOff.colorDetached = !splitOff.hasSubobject(key);
+                splitOff.color = customColor;
+                emit changedRow(static_cast<int>(splitOff.index));
+            } else if (splitOffColor == SplitOffColor::Distinct && splitOff.colorKey() == key) {
                 splitOff.colorSource = objectcolor::distinctKey(key, paletteSeed, overlayColorMap.size());
                 splitOff.colorDetached = true;
                 emit changedRow(static_cast<int>(splitOff.index));
@@ -1026,12 +1034,12 @@ void Segmentation::mergeSelectedObjects() {
     }
 }
 
-void Segmentation::unmergeSelectedObjects(const Coordinate & clickPos) {
+void Segmentation::unmergeSelectedObjects(const Coordinate & clickPos, const SplitOffColor splitOffColor) {
     if (selectedObjectIndices.size() == 1) {
         deleteSelectedObjects();
     } else while (selectedObjectIndices.size() > 1) {
         auto & objectToUnmerge = objects[selectedObjectIndices.back()];
-        unmergeObject(objects[selectedObjectIndices.front()], objectToUnmerge, clickPos);
+        unmergeObject(objects[selectedObjectIndices.front()], objectToUnmerge, clickPos, splitOffColor);
         unselectObject(objectToUnmerge);
         objectToUnmerge.todo = true;
     }
@@ -1065,6 +1073,8 @@ void Segmentation::restoreDefaultColorForSelectedObjects() {
          * through the next shuffle and write it into the mergelist as a custom colour. */
         for (auto index : selectedObjectIndices) {
             objects[index].color = boost::none;
+            // and a colour borrowed from an object it was split off, so it shows its own
+            objects[index].colorDetached = false;
             emit changedRow(static_cast<int>(index));
         }
         emit resetData();
