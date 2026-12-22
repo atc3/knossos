@@ -824,6 +824,14 @@ void ObjectInventoryView::rebuildMagCombo() {
     }
     const auto restore = magCombo.findData(previous);
     magCombo.setCurrentIndex(restore >= 0 ? restore : 0);
+    /* Its items are long ("2× — 1520 blocks, about 380 MB"), and sized to them the combo
+     * alone held the Annotation window at over 380 pixels. Sized to a few characters it can
+     * shrink, takes whatever its line has to spare (FlowLayout gives the slack to an
+     * expanding item), and the list it drops down is still wide enough to read. */
+    magCombo.setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    magCombo.setMinimumContentsLength(6);
+    magCombo.setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    magCombo.view()->setMinimumWidth(magCombo.view()->sizeHintForColumn(0) + 2 * magCombo.view()->frameWidth() + 8);
 }
 
 void ObjectInventoryView::refreshControls() {

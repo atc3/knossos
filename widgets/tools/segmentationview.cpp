@@ -257,15 +257,25 @@ SegmentationView::SegmentationView(QWidget * const parent) : QWidget(parent), ca
     brushRadiusEdit.setValue(Segmentation::singleton().brush.getRadius());
     twodBtn.setChecked(true);
 
-    toolsLayout.addWidget(&showOnlySelectedChck, 0, 0, Qt::AlignLeft);
-    toolsLayout.addWidget(&lockNewObjectsCheckbox, 1, 0, Qt::AlignLeft);
+    optionsLayout.setContentsMargins({});
+    optionsLayout.addWidget(&showOnlySelectedChck, 0, Qt::AlignLeft);
+    optionsLayout.addWidget(&lockNewObjectsCheckbox, 0, Qt::AlignLeft);
     mergeCategoryLayout.addWidget(&defaultMergeCategoryLabel);
     mergeCategoryLayout.addWidget(&defaultMergeCategoryEdit);
-    toolsLayout.addLayout(&mergeCategoryLayout, 2, 0, Qt::AlignLeft);
-    toolsLayout.addWidget(&brushRadiusLabel, 0, 1, Qt::AlignRight);
-    toolsLayout.addWidget(&brushRadiusEdit, 0, 2);
-    toolsLayout.addWidget(&twodBtn, 0, 3);
-    toolsLayout.addWidget(&threedBtn, 1, 3);
+    optionsLayout.addLayout(&mergeCategoryLayout);
+    optionsBox.setLayout(&optionsLayout);
+    brushLayout.setContentsMargins({});
+    brushLayout.addWidget(&brushRadiusLabel, 0, 0, Qt::AlignRight);
+    brushLayout.addWidget(&brushRadiusEdit, 0, 1);
+    brushLayout.addWidget(&twodBtn, 0, 2);
+    brushLayout.addWidget(&threedBtn, 1, 2);
+    brushBox.setLayout(&brushLayout);
+    optionsBox.setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);// the slack goes to the stretch
+    toolsLayout.addWidget(&optionsBox);
+    toolsLayout.addStretch();
+    toolsLayout.addWidget(&brushBox);
+    toolsLayout.setAlignment(&optionsBox, Qt::AlignTop);
+    toolsLayout.setAlignment(&brushBox, Qt::AlignTop);
     layout.addLayout(&toolsLayout);
 
     categoryModel.recreate();
