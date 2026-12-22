@@ -34,10 +34,12 @@
  * Inventory tab's top row alone held it at over 800 pixels.
  *
  * A drop-in for the QHBoxLayout rows it replaces. addStretch() pushes what follows it to the
- * right end of its line, as in a box layout. A QLabel never ends a line while something
- * follows it, so a label stays with the field it names. An item wider than the whole line
- * gets the line, down to its own minimum width. Items are centered on their line, or put at its
- * top if given Qt::AlignTop (QLayout::setAlignment). */
+ * right end of its line, as in a box layout. The spare width of a line goes to its first item
+ * whose horizontal size policy is Expanding or Ignored, up to that item's maximum, and the
+ * rest to the stretch. A QLabel never ends a line while something follows it, so a label
+ * stays with the field it names. An item wider than the whole line gets the line, down to its
+ * own minimum width. Items are centered on their line, or put at its top if given
+ * Qt::AlignTop (QLayout::setAlignment). */
 class FlowLayout : public QLayout {
 public:
     explicit FlowLayout(QWidget * parent = nullptr);

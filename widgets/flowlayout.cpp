@@ -36,6 +36,12 @@ bool isStretch(QLayoutItem * item) {
 bool isLabel(QLayoutItem * item) {
     return item->widget() != nullptr && qobject_cast<QLabel *>(item->widget()) != nullptr;
 }
+/* Expanding, or Ignored: Qt reads Ignored as "as much space as possible", but leaves it out
+ * of expandingDirections(), where a box layout would still grow it through a stretch factor. */
+bool takesSlack(QLayoutItem * item) {
+    return item->expandingDirections().testFlag(Qt::Horizontal)
+        || (item->widget() != nullptr && item->widget()->sizePolicy().horizontalPolicy() == QSizePolicy::Ignored);
+}
 }
 
 FlowLayout::FlowLayout(QWidget * parent) : QLayout(parent) {}
@@ -186,7 +192,7 @@ int FlowLayout::arrange(const QRect & rect, const bool apply) const {
              * wide one — and what remains to the (first) stretch, as in a box layout. */
             auto slack = std::max(0, available - widthOf(line));
             for (auto & p : line) {
-                if (!isStretch(p.item) && p.item->expandingDirections().testFlag(Qt::Horizontal)) {
+                if (!isStretch(p.item) && takesSlack(p.item)) {
                     const auto grown = std::min(p.item->maximumSize().width(), p.width + slack);
                     slack -= grown - p.width;
                     p.width = grown;
