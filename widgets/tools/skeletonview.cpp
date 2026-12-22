@@ -26,6 +26,8 @@
 #include "action_helper.h"
 #include "gui_wrapper.h"
 #include "model_helper.h"
+#include "segmentation/segmentation.h"
+#include "segmentation/skeletonwatershedrun.h"
 #include "skeleton/node.h"
 #include "skeleton/skeletonizer.h"
 #include "skeleton/tree.h"
@@ -90,8 +92,60 @@ QString propertyStringWithoutComment(const QVariantHash & properties) {
     return propertiesString;
 }
 
+namespace {
+bool isWatershedProperty(const QString & key) {
+    return key.startsWith(skelwsprop::Prefix);
+}
+
+QString watershedStatusOf(const treeListElement & tree) {
+    return tree.properties.value(skelwsprop::Status).toString();
+}
+
+// split, and its seed is not what it was split with
+bool watershedChangedSince(const treeListElement & tree) {
+    return watershedStatusOf(tree) == skelwsprop::Done && tree.properties.value(skelwsprop::Nodes).toString() != skelwsSeedHash(tree);
+}
+
+QString watershedText(const treeListElement & tree) {
+    const auto & p = tree.properties;
+    const auto status = watershedStatusOf(tree);
+    if (status == skelwsprop::Done) {
+        auto text = QObject::tr("→ %1 (of %2)").arg(p.value(skelwsprop::Piece).toString(), p.value(skelwsprop::Object).toString());
+        return watershedChangedSince(tree) ? text + QObject::tr(", changed since") : text;
+    } else if (status == skelwsprop::Single) {
+        return QObject::tr("alone on %1").arg(p.value(skelwsprop::Object).toString());
+    } else if (status == skelwsprop::OffObject) {
+        return QObject::tr("not on an object");
+    } else if (status == skelwsprop::Failed) {
+        return QObject::tr("failed: %1").arg(p.value(skelwsprop::Note).toString());
+    }
+    return {};
+}
+
+QString watershedTooltip(const treeListElement & tree) {
+    const auto & p = tree.properties;
+    if (watershedStatusOf(tree).isEmpty()) {
+        return QObject::tr("Not split yet. Watershed splits the object this tree lies on, one piece per tree on it.");
+    }
+    QStringList lines{watershedText(tree)};
+    if (p.contains(skelwsprop::Run)) {
+        lines << QObject::tr("Run: %1").arg(p.value(skelwsprop::Run).toString());
+    }
+    if (p.contains(skelwsprop::Tag)) {
+        lines << QObject::tr("Tag: %1").arg(p.value(skelwsprop::Tag).toString());
+    }
+    if (watershedChangedSince(tree)) {
+        lines << QObject::tr("Its nodes have changed since it was split. Undo the split, or paint, to move the cut.");
+    }
+    return lines.join("\n");
+}
+}
+
 QVariant TreeModel::data(const QModelIndex &index, int role) const {
     const auto & tree = cache[index.row()].get();
+    if (index.column() == WatershedColumn && role == Qt::ToolTipRole) {
+        return watershedTooltip(tree);
+    }
     if (&tree == state->skeletonState->activeTree && index.column() == 0 && role == Qt::DecorationRole) {
         return QPixmap(":/resources/icons/active-arrow.png").scaled(QSize(8, 8), Qt::KeepAspectRatio);
     } else if (index.column() == 1 && (role == Qt::BackgroundRole || role == Qt::DecorationRole || role == Qt::UserRole)) { // background role not visible for selected row under gnome…
@@ -103,12 +157,20 @@ QVariant TreeModel::data(const QModelIndex &index, int role) const {
         case 0: return static_cast<quint64>(tree.treeID);
         case 3: return static_cast<quint64>(tree.nodes.size());
         case 4: return tree.getComment();
-        case 5:
-            auto treeProperties = propertyStringWithoutComment(tree.properties);
+        case 5: {
+            auto shown = tree.properties;
+            for (const auto & key : tree.properties.keys()) {
+                if (isWatershedProperty(key)) {
+                    shown.remove(key);// they have their own column
+                }
+            }
+            auto treeProperties = propertyStringWithoutComment(shown);
             if(tree.mesh != nullptr) {
                 treeProperties.prepend("Mesh; ");
             }
             return treeProperties;
+        }
+        case WatershedColumn: return watershedText(tree);
         }
     }
     return QVariant();//return invalid QVariant
@@ -204,9 +266,14 @@ void TreeModel::recreate() {
     beginResetModel();
     cache.clear();
     for (auto && tree : state->skeletonState->trees) {
-        if ((mode == SynapseDisplayModes::Hide && tree.isSynapticCleft == false)
+        const auto split = watershedStatusOf(tree) == skelwsprop::Done;
+        const bool watershedOk = watershedFilter == WatershedFilter::AnyStatus
+                || (watershedFilter == WatershedFilter::Split && split)
+                || (watershedFilter == WatershedFilter::NotSplit && !split)
+                || (watershedFilter == WatershedFilter::ChangedSince && watershedChangedSince(tree));
+        if (watershedOk && ((mode == SynapseDisplayModes::Hide && tree.isSynapticCleft == false)
                 || (mode == SynapseDisplayModes::Show)
-                || (mode == SynapseDisplayModes::ShowOnly && tree.isSynapticCleft)) {
+                || (mode == SynapseDisplayModes::ShowOnly && tree.isSynapticCleft))) {
             cache.emplace_back(tree);
         }
     }
@@ -332,6 +399,28 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
 
     treeFilterCombo.addItems({tr("Hide synapses"), tr("Show synapses"), tr("Show only synapses")});
     treeFilterCombo.setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    treeWatershedFilterCombo.addItems({tr("All trees"), tr("Split"), tr("Not split"), tr("Changed since split")});
+    treeWatershedFilterCombo.setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    treeWatershedFilterCombo.setMinimumContentsLength(6);
+    treeWatershedFilterCombo.setToolTip(tr("List trees by what the skeleton watershed did with them. Z and Shift+Z step through the listed trees;\n"
+                                           "with Split or Changed since split they also select the tree's piece."));
+
+    watershedButton.setToolTip(tr("Split the objects the selected trees lie on, one piece per tree on the object.\n"
+                                  "The cut runs through the narrowest neck between two trees; the trees themselves are not changed."));
+    watershedAllButton.setToolTip(tr("Split every object with two or more trees on it, except those already split and not changed since."));
+    watershedTagEdit.setToolTip(tr("The tag the new pieces get in the Inventory, to filter for them there."));
+    watershedTagEdit.setMinimumWidth(40);
+    watershedTagEdit.setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    watershedDilationSpin.setRange(0, 5);
+    watershedDilationSpin.setValue(1);
+    watershedDilationSpin.setToolTip(tr("How many voxels each tree's line is grown by to make its seed (the offline --marker-iters)."));
+    for (auto * button : {&watershedButton, &watershedAllButton}) {
+        button->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        button->setMinimumWidth(20);
+    }
+    watershedStatusLabel.setWordWrap(true);
+    watershedStatusLabel.setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    watershedStatusLabel.hide();
 
     treeCommentFilter.setPlaceholderText("Tree comment");
     treeSortAndCommentFilterProxy.setFilterCaseSensitivity(Qt::CaseInsensitive);
@@ -382,9 +471,18 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
                                      "Hidden skeletons cannot be clicked either, so painting goes through them.")
                                   .arg(QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_T).toString(QKeySequence::NativeText)));
     treeTopLayout.addWidget(&treeFilterCombo);
+    treeTopLayout.addWidget(&treeWatershedFilterCombo);
     treeTopLayout.addStretch();
     treeTopLayout.addWidget(&showSkeletonsCheck);
     treeLayout.addLayout(&treeTopLayout);
+    watershedLayout.addWidget(&watershedButton);
+    watershedLayout.addWidget(&watershedAllButton);
+    watershedLayout.addWidget(&watershedTagLabel);
+    watershedLayout.addWidget(&watershedTagEdit, 1);
+    watershedLayout.addWidget(&watershedDilationLabel);
+    watershedLayout.addWidget(&watershedDilationSpin);
+    treeLayout.addLayout(&watershedLayout);
+    treeLayout.addWidget(&watershedStatusLabel);
     treeLayout.addLayout(&treeCommentLayout);
     treeLayout.addWidget(&treeView);
     treeLayout.addWidget(&treeCountLabel);
@@ -494,6 +592,13 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
         treeRecreate();
     });
 
+    QObject::connect(&treeWatershedFilterCombo, static_cast<void(QComboBox::*)(int)>(&QComboBox::currentIndexChanged), [this](const int index) {
+        treeModel.watershedFilter = static_cast<TreeModel::WatershedFilter>(index);
+        treeRecreate();
+    });
+    QObject::connect(&watershedButton, &QPushButton::clicked, [this](){ runWatershed(false); });
+    QObject::connect(&watershedAllButton, &QPushButton::clicked, [this](){ runWatershed(true); });
+
     QObject::connect(&nodeFilterGroupBox, &QGroupBox::clicked, [this](const bool checked) {
         nodeModel.mode = NodeModel::FilterMode::All;
         if (checked) {
@@ -520,6 +625,10 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
     };
     QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::treeAddedSignal, allRecreate);
     QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::treeChangedSignal, [this, treeIndex](const auto & tree){
+        if (treeModel.watershedFilter != TreeModel::WatershedFilter::AnyStatus) {
+            treeRecreate();// its status may have taken it in or out of the list
+            return;
+        }
         const auto index = treeIndex(tree);
         treeModel.dataChanged(treeModel.index(index, 0), treeModel.index(index, treeModel.columnCount() - 1));
     });
@@ -779,6 +888,9 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
             }
         });
     });
+    addDisabledSeparator(treeContextMenu);
+    QObject::connect(treeContextMenu.addAction(tr("&Watershed: split the objects of these trees")), &QAction::triggered, [this](){ runWatershed(false); });
+    QObject::connect(treeContextMenu.addAction(tr("Watershed &all skeletons")), &QAction::triggered, [this](){ runWatershed(true); });
     deleteAction(treeContextMenu, treeView, tr("&Delete trees"), [](){// this is also a shortcut and needs checks here
         if (Annotation::singleton().annotationMode.testFlag(AnnotationMode::NodeEditing) && !state->skeletonState->selectedTrees.empty()) {
             question([](){ Skeletonizer::singleton().deleteSelectedTrees(); }, tr("Delete"), tr("Delete selected trees?"));
@@ -984,12 +1096,49 @@ void SkeletonView::jumpToNextNode(const bool forward) const {
 }
 
 void SkeletonView::jumpToNextTree(const bool forward) const {
-    jumoTo(treeView, treeModel, treeSortAndCommentFilterProxy, forward, [](auto && elem){
+    const bool selectPiece = treeModel.watershedFilter == TreeModel::WatershedFilter::Split
+            || treeModel.watershedFilter == TreeModel::WatershedFilter::ChangedSince;
+    jumoTo(treeView, treeModel, treeSortAndCommentFilterProxy, forward, [selectPiece](auto && elem){
         if (elem.nodes.size() > 0) {
             Skeletonizer::singleton().setActive(elem.nodes.front());
             Skeletonizer::singleton().jumpToNode(elem.nodes.front());
         }
+        /* Walking the split trees is for checking each split, so the piece is selected too —
+         * coloured, and the brush on it. As the inventory does it: an id with no object yet
+         * gets one, which is what clicking the voxel would do. */
+        bool ok = false;
+        const auto piece = elem.properties.value(skelwsprop::Piece).toString().toULongLong(&ok);
+        if (selectPiece && ok && watershedStatusOf(elem) == skelwsprop::Done && !elem.nodes.empty()) {
+            auto & seg = Segmentation::singleton();
+            seg.clearObjectSelection();
+            if (const auto objectIndex = seg.objectIndexOfSubobject(piece)) {
+                seg.selectObject(*objectIndex);
+            } else {
+                seg.selectMergedObjectFromSubObject(piece, elem.nodes.front().position);
+            }
+        }
     });
+}
+
+void SkeletonView::runWatershed(const bool all) {
+    SkelwsRequest request;
+    request.all = all;
+    for (const auto * tree : state->skeletonState->selectedTrees) {
+        request.treeIds.push_back(tree->treeID);
+    }
+    request.tag = watershedTagEdit.text().trimmed();
+    if (request.tag.isEmpty()) {
+        request.tag = QStringLiteral("skelws");
+        watershedTagEdit.setText(request.tag);
+    }
+    request.iterations = watershedDilationSpin.value();
+    watershedButton.setEnabled(false);
+    watershedAllButton.setEnabled(false);
+    const auto report = runSkeletonWatershed(request, this);
+    watershedButton.setEnabled(true);
+    watershedAllButton.setEnabled(true);
+    watershedStatusLabel.setText(report.message);
+    watershedStatusLabel.setVisible(!report.message.isEmpty());
 }
 
 void SkeletonView::reverseSynapseDirection() {

@@ -1610,6 +1610,18 @@ void Skeletonizer::setComment(T & elem, const QString & newContent) {
 template void Skeletonizer::setComment(treeListElement &, const QString & newContent);// explicit instantiation for other TUs
 template void Skeletonizer::setComment(nodeListElement &, const QString & newContent);
 
+void Skeletonizer::setTreeProperties(treeListElement & tree, const QVariantHash & changes) {
+    for (auto it = changes.constBegin(); it != changes.constEnd(); ++it) {
+        if (it.value().isNull()) {
+            tree.properties.remove(it.key());
+        } else {
+            tree.properties.insert(it.key(), it.value());
+        }
+    }
+    Annotation::singleton().setUnsavedChanges();
+    notifyChanged(tree);
+}
+
 /*
  * Create a synapse, starting with a presynapse
  * 1. 'shift+c': Active Node is marked as a presynapse

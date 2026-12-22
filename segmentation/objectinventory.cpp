@@ -2013,6 +2013,16 @@ std::optional<Record> Inventory::addedRecord(const std::uint64_t id) const {
     return it == std::end(extras) ? std::nullopt : std::optional<Record>{*it};
 }
 
+std::uint64_t Inventory::highestId() const {
+    std::uint64_t highest{0};
+    for (const auto * list : {&recs, &extras}) {
+        for (const auto & r : *list) {
+            highest = std::max(highest, r.id);
+        }
+    }
+    return highest;
+}
+
 bool Inventory::mayBeStale() const {
     return !recs.empty() && Annotation::singleton().unsavedChanges;
 }

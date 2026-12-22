@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace distance_transform {
@@ -162,6 +163,93 @@ inline void blendSignedRect(const std::vector<float> & d1, const std::vector<flo
             const auto a = sample(d1, u + shift1u, v + shift1v);
             const auto b = sample(d2, u + shift2u, v + shift2v);
             out[static_cast<std::size_t>(v - v0) * rw + (u - u0)] = ((1.f - t) * a + t * b) <= 0.f ? 1 : 0;
+        }
+    }
+}
+
+/* The exact squared distance from each voxel to the nearest site, in 3D.
+ *
+ * For the neck cut (skeletonwatershed.h), whose flood order is the order of these values,
+ * so they have to be exact rather than close: a value off by a rounding error reorders
+ * voxels that should tie, and the cut moves.
+ *
+ * `f` holds 0 at a site and +infinity elsewhere, x fastest, and gets the squared distances
+ * back. `wx`, `wy`, `wz` are the squared spacings; with all three 1 every value is an exact
+ * integer, as long as it stays under 2^24 — a depth of 4096 voxels, far more than any
+ * object reaches.
+ *
+ * Unlike dt1d() above, a sample that is not a site is skipped instead of entering the
+ * envelope as a huge finite number: a line with no site at all stays at infinity, and no
+ * INF − INF ever reaches the arithmetic. The lines are computed in double precision. */
+inline void dt1dSites(const double * f, double * d, int * v, double * z, const int n, const double w) {
+    int k = -1;
+    for (int q = 0; q < n; ++q) {
+        if (!std::isfinite(f[q])) {
+            continue;
+        }
+        if (k < 0) {
+            k = 0;
+            v[0] = q;
+            z[0] = -std::numeric_limits<double>::infinity();
+            z[1] = std::numeric_limits<double>::infinity();
+            continue;
+        }
+        const auto meet = [&](const int p){
+            return ((f[q] + w * q * q) - (f[p] + w * p * p)) / (2.0 * w * (q - p));
+        };
+        auto s = meet(v[k]);
+        while (s <= z[k]) {
+            --k;
+            s = meet(v[k]);
+        }
+        ++k;
+        v[k] = q;
+        z[k] = s;
+        z[k + 1] = std::numeric_limits<double>::infinity();
+    }
+    if (k < 0) {
+        std::fill(d, d + n, std::numeric_limits<double>::infinity());
+        return;
+    }
+    k = 0;
+    for (int q = 0; q < n; ++q) {
+        while (z[k + 1] < q) {
+            ++k;
+        }
+        const double t = q - v[k];
+        d[q] = w * t * t + f[v[k]];
+    }
+}
+
+inline void squaredEdt3d(std::vector<float> & f, const int nx, const int ny, const int nz,
+                         const double wx, const double wy, const double wz) {
+    const auto maxDim = std::max(nx, std::max(ny, nz));
+    std::vector<double> in(maxDim), out(maxDim), z(maxDim + 1);
+    std::vector<int> v(maxDim);
+    const std::size_t sy = static_cast<std::size_t>(nx);
+    const std::size_t sz = sy * static_cast<std::size_t>(ny);
+    const auto pass = [&](const int n, const std::size_t stride, const double w, const std::size_t start){
+        for (int i = 0; i < n; ++i) {
+            in[i] = f[start + i * stride];
+        }
+        dt1dSites(in.data(), out.data(), v.data(), z.data(), n, w);
+        for (int i = 0; i < n; ++i) {
+            f[start + i * stride] = static_cast<float>(out[i]);
+        }
+    };
+    for (int zz = 0; zz < nz; ++zz) {
+        for (int yy = 0; yy < ny; ++yy) {
+            pass(nx, 1, wx, zz * sz + yy * sy);
+        }
+    }
+    for (int zz = 0; zz < nz; ++zz) {
+        for (int xx = 0; xx < nx; ++xx) {
+            pass(ny, sy, wy, zz * sz + xx);
+        }
+    }
+    for (int yy = 0; yy < ny; ++yy) {
+        for (int xx = 0; xx < nx; ++xx) {
+            pass(nz, sz, wz, yy * sy + xx);
         }
     }
 }

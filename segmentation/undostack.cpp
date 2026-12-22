@@ -235,6 +235,69 @@ void UndoStack::accountForEntry(UndoEntry & entry) {
     // over-counts a run of them — deliberately, since the budget should err high
     entry.bytes += static_cast<std::size_t>(entry.mergelist.size());
     entry.bytes += entry.selectedObjectIds.capacity() * sizeof(std::uint64_t);
+    for (const auto & side : entry.sides) {
+        entry.bytes += side->bytes();
+    }
+}
+
+std::uint64_t UndoStack::foldIntoBatch(const std::uint64_t batch, const QString & description) {
+    if (past.empty()) {
+        return batch;
+    }
+    auto & newest = past.back();
+    if (batch != 0 && newest.batch == batch) {
+        return batch;// no new step since the last fold
+    }
+    const auto startBatch = [&](){
+        newest.batch = ++lastBatch;
+        newest.description = description;
+        emit changed();
+        return newest.batch;
+    };
+    if (batch == 0 || past.size() < 2 || past[past.size() - 2].batch != batch || newest.batch != 0) {
+        return startBatch();
+    }
+    auto & into = past[past.size() - 2];
+    std::size_t added = 0;
+    for (const auto & [cube, before] : newest.cubes) {
+        if (into.cubes.find(cube) == std::end(into.cubes)) {
+            added += before.capacity();
+        }
+    }
+    for (const auto & side : newest.sides) {
+        added += side->bytes();
+    }
+    if (into.bytes + added > MAX_BYTES) {
+        return startBatch();
+    }
+    for (auto & [cube, before] : newest.cubes) {
+        into.cubes.emplace(cube, std::move(before));// keeps the older snapshot where both have one
+    }
+    for (auto & side : newest.sides) {
+        into.sides.push_back(std::move(side));
+    }
+    into.bytes += added;
+    into.description = description;
+    past.pop_back();
+    enforceBudget();
+    emit changed();
+    return batch;
+}
+
+void UndoStack::addSide(std::shared_ptr<const UndoSide> side) {
+    if (past.empty() || !side) {
+        return;
+    }
+    past.back().bytes += side->bytes();
+    past.back().sides.push_back(std::move(side));
+    emit changed();
+}
+
+void UndoStack::renameNewest(const QString & description) {
+    if (!past.empty()) {
+        past.back().description = description;
+        emit changed();
+    }
 }
 
 void UndoStack::endScope() {
@@ -265,6 +328,7 @@ void UndoStack::endScope() {
     }
     droppedBecauseTooLarge = false;
     past.push_back(std::move(pending));
+    ++pushes;
     pending = UndoEntry{};
     future.clear();// a fresh edit truncates the redo tail
     enforceBudget();
@@ -325,6 +389,9 @@ void UndoStack::applyEntry(UndoEntry & entry, std::deque<UndoEntry> & opposite, 
      * does not move it. */
     const bool paintingBackground = seg.paintingBackground();
     const auto paintSelection = selectedObjectIds();
+    for (const auto & side : entry.sides) {
+        inverse.sides.push_back(side->current());
+    }
 
     // Cubes that are still in memory are restored in place, which is instant and covers
     // the common case of undoing what you are looking at. Everything else goes through the
@@ -385,6 +452,9 @@ void UndoStack::applyEntry(UndoEntry & entry, std::deque<UndoEntry> & opposite, 
         reinstatePaintTarget(paintingBackground, paintSelection);
         ShapeInterpolation::singleton().restoreState(entry.shapeInterpolation);
         cachedRevision = std::numeric_limits<std::uint64_t>::max();// force a re-snapshot
+        for (auto it = entry.sides.rbegin(); it != entry.sides.rend(); ++it) {
+            (*it)->restore();
+        }
     }
 
     // snappyCacheReplace notifies nobody, and a bulkOperation signal blocker suppresses the

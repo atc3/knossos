@@ -50,6 +50,18 @@ An **Inventory** tab in the annotation window lists every object in the segmenta
 - The radius is a physical distance, so on anisotropic data it reaches further in-plane than through sections; the panel shows the reach per axis.
 - Fragments of a merged object grow as themselves. Works over a region about the crosshair. Ported from Paintera's algorithm.
 
+### Skeleton watershed
+Split an object by placing one skeleton tree inside each piece it should become, then fix any wrong cut straight away. This is the neck cut of 3dem's `san/skeleton_watershed.py` (`--landscape distance --line-width 1 --line-connectivity 1`), run inside KNOSSOS. Voxel for voxel, it gives the same result as the offline function.
+- **Watershed** (Skeletons tab, or the tree context menu) splits the objects the selected trees lie on. **Watershed all** splits every object with two or more trees on it, skipping objects already split whose trees have not changed since.
+- A tree's object is the most common id under its nodes; a merged object counts as one. Every tree on the object becomes one piece.
+- The cut lies at the object's narrowest neck between two trees: the watershed runs on the mask's own distance transform, and the image is never read. The cut is one voxel thick and is taken from the larger piece. Parts of the object no tree reaches keep their id.
+- New pieces get ids above every id in the region and in the inventory. They appear in the **Inventory** with the tag in the **Tag** field (default `skelws`), so the tag filter, and **.** / **,**, can walk just them. **Seed dilation** (default 1) is the offline `--marker-iters`.
+- A **Watershed** column shows what happened to each tree: the id its piece got, alone on its object, not on an object, or why it failed. It adds "changed since" when a tree's nodes moved after the split.
+- The table can be filtered by that status; **Z** / **Shift+Z** then step through the listed trees. With *Split* or *Changed since split*, each step also selects the tree's piece.
+- A run is one undo step. If it outgrows the undo size limit it is split into more steps, and the report says so. Undo also restores the tree statuses, tags and inventory rows.
+- Trees are never moved or deleted. Their status is saved with the annotation, as `skelws*` attributes of the tree.
+- An object whose bounding box exceeds 6×10⁷ voxels is split at half resolution, as offline; above eight times that it is refused. The watershed is refused in Merge Tracing mode.
+
 ### Datasets and loading
 - **Neuroglancer precomputed segmentations** (`ServerFormat = 'precomputed'` in a `.k.toml`): sharded and unsharded, `compressed_segmentation` and raw, uint64. Volumes the reader cannot handle yet (other data types, gzip shards, a non-zero `voxel_offset`) are refused with the reason rather than shown wrong.
 - **Google Cloud Storage** datasets load (they were mistaken for Brainmaps volumes, and sent auth requests GCS does not answer).
@@ -76,4 +88,4 @@ Crashes and freezes fixed include: dangling pointers into caches that evict unde
 Local builds are signed automatically if a signing certificate exists, so macOS keeps folder permissions across rebuilds. Create one once with `ci/macos_make_signing_cert.sh`; without it the build is unchanged.
 
 ### Tests
-Standalone tests for the numerical and geometric code — distance transforms, interpolation slicing and block planning, hole filling, morphology, the inventory, the precomputed format — are in `tests/`; see `tests/README.md` for how to build and run them.
+Standalone tests for the numerical and geometric code — distance transforms, interpolation slicing and block planning, hole filling, morphology, the inventory, the precomputed format, the skeleton watershed — are in `tests/`; see `tests/README.md` for how to build and run them.

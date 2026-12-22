@@ -294,6 +294,8 @@ public:
     std::optional<Record> addedRecord(std::uint64_t id) const;
     std::size_t addedCount() const { return extras.size(); }
     std::size_t scanRecordCount() const { return scanCount; }
+    // the largest id listed, scan rows and added rows alike, attached or not; 0 when none
+    std::uint64_t highestId() const;
     QString statusLine() const;
     /* Finds out which magnifications exist, if that has not been done for this dataset yet.
      * Called when the Inventory tab is first shown rather than on every dataset load: it is
