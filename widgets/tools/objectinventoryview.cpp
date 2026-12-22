@@ -42,6 +42,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
+#include <QHash>
 #include <QStringList>
 #include <QSettings>
 
@@ -105,6 +106,9 @@ QVariant ObjectInventoryModel::headerData(const int section, const Qt::Orientati
     if (role == Qt::ToolTipRole) {
         switch (section) {
         case Ordinal: return tr("Scan order. Sorted ascending, newly found objects join at the end in place.");
+        case Tag: return tr("A label given by whatever made the object: the skeleton watershed tags the pieces it\n"
+                            "cuts with the name in its tag field. Pick a tag in the filter to list only those.\n"
+                            "Saved with the annotation.");
         case Sphericity: return tr("How compact the object is: 1 for a perfect ball, lower for flat, thin or ragged shapes.\n"
                                    "From its voxel faces, so a voxelised ball scores about 0.66 — compare objects with each\n"
                                    "other rather than with 1. Blank for objects scanned before this was measured: rescan.");
@@ -133,6 +137,7 @@ QVariant ObjectInventoryModel::headerData(const int section, const Qt::Orientati
     case Distance: return tr("Distance");
     case Route: return tr("Route");
     case Position: return tr("Position");
+    case Tag: return tr("Tag");
     case StateCol: return tr("State");
     }
     return {};
@@ -157,7 +162,8 @@ bool ObjectInventoryModel::accepts(const std::size_t recordIndex) const {
                                const auto & recs = objinv::Inventory::singleton().records();
                                return i < recs.size()
                                        && (objinv::Inventory::singleton().flagsFor(recs[i].id) & objinv::Flag::Visited) != 0;
-                           });
+                           },
+                           [&records](const std::size_t i) { return objinv::Inventory::singleton().tagIdFor(records[i].id); });
 }
 
 void ObjectInventoryModel::rebuild() {
@@ -173,7 +179,8 @@ void ObjectInventoryModel::rebuild() {
                                  const auto & r = objinv::Inventory::singleton().records();
                                  return i < r.size()
                                          && (objinv::Inventory::singleton().flagsFor(r[i].id) & objinv::Flag::Visited) != 0;
-                             });
+                             },
+                             [&records](const std::size_t i) { return objinv::Inventory::singleton().tagIdFor(records[i].id); });
     sortRows();
     staleUnderOrder = false;
     endResetModel();
@@ -278,6 +285,13 @@ void ObjectInventoryModel::sortRows() {
     double nm[3];
     scanVoxelNm(nm);
     const auto mag1Factor = mag1VoxelsPerScanVoxel();
+    QHash<QString, int> tagRank;
+    if (sortColumn == Tag) {
+        const auto names = objinv::Inventory::singleton().tagsInUse();
+        for (int k = 0; k < names.size(); ++k) {
+            tagRank.insert(names[k], k);
+        }
+    }
     struct Key { double value; bool known; std::uint32_t row; };
     std::vector<Key> keys;
     keys.reserve(rows.size());
@@ -295,6 +309,13 @@ void ObjectInventoryModel::sortRows() {
         case Position: {
             const auto p = positionOf(r);
             value = (static_cast<double>(p.z) * 1048576.0 + p.y) * 1048576.0 + p.x;
+            break;
+        }
+        case Tag: {
+            // by name; the rank among the tags in use, so the sort stays numeric
+            const auto tag = objinv::Inventory::singleton().tagFor(r.id);
+            known = !tag.isEmpty();
+            value = known ? tagRank.value(tag) : 0;
             break;
         }
         case StateCol: {
@@ -453,7 +474,7 @@ QVariant ObjectInventoryModel::data(const QModelIndex & modelIndex, const int ro
     const auto seen = visitedAt(modelIndex.row());
 
     if (role == Qt::TextAlignmentRole) {
-        return modelIndex.column() == Position || modelIndex.column() == StateCol
+        return modelIndex.column() == Position || modelIndex.column() == Tag || modelIndex.column() == StateCol
                 ? QVariant{} : QVariant{static_cast<int>(Qt::AlignRight | Qt::AlignVCenter)};
     }
     if (role == Qt::ForegroundRole && annotated) {
@@ -500,6 +521,7 @@ QVariant ObjectInventoryModel::data(const QModelIndex & modelIndex, const int ro
         const auto p = positionOf(*r);
         return QString("%1, %2, %3").arg(p.x).arg(p.y).arg(p.z);
     }
+    case Tag: return objinv::Inventory::singleton().tagFor(r->id);
     case StateCol: {
         /* What is known to have happened to it, in the order it is useful to scan: whether
          * it has been worked on at all, then whether it has merely been looked at. */
@@ -570,6 +592,8 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     filterLayout.addWidget(&minIdEdit);
     filterLayout.addWidget(&idRangeDash);
     filterLayout.addWidget(&maxIdEdit);
+    filterLayout.addWidget(&tagLabel);
+    filterLayout.addWidget(&tagCombo);
     filterLayout.addStretch();
     filterLayout.addWidget(&rerouteButton);
 
@@ -618,6 +642,22 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     QObject::connect(&table, &QTreeView::doubleClicked, this, [this](const QModelIndex & i) { jumpToRow(i.row()); });
     QObject::connect(table.selectionModel(), &QItemSelectionModel::currentRowChanged, this, [this]() { refreshControls(); });
     QObject::connect(&inv, &objinv::Inventory::flagsChanged, this, [this]() { repaintTimer.start(); });
+    tagCombo.setToolTip(tr("List only objects carrying a tag — the skeleton watershed tags the pieces it cuts — "
+                           "or any tag at all. The walk keys then step through just those."));
+    tagCombo.setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    refreshTagCombo();
+    QObject::connect(&tagCombo, static_cast<void(QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this, [this]() { applyFilterFromControls(); });
+    tagRefreshTimer.setSingleShot(true);
+    tagRefreshTimer.setInterval(0);
+    QObject::connect(&inv, &objinv::Inventory::tagsChanged, &tagRefreshTimer, static_cast<void(QTimer::*)()>(&QTimer::start));
+    QObject::connect(&tagRefreshTimer, &QTimer::timeout, this, [this]() {
+        refreshTagCombo();
+        if (model.filter().tag != objinv::Filter::NO_TAG_FILTER) {
+            applyFilterFromControls();// which ids pass has changed; keeps the walk's place
+        } else {
+            model.repaintRows(0, static_cast<int>(model.shownCount()) - 1);
+        }
+    });
     QObject::connect(jumpAction, &QAction::triggered, this, [this]() { jumpToRow(currentRow()); });
     QObject::connect(markVisitedAction, &QAction::triggered, this, [this]() {
         model.markVisited(model.recordIndexAt(currentRow()), true);
@@ -768,6 +808,14 @@ void ObjectInventoryView::applyFilterFromControls() {
         f.maxId = hi;
     }
     appliedIdRange = {minIdEdit.text(), maxIdEdit.text()};
+    const auto tagChoice = tagCombo.currentData();
+    if (tagChoice.type() == QVariant::String) {
+        // a tag nobody carries interns to 0, which would mean "no filter": show nothing instead
+        const auto id = objinv::Inventory::singleton().tagIdOf(tagChoice.toString());
+        f.tag = id != 0 ? id : objinv::Filter::ANY_TAG - 1;
+    } else if (tagChoice.toInt() == 1) {
+        f.tag = objinv::Filter::ANY_TAG;
+    }
     model.setFilter(f);
     if (anchor != objinv::Accumulator::npos) {
         const auto row = model.rowOfRecord(anchor);
@@ -777,6 +825,27 @@ void ObjectInventoryView::applyFilterFromControls() {
         }
     }
     refreshStatus();
+}
+
+/* The tag filter's choices: none, any tag, then each tag some id carries now. Rebuilt when
+ * tags change, keeping the choice by name; a tag nobody carries any more stays listed while
+ * it is the one chosen, rather than the filter jumping somewhere on its own. */
+void ObjectInventoryView::refreshTagCombo() {
+    const auto previous = tagCombo.currentData();
+    auto names = objinv::Inventory::singleton().tagsInUse();
+    if (previous.type() == QVariant::String && !names.contains(previous.toString())) {
+        names << previous.toString();
+    }
+    const QSignalBlocker blocker(tagCombo);
+    tagCombo.clear();
+    tagCombo.addItem(tr("all objects"), 0);
+    tagCombo.addItem(tr("any tag"), 1);
+    for (const auto & name : names) {
+        tagCombo.addItem(name, name);
+    }
+    const auto at = tagCombo.findData(previous);
+    tagCombo.setCurrentIndex(at >= 0 ? at : 0);
+    tagCombo.setEnabled(tagCombo.count() > 2 || tagCombo.currentIndex() != 0);
 }
 
 void ObjectInventoryView::rerouteShown() {
@@ -842,7 +911,7 @@ void ObjectInventoryView::refreshControls() {
     const auto usable = inv.state() != objinv::State::Unsupported;
     scanButton.setText(scanning ? tr("Pause") : probing ? tr("Checking…") : resumable ? tr("Resume") : tr("Scan"));
     scanButton.setEnabled(usable && !probing);
-    rescanButton.setEnabled(usable && !inv.records().empty());
+    rescanButton.setEnabled(usable && inv.scanRecordCount() != 0);
     annotationButton.setEnabled(!scanning);
     deleteButton.setEnabled(!scanning && table.currentIndex().isValid());
     magCombo.setEnabled(usable && !scanning);
@@ -1040,7 +1109,7 @@ void ObjectInventoryView::loadSettings() {
     hideVisitedCheck.setChecked(settings.value(INVENTORY_HIDE_VISITED, false).toBool());
     // the header state carries the sort column and direction; keyed afresh whenever a column
     // is added, since a saved state describes the table as it was
-    const auto header = settings.value(INVENTORY_HEADER_V4).toByteArray();
+    const auto header = settings.value(INVENTORY_HEADER_V5).toByteArray();
     if (!header.isEmpty()) {
         table.header()->restoreState(header);
     }
@@ -1054,12 +1123,12 @@ void ObjectInventoryView::saveSettings() {
     settings.setValue(INVENTORY_MIN_VOXELS, minVoxelsSpin.value());
     settings.setValue(INVENTORY_HIDE_KNOWN, hideKnownCheck.isChecked());
     settings.setValue(INVENTORY_HIDE_VISITED, hideVisitedCheck.isChecked());
-    settings.setValue(INVENTORY_HEADER_V4, table.header()->saveState());
+    settings.setValue(INVENTORY_HEADER_V5, table.header()->saveState());
     settings.endGroup();
 }
 
 QByteArray ObjectInventoryView::stateJson() const {
-    return objinv::Inventory::singleton().flagsJson();
+    return objinv::Inventory::singleton().stateJson();
 }
 
 void ObjectInventoryView::importStateJson(const QByteArray & json) {

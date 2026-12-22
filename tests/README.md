@@ -146,6 +146,10 @@ the minimum size mid-walk resumes at the next surviving object instead of jumpin
 the top, and that the walk caps at both ends rather than wrapping — at this list length a
 silent wrap is indistinguishable from the key having done nothing.
 
+The tag filter is covered too: one tag shows only the ids carrying it, "any tag" every tagged
+id and nothing untagged, a tag nobody carries shows nothing, it combines with the size
+filter, and appending batch by batch under a tag filter gives what a rebuild gives.
+
 ```bash
 c++ -std=c++17 -O2 -I .. -o /tmp/invfilter_test inventoryfilter_test.cpp && /tmp/invfilter_test
 ```

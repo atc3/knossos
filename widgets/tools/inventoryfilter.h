@@ -56,13 +56,35 @@ struct Filter {
     std::uint64_t maxId{std::numeric_limits<std::uint64_t>::max()};
     bool hideKnown{false};  // hide ids the annotation already has an object for
     bool hideVisited{false};// hide ids already stepped through this session
+    /* Only ids carrying this tag. Tags are interned by the caller to small integers, so this
+     * stays free of strings: NO_TAG_FILTER shows everything, ANY_TAG every id with some tag,
+     * anything else that one tag. */
+    std::uint32_t tag{0};
+    static constexpr std::uint32_t NO_TAG_FILTER = 0;
+    static constexpr std::uint32_t ANY_TAG = std::numeric_limits<std::uint32_t>::max();
 };
+
+// What `accepts` asks when no tag predicate is passed: nothing is tagged.
+struct NoTags {
+    std::uint32_t operator()(std::size_t) const { return 0; }
+};
+
+inline bool tagMatches(const std::uint32_t wanted, const std::uint32_t has) {
+    if (wanted == Filter::NO_TAG_FILTER) {
+        return true;
+    }
+    if (wanted == Filter::ANY_TAG) {
+        return has != 0;
+    }
+    return has == wanted;
+}
 
 /* `known` and `visited` are called with a record index. They are predicates rather than
  * containers so the caller can answer from whatever it has — a bitset for visited, a
- * lookup into the segmentation for known — without this header knowing about either. */
-template<typename Record, typename Known, typename Visited>
-bool accepts(const Record & r, const std::size_t i, const Filter & f, Known known, Visited visited) {
+ * lookup into the segmentation for known — without this header knowing about either.
+ * `tagOf` likewise answers with the record's interned tag, 0 for none. */
+template<typename Record, typename Known, typename Visited, typename TagOf = NoTags>
+bool accepts(const Record & r, const std::size_t i, const Filter & f, Known known, Visited visited, TagOf tagOf = {}) {
     if (r.voxels < f.minVoxels || r.voxels > f.maxVoxels) {
         return false;
     }
@@ -75,15 +97,18 @@ bool accepts(const Record & r, const std::size_t i, const Filter & f, Known know
     if (f.hideVisited && visited(i)) {
         return false;
     }
+    if (!tagMatches(f.tag, f.tag == Filter::NO_TAG_FILTER ? 0 : tagOf(i))) {
+        return false;
+    }
     return true;
 }
 
-template<typename Records, typename Known, typename Visited>
-std::vector<std::uint32_t> buildRows(const Records & records, const Filter & f, Known known, Visited visited) {
+template<typename Records, typename Known, typename Visited, typename TagOf = NoTags>
+std::vector<std::uint32_t> buildRows(const Records & records, const Filter & f, Known known, Visited visited, TagOf tagOf = {}) {
     std::vector<std::uint32_t> rows;
     rows.reserve(records.size());
     for (std::size_t i = 0; i < records.size(); ++i) {
-        if (accepts(records[i], i, f, known, visited)) {
+        if (accepts(records[i], i, f, known, visited, tagOf)) {
             rows.push_back(static_cast<std::uint32_t>(i));
         }
     }
@@ -95,12 +120,12 @@ std::vector<std::uint32_t> buildRows(const Records & records, const Filter & f, 
  * Returns how many rows were added, so a caller can skip emitting a row-insertion signal
  * altogether — most batches during a sweep of empty tissue add nothing, and a view does
  * layout work on every signal it gets. */
-template<typename Records, typename Known, typename Visited>
+template<typename Records, typename Known, typename Visited, typename TagOf = NoTags>
 std::size_t appendRows(std::vector<std::uint32_t> & rows, const Records & records,
-                       const std::size_t firstNew, const Filter & f, Known known, Visited visited) {
+                       const std::size_t firstNew, const Filter & f, Known known, Visited visited, TagOf tagOf = {}) {
     const auto before = rows.size();
     for (std::size_t i = firstNew; i < records.size(); ++i) {
-        if (accepts(records[i], i, f, known, visited)) {
+        if (accepts(records[i], i, f, known, visited, tagOf)) {
             rows.push_back(static_cast<std::uint32_t>(i));
         }
     }

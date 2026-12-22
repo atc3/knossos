@@ -65,7 +65,7 @@ class ObjectInventoryModel : public QAbstractTableModel {
     Q_OBJECT
     friend class ObjectInventoryView;
 public:
-    enum Column { Ordinal, Id, Voxels, Mag1Voxels, Sphericity, Distance, Route, Position, StateCol, ColumnCount };
+    enum Column { Ordinal, Id, Voxels, Mag1Voxels, Sphericity, Distance, Route, Position, Tag, StateCol, ColumnCount };
 
     explicit ObjectInventoryModel(QObject * parent = nullptr);
     int rowCount(const QModelIndex & = {}) const override;
@@ -140,6 +140,9 @@ class ObjectInventoryView : public QWidget {
     QLabel idRangeLabel{tr("ids")};
     QLineEdit minIdEdit, maxIdEdit;
     QLabel idRangeDash{tr("–")};
+    QLabel tagLabel{tr("tag")};
+    QComboBox tagCombo;// no tag filter, any tag, or one tag; see refreshTagCombo()
+    QTimer tagRefreshTimer;// coalesces a batch of tag changes into one refresh
     QPushButton rerouteButton{tr("Re-route")};
     QPair<QString, QString> appliedIdRange;// what the id filter was last applied with
 
@@ -181,6 +184,7 @@ private:
     void applyFilterFromControls();
     void rerouteShown();
     void refreshControls();
+    void refreshTagCombo();
     void refreshStatus();
     void refreshVisibleRows();
     void rebuildMagCombo();

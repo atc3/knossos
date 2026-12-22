@@ -84,6 +84,36 @@ int main() {
         check(objinv::buildRows(recs, empty, nothing, nothing).empty(), "a reversed range shows nothing");
     }
 
+    section("tags");
+    {
+        const auto recs = records({100, 200, 300, 400, 500});
+        // interned tags: 0 none, 1 "skelws", 2 "batch2"
+        const std::vector<std::uint32_t> tagOfRecord{0, 1, 2, 1, 0};
+        const auto tagOf = [&](const std::size_t i){ return tagOfRecord[i]; };
+        Filter all;
+        check(objinv::buildRows(recs, all, nothing, nothing, tagOf).size() == recs.size(),
+              "no tag filter shows tagged and untagged alike");
+        Filter one; one.tag = 1;
+        check((objinv::buildRows(recs, one, nothing, nothing, tagOf) == std::vector<std::uint32_t>{1, 3}),
+              "one tag shows only the ids carrying it");
+        Filter any; any.tag = Filter::ANY_TAG;
+        check((objinv::buildRows(recs, any, nothing, nothing, tagOf) == std::vector<std::uint32_t>{1, 2, 3}),
+              "any tag shows every tagged id and nothing untagged");
+        one.minVoxels = 350;
+        check((objinv::buildRows(recs, one, nothing, nothing, tagOf) == std::vector<std::uint32_t>{3}),
+              "and combines with the size filter");
+        Filter missing; missing.tag = 7;
+        check(objinv::buildRows(recs, missing, nothing, nothing, tagOf).empty(), "a tag nobody carries shows nothing");
+        check(objinv::buildRows(recs, one, nothing, nothing).empty(),
+              "without a tag predicate nothing is tagged, so a tag filter shows nothing");
+        // appending incrementally under a tag filter gives what a rebuild gives
+        std::vector<std::uint32_t> rows;
+        Filter inc; inc.tag = 1;
+        objinv::appendRows(rows, std::vector<Rec>(recs.begin(), recs.begin() + 2), 0, inc, nothing, nothing, tagOf);
+        objinv::appendRows(rows, recs, 2, inc, nothing, nothing, tagOf);
+        check(rows == objinv::buildRows(recs, inc, nothing, nothing, tagOf), "appending under a tag filter matches a rebuild");
+    }
+
     section("hiding what is already dealt with");
     {
         const auto recs = records({100, 200, 300, 400});
