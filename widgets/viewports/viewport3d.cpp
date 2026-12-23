@@ -23,6 +23,7 @@
 #include "viewport3d.h"
 
 #include "dataset.h"
+#include "mesh/mesh.h"
 #include "profiler.h"
 #include "segmentation/segmentation.h"
 #include "skeleton/skeletonizer.h"
@@ -34,6 +35,7 @@
 #include <tuple>
 
 Viewport3D::Viewport3D(QWidget *parent, ViewportType viewportType) : ViewportBase(parent, viewportType) {
+    Mesh::glWidget = this;
     wiggleButton.setCheckable(true);
     wiggleButton.setToolTip("Wiggle stereoscopy (Hold W)");
 
@@ -114,6 +116,14 @@ Viewport3D::~Viewport3D() {
         glDeleteTextures(1, &Segmentation::singleton().volume_tex_id);
     }
     Segmentation::singleton().volume_tex_id = 0;
+    /* Meshes are buffers in this context, but their trees outlive it: the Skeletonizer singleton is
+     * destroyed after main() returns. Free them while the context still exists. Before, a quit with
+     * meshes loaded destroyed them after this viewport and the main window, and Mesh::~Mesh made a
+     * freed viewport current: a segfault on every such quit. */
+    for (auto & tree : Skeletonizer::singleton().skeletonState.trees) {
+        tree.mesh.reset();
+    }
+    Mesh::glWidget = nullptr;
 }
 
 void Viewport3D::paintGL() {
