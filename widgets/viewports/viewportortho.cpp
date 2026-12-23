@@ -181,14 +181,13 @@ void ViewportOrtho::resetTexture(const std::size_t layerCount) {
         QImage image(texture.size, texture.size, QImage::Format_RGBA8888);
         image.fill(borderColor);
         texture.texHandle = decltype(texture.texHandle)(layerCount);
-        texture.texData = decltype(texture.texData)(layerCount);
         texture.rawData = decltype(texture.rawData)(layerCount);
         for (std::size_t i{0}; i < layerCount; ++i) {
             auto & elem = texture.texHandle[i];
             elem.destroy();
             elem.setWrapMode(QOpenGLTexture::ClampToBorder);
             elem.setBorderColor(borderColor);
-            elem.setData(image);
+            elem.setData(image, QOpenGLTexture::DontGenerateMipMaps);// the filters are Nearest or Linear, which never read the other levels
             elem.release();
         }
         if (state->gpuSlicer && viewportType == ViewportType::VIEWPORT_XY) {
