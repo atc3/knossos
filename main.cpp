@@ -63,7 +63,8 @@
 
 class Splash : public QSplashScreen {
 public:
-    Splash(const QString & img_filename) : QSplashScreen(QPixmap(img_filename)) {
+    // through QImage: QPixmap(file) would keep the image in the pixmap cache after the splash is gone
+    Splash(const QString & img_filename) : QSplashScreen(QPixmap::fromImage(QImage(img_filename))) {
 #ifdef Q_OS_WIN// http://lists.qt-project.org/pipermail/qt-interest-old/2010-May/023534.html
         // give splash a task bar icon, this is especially important if a message box blocks startup
         const int exstyle = GetWindowLong(reinterpret_cast<HWND>(winId()), GWL_EXSTYLE);
@@ -202,7 +203,7 @@ int main(int argc, char * argv[]) { boost::leaf::try_handle_all([argc, &argv]() 
     QApplication app(argc, argv);
     if (smokeTest) {
         QTimer::singleShot(5000, &app, [](){
-            if (::state->scripting) {
+            if (::state->scripting) {// evalScript() starts Python, which KNOSSOS otherwise leaves until first use
                 qDebug() << QDir::currentPath();
                 for (const auto script : {"import ssl", "from PythonQt import QtGui", "from PythonQt.QtGui import QPushButton"}) {
                     qDebug() << "testing" << script;
@@ -260,6 +261,7 @@ int main(int argc, char * argv[]) { boost::leaf::try_handle_all([argc, &argv]() 
 #ifdef NDEBUG
         if (splash) {
             splash->finish(state.mainWindow);
+            splash.reset();// its image and its window, ~3 MB each at 2x, are not needed again
         }
 #endif
     });

@@ -41,6 +41,13 @@ PythonInterpreterWidget::PythonInterpreterWidget(QWidget * parent) : DialogVisib
     resize({800, 480});
 }
 
+void PythonInterpreterWidget::showEvent(QShowEvent * event) {
+    if (state->scripting != nullptr) {
+        state->scripting->ensureStarted();// which starts the console
+    }
+    DialogVisibilityNotify::showEvent(event);
+}
+
 void PythonInterpreterWidget::saveSettings() {
     QSettings settings;
     settings.beginGroup(PYTHON_TERMINAL_WIDGET);

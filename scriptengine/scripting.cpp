@@ -109,6 +109,9 @@ void PythonQtInit() {
 }
 
 QVariant Scripting::evalScript(const QString & script, int start = Py_file_input) {
+    if (!ensureStarted()) {
+        return {};
+    }
     return PythonQt::self()->getMainModule().evalScript(script, start);
 }
 
@@ -118,14 +121,25 @@ const QString SCRIPTING_IMPORT_KEY = "import";
 const QString SCRIPTING_INSTANCE_KEY = "instance";
 
 Scripting::Scripting() {
-    try {
-        PythonQtInit();
-    } catch (...) {
-        qWarning() << "nono scripting";
-        return;
-    }
-
     state->scripting = this;
+}
+
+/* Python starts on first use rather than with KNOSSOS: it costs ~14 MiB and ~80 ms at every
+ * start, and most sessions never use it. Until then the plugin folder, the extra Python
+ * paths and the working directory are only recorded; initialize() hands them over. */
+bool Scripting::ensureStarted() {
+    if (start == Start::NotYet) {
+        start = Start::Failed;
+        try {
+            PythonQtInit();
+        } catch (...) {
+            qWarning() << "nono scripting";
+            return false;
+        }
+        start = Start::Running;
+        initialize();
+    }
+    return start == Start::Running;
 }
 
 void Scripting::initialize() {
@@ -144,6 +158,9 @@ void Scripting::initialize() {
 
     PythonQt::self()->registerClass(&EmitOnCtorDtor::staticMetaObject);
 
+    for (const auto & path : _customPathDirs) {// recorded before Python started
+        evalScript(QString("import sys; sys.path.append('%1')").arg(path));
+    }
     evalScript("import sys");
     const auto versionS = evalScript("sys.version", Py_eval_input).toString();
     qDebug() << "python version" << versionS;
@@ -192,7 +209,6 @@ void Scripting::initialize() {
     addVariable("Mode_ShapeInterpolation", AnnotationMode::Mode_ShapeInterpolation);
     addWidgets();
 
-    createDefaultPluginDir();
     addPythonPath(getPluginDir());
     addPresetCustomPythonPaths();
 
@@ -274,9 +290,8 @@ void Scripting::createDefaultPluginDir() {
 
 void Scripting::changeWorkingDirectory(const QString & newDir) {
     workingDir = newDir;
-    if (!workingDir.isEmpty()) {
-        evalScript("import os");
-        evalScript(QString("os.chdir('%1')").arg(workingDir));
+    if (!workingDir.isEmpty() && !QDir::setCurrent(workingDir)) {// the process's, so Python's too, started or not
+        qWarning() << "cannot change the working directory to" << workingDir;
     }
     emit workingDirChanged(workingDir);
 }
@@ -286,7 +301,9 @@ void Scripting::addPythonPath(const QString &path) {
         return;
     }
     _customPathDirs.append(path);
-    evalScript(QString("import sys; sys.path.append('%1')").arg(path));
+    if (start == Start::Running) {// otherwise initialize() adds it
+        evalScript(QString("import sys; sys.path.append('%1')").arg(path));
+    }
 }
 
 void Scripting::addPresetCustomPythonPaths() {
@@ -363,6 +380,9 @@ void Scripting::runFile(const QString & filepath, bool runExistingFirst) {
 }
 
 void Scripting::runFile(QIODevice & pyFile, const QString & filename, bool runExistingFirst) {
+    if (!ensureStarted()) {
+        return;
+    }
     if(!pyFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
         throw std::runtime_error("runFile open failed " + filename.toStdString());
     }
@@ -593,11 +613,17 @@ bool Scripting::openPlugin(const QString &pluginName, bool isQuiet) {
 }
 
 void Scripting::addObject(const QString& name, QObject* object) {
+    if (!ensureStarted()) {
+        return;
+    }
     PythonQt::self()->getMainModule().addObject(name, object);
     moveSymbolIntoKnossosModule(name);
 }
 
 void Scripting::addVariable(const QString& name, const QVariant& v) {
+    if (!ensureStarted()) {
+        return;
+    }
     PythonQt::self()->getMainModule().addVariable(name, v);
     moveSymbolIntoKnossosModule(name);
 }
