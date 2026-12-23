@@ -557,6 +557,25 @@ bool ShapeInterpolation::removeSliceAt(const int depth) {
     return true;
 }
 
+std::size_t ShapeInterpolation::sliceBytes() const {
+    std::size_t total{0};
+    for (const auto & [depth, slice] : slices) {
+        total += slice.bytes() + sizeof(SISlice);
+    }
+    return total;
+}
+
+std::size_t ShapeInterpolation::cacheBytes() const {
+    std::size_t total{0};
+    for (const auto & [z, in] : interpolants) {
+        total += (in.d1.capacity() + in.d2.capacity()) * sizeof(float) + sizeof(Interpolant);
+    }
+    for (const auto & slot : crossSections) {
+        total += slot.slice.bytes();
+    }
+    return total;
+}
+
 ShapeInterpolation::State ShapeInterpolation::saveState() const {
     return {started, wasEdited, view, axis, uAxisIdx, vAxisIdx, step, magIndex, layerId, soid, slices};
 }

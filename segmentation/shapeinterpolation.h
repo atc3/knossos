@@ -68,6 +68,9 @@ public:
 
     bool active() const { return started; }
     std::size_t sliceCount() const { return slices.size(); }
+    // heap held by the key slices, and by the distance maps and cross-sections derived from them
+    std::size_t sliceBytes() const;
+    std::size_t cacheBytes() const;
     /* Whether anything has been done to the chain beyond picking up slices that were
      * already painted. Adopting an existing outline is free to undo — click it again — so
      * a chain that has only ever adopted has nothing to confirm before it is discarded. */
