@@ -115,10 +115,13 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Smoke test (knossos exit)
-        # as on macOS below: start, import from Python through PythonQt, quit after 5 s
+        # As on macOS below: start, import from Python through PythonQt, quit after 5 s. The
+        # app's rpath is only $ORIGIN, so it is told where QtKeychain and QuaZip are.
         run: |
           mkdir -p "$RUNNER_TEMP/home"
-          HOME="$RUNNER_TEMP/home" QT_QPA_PLATFORM=offscreen timeout 120 build/knossos exit 2>&1 | tee smoke.log
+          deps="$HOME/knossos-deps/lib"  # before HOME changes below
+          LD_LIBRARY_PATH="$deps" HOME="$RUNNER_TEMP/home" QT_QPA_PLATFORM=offscreen \
+              timeout 120 build/knossos exit 2>&1 | tee smoke.log
           if grep -q "Traceback" smoke.log; then echo "::error::Python raised during the smoke test"; exit 1; fi
           grep -q "testing from PythonQt.QtGui import QPushButton" smoke.log || { echo "::error::the smoke test never reached its Python imports"; exit 1; }
 
