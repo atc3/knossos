@@ -70,7 +70,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends ninja-build pkg-config \
               qtbase5-dev libqt5opengl5-dev qtdeclarative5-dev libqt5svg5-dev qttools5-dev \
               qtmultimedia5-dev libqt5xmlpatterns5-dev libglu1-mesa-dev python3-dev \
-              libboost-dev libsnappy-dev libsecret-1-dev zlib1g-dev libbz2-dev
+              libboost-dev libsnappy-dev libsecret-1-dev zlib1g-dev libbz2-dev \
+              libxcb1-dev libxxf86vm-dev  # CMakeLists.txt links xcb and Xxf86vm on Ubuntu
 
       - name: Dependency cache key
         id: deps
@@ -89,7 +90,9 @@ jobs:
 
       - name: Configure
         run: |
-          cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release \
+          # BUILD_SHARED_LIBS=ON: left unset, CMakeLists.txt searches for static libraries
+          # first, and links Ubuntu's libpython3.12.a, which is not position-independent
+          cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
                 -DCMAKE_CXX_FLAGS=-Wno-deprecated-declarations \
                 -DCMAKE_PREFIX_PATH="$HOME/knossos-deps" \
                 -DPython_FIND_STRATEGY=LOCATION -DPython_ROOT_DIR=/usr
