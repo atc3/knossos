@@ -25,6 +25,7 @@
 #include "dataset.h"
 #include "mesh/mesh.h"
 #include "profiler.h"
+#include "segmentation/segcode.h"
 #include "segmentation/segmentation.h"
 #include "skeleton/skeletonizer.h"
 #include "stateInfo.h"
@@ -186,13 +187,13 @@ void Viewport3D::updateVolumeTexture() {
     state->protectCube2Pointer.lock();
 
     dcfetch_profiler.start(); // ----------------------------------------------------------- profiling
-    uint64_t** rawcubes = new uint64_t*[M*M*(zwei ? 1 : M)];
+    const SegCode** rawcubes = new const SegCode*[M*M*(zwei ? 1 : M)];
     for(int z = 0; z < (zwei ? 1 : M); ++z)
     for(int y = 0; y < M; ++y)
     for(int x = 0; x < M; ++x) {
         auto cubeIndex = z*M*M + y*M + x;
         const CoordOfCube cubeCoordRelative{x - M_radius, y - M_radius, z - M_radius};
-        rawcubes[cubeIndex] = reinterpret_cast<uint64_t*>(cubeQuery(state->cube2Pointer
+        rawcubes[cubeIndex] = static_cast<const SegCode*>(cubeQuery(state->cube2Pointer
             , Segmentation::singleton().layerId, Dataset::datasets[seg.layerId].magIndex, currentPosDc + cubeCoordRelative));
     }
     dcfetch_profiler.end(); // ----------------------------------------------------------- profiling
@@ -209,7 +210,7 @@ void Viewport3D::updateVolumeTexture() {
         if(rawcube != nullptr) {
             auto indexInDc  = ((z * M)%cubeLen.z)*cubeLen.y*cubeLen.x + ((y * M)%cubeLen.y)*cubeLen.x + (x * M)%cubeLen.x;
             auto indexInTex = z*texLen*texLen + y*texLen + x;
-            auto subobjectId = rawcube[indexInDc];
+            const auto subobjectId = segcode::decode(rawcube[indexInDc]);
             if(subobjectId == std::get<0>(lastIdColor)) {
                 auto idColor = std::get<1>(lastIdColor);
                 colcube[4*indexInTex+0] = std::get<0>(idColor);

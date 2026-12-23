@@ -22,6 +22,7 @@
 
 #include "gpucuber.h"
 
+#include "segmentation/segcode.h"
 #include "segmentation/segmentation.h"
 
 #include <boost/multi_array.hpp>
@@ -63,9 +64,9 @@ gpu_lut_cube::gpu_lut_cube(const Coordinate & gpucubeshape) : gpu_raw_cube(gpucu
     lut.setFormat(QOpenGLTexture::RGBA8_UNorm);
 }
 
-std::vector<gpu_lut_cube::gpu_index> gpu_lut_cube::prepare(boost::multi_array_ref<uint64_t, 3>::const_array_view<3>::type view) {
+std::vector<gpu_lut_cube::gpu_index> gpu_lut_cube::prepare(boost::multi_array_ref<SegCode, 3>::const_array_view<3>::type view) {
     bool lastValid{false};
-    uint64_t lastElem{0};
+    SegCode lastElem{};
     uint64_t lastIndex{0};
     std::array<std::uint8_t, 4> lastColor{{}};
 
@@ -76,12 +77,13 @@ std::vector<gpu_lut_cube::gpu_index> gpu_lut_cube::prepare(boost::multi_array_re
         if (lastValid && elem == lastElem) {
             data.emplace_back(lastIndex);
         } else {
-            const auto it = id_to_lut_index.find(elem);
+            const auto id = segcode::decode(elem);
+            const auto it = id_to_lut_index.find(id);
             const auto existing = it != std::end(id_to_lut_index);
-            const auto index = existing ? it->second : (id_to_lut_index[elem] = highest_index++);//increment after assignment
+            const auto index = existing ? it->second : (id_to_lut_index[id] = highest_index++);//increment after assignment
             data.emplace_back(index);
             if (!existing) {
-                const auto color = Segmentation::singleton().colorObjectFromSubobjectId(elem);
+                const auto color = Segmentation::singleton().colorObjectFromSubobjectId(id);
                 lastColor = {{std::get<0>(color), std::get<1>(color), std::get<2>(color), static_cast<std::uint8_t>(std::get<3>(color) * 255.0 / Segmentation::singleton().alpha)}};// binarize alpha
                 colors.push_back(lastColor);
             }
@@ -105,7 +107,7 @@ void gpu_lut_cube::upload(const std::vector<gpu_index> & data) {
     lut.setData(QOpenGLTexture::RGBA, QOpenGLTexture::UInt32_RGBA8_Rev, colors.data());
 }
 
-void gpu_lut_cube::generate(boost::multi_array_ref<uint64_t, 3>::const_array_view<3>::type view) {
+void gpu_lut_cube::generate(boost::multi_array_ref<SegCode, 3>::const_array_view<3>::type view) {
     upload(prepare(view));
 }
 
@@ -133,7 +135,7 @@ void TextureLayer::createBogusCube(const Coordinate & cpucubeshape, const Coordi
 
 void TextureLayer::createBogusCube(const Coordinate & cpucubeshape, const Coordinate & gpucubeshape) {
     if (isOverlayData) {
-        createBogusCube<gpu_lut_cube, std::uint64_t>(cpucubeshape, gpucubeshape);
+        createBogusCube<gpu_lut_cube, SegCode>(cpucubeshape, gpucubeshape);
     } else {
         createBogusCube<gpu_raw_cube, std::uint8_t>(cpucubeshape, gpucubeshape);
     }
@@ -150,7 +152,7 @@ void TextureLayer::cubeSubArray(const boost::const_multi_array_ref<elem_type, 3>
 
 void TextureLayer::cubeSubArray(const void * data, const Coordinate & cpucubeshape, const Coordinate & gpucubeshape, const CoordOfGPUCube & gpuCoord, const Coordinate & offset) {
     if (isOverlayData) {
-        boost::const_multi_array_ref<std::uint64_t, 3> cube(reinterpret_cast<const std::uint64_t *>(data), boost::extents[cpucubeshape.z][cpucubeshape.y][cpucubeshape.x]);
+        boost::const_multi_array_ref<SegCode, 3> cube(static_cast<const SegCode *>(data), boost::extents[cpucubeshape.z][cpucubeshape.y][cpucubeshape.x]);
         cubeSubArray<gpu_lut_cube>(cube, gpucubeshape, gpuCoord, offset);
     } else {
         boost::const_multi_array_ref<std::uint8_t, 3> cube(reinterpret_cast<const std::uint8_t *>(data), boost::extents[cpucubeshape.z][cpucubeshape.y][cpucubeshape.x]);

@@ -35,6 +35,7 @@
 #include "segmentation/floodfill.h"
 #include "segmentation/objectinventory.h"
 #include "segmentation/objectmorphology.h"
+#include "segmentation/segcode.h"
 #include "segmentation/shapeinterpolation.h"
 #include "segmentation/undostack.h"
 #include "skeleton/swc.h"
@@ -1051,7 +1052,7 @@ void MainWindow::createMenus() {
         QMessageBox box{this};
         box.setIcon(QMessageBox::Information);
         box.setText(tr("Memory held by KNOSSOS"));
-        box.setInformativeText(tr(
+        auto details = tr(
             "<b>Cube cache:</b> %1 in %2 slots, %3 of them free.<br/>"
             "Taken as blocks load, up to %4 slots (the field of view), and given back when "
             "the magnification changes.<br/><br/>"
@@ -1075,7 +1076,13 @@ void MainWindow::createMenus() {
             .arg(size(loader.snappyCubes != 0 ? loader.snappyBytes / loader.snappyCubes : 0))
             .arg(size(UndoStack::singleton().totalBytes()))
             .arg(UndoStack::singleton().undoEntries().size() + UndoStack::singleton().redoEntries().size())
-            .arg(size(si.sliceBytes())).arg(si.sliceCount()).arg(size(si.cacheBytes())));
+            .arg(size(si.sliceBytes())).arg(si.sliceCount()).arg(size(si.cacheBytes()));
+        if (const auto escaped = segcode::escapedIds(); escaped != 0) {
+            details += tr("<br/><br/><b>Segmentation ids of 0xF0000000 and up:</b> %1, in a table of %2.<br/>"
+                          "A segmentation voxel holds 32 bits in memory, and larger ids are numbered in "
+                          "this table, which is kept until KNOSSOS quits.").arg(escaped).arg(size(segcode::tableBytes()));
+        }
+        box.setInformativeText(details);
         box.exec();
     });
 

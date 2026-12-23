@@ -26,6 +26,7 @@
 #include "functions.h"
 #include "network.h"
 #include "segmentation/precomputed.h"
+#include "segmentation/segcode.h"
 #include "segmentation/segmentation.h"
 #include "skeleton/skeletonizer.h"
 #include "stateInfo.h"
@@ -445,8 +446,10 @@ void Loader::Worker::snappyCacheReplace(const std::size_t layerId, const quint64
 
 void Loader::Worker::snappyCacheBackupRaw(const std::size_t layerId, const CoordOfCube & cubeCoord, const void * cube) {
     QMutexLocker lock{&snappyCacheMutex};
-    // exact size (see compressCube); move-assigned, so a cube backed up again releases its previous copy
-    snappyCache[layerId][loaderMagnification][cubeCoord] = Loader::compressCube(cube, OBJID_BYTES * datasets[layerId].cubeShape.prod());
+    /* As 64-bit ids, which is what everything reading this cache expects and what gets
+     * saved (see segmentation/segcode.h). Exact size; move-assigned, so a cube backed up
+     * again releases its previous copy. */
+    snappyCache[layerId][loaderMagnification][cubeCoord] = segcode::compressAsIds(static_cast<const SegCode *>(cube), static_cast<std::size_t>(datasets[layerId].cubeShape.prod()));
 }
 
 void Loader::Worker::snappyCacheClear() {
@@ -570,17 +573,17 @@ Loader::DecompressionResult decompressCube(void * currentSlot, QIODevice & reply
             success = true;
         }
     } else if (dataset.type == Dataset::CubeType::SEGMENTATION_UNCOMPRESSED_16) {
-        const std::size_t expectedSize = cubeVxCount * OBJID_BYTES / 4;
+        const std::size_t expectedSize = cubeVxCount * sizeof(std::uint16_t);
         if (availableSize == expectedSize) {
-            boost::multi_array_ref<uint16_t, 1> dataRef(reinterpret_cast<uint16_t *>(data.data()), boost::extents[cubeVxCount]);
-            boost::multi_array_ref<uint64_t, 1> slotRef(reinterpret_cast<uint64_t *>(currentSlot), boost::extents[cubeVxCount]);
-            std::copy(std::begin(dataRef), std::end(dataRef), std::begin(slotRef));
+            segcode::encodeIds(reinterpret_cast<const std::uint16_t *>(data.constData()), static_cast<SegCode *>(currentSlot), cubeVxCount);
             success = true;
         }
     } else if (dataset.type == Dataset::CubeType::SEGMENTATION_UNCOMPRESSED_64) {
+        /* This copied the cube byte by byte into 64-bit voxels, i.e. each byte into a voxel
+         * of its own: eight times the slot's size, written past its end. */
         const std::size_t expectedSize = cubeVxCount * OBJID_BYTES;
         if (availableSize == expectedSize) {
-            std::copy(std::begin(data), std::end(data), reinterpret_cast<std::uint64_t *>(currentSlot));
+            segcode::encodeIds(reinterpret_cast<const std::uint64_t *>(data.constData()), static_cast<SegCode *>(currentSlot), cubeVxCount);
             success = true;
         }
     } else if (dataset.type == Dataset::CubeType::SEGMENTATION_SZ_ZIP) {
@@ -590,13 +593,9 @@ Loader::DecompressionResult decompressCube(void * currentSlot, QIODevice & reply
             archive.goToFirstFile();
             QuaZipFile file(&archive);
             if (file.open(QIODevice::ReadOnly)) {
-                auto data = file.readAll();
-                std::size_t uncompressedSize;
-                snappy::GetUncompressedLength(data.data(), data.size(), &uncompressedSize);
-                const std::size_t expectedSize = cubeVxCount * OBJID_BYTES;
-                if (uncompressedSize == expectedSize) {
-                    success = snappy::RawUncompress(data.data(), data.size(), reinterpret_cast<char*>(currentSlot));
-                }
+                const auto data = file.readAll();
+                // only a cube of exactly this many ids; anything else is refused
+                success = segcode::uncompressIds(data.constData(), static_cast<std::size_t>(data.size()), static_cast<SegCode *>(currentSlot), cubeVxCount);
             }
             archive.close();
         }
@@ -612,7 +611,10 @@ Loader::DecompressionResult decompressCube(void * currentSlot, QIODevice & reply
             const auto outcome = precomputed::chunkIntoCube(volume->scales[dataset.magIndex], volume->numChannels, grid,
                                                             reinterpret_cast<const std::uint8_t *>(data.constData()),
                                                             static_cast<std::size_t>(data.size()), cubeShape,
-                                                            reinterpret_cast<std::uint64_t *>(currentSlot));
+                                                            static_cast<SegCode *>(currentSlot),
+                                                            [](const std::uint64_t * ids, const std::size_t n, SegCode * out){
+                segcode::encodeIds(ids, out, n);
+            });
             success = outcome != precomputed::ChunkOutcome::Corrupt;// an absent chunk is background
             if (!success) {
                 qDebug() << layerId << cubeCoord << "precomputed chunk did not decode";
@@ -933,7 +935,8 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
         if (!changedDatasets[layerId].allocationEnabled) {
             continue;
         }
-        const auto overlayFactor = changedDatasets[layerId].isOverlay() ? OBJID_BYTES : 1;
+        // a segmentation voxel holds a 32-bit code for its id, see segmentation/segcode.h
+        const auto overlayFactor = changedDatasets[layerId].isOverlay() ? sizeof(SegCode) : 1;
 
         const auto cubeBytes = changedDatasets[layerId].cubeShape.prod() * overlayFactor;
         const auto cubeSetElements = static_cast<std::size_t>(std::pow(state->M, 3));
@@ -991,10 +994,10 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                     state->protectCube2Pointer.unlock();
                     // only a cube of exactly the slot's size; see snappyCacheSupplySnappy()
                     std::size_t length{0};
+                    snappy::GetUncompressedLength(snappyIt->second.c_str(), snappyIt->second.size(), &length);
                     const std::size_t cubeBytes = dataset.cubeShape.prod() * OBJID_BYTES;
-                    //directly uncompress snappy cube into the OC slot
-                    const auto success = snappy::GetUncompressedLength(snappyIt->second.c_str(), snappyIt->second.size(), &length) && length == cubeBytes
-                            && snappy::RawUncompress(snappyIt->second.c_str(), snappyIt->second.size(), reinterpret_cast<char*>(currentSlot));
+                    // the cache holds 64-bit ids, the slot their codes
+                    const auto success = segcode::uncompressIds(snappyIt->second.c_str(), snappyIt->second.size(), static_cast<SegCode *>(currentSlot), static_cast<std::size_t>(dataset.cubeShape.prod()));
                     if (success) {
                         state->protectCube2Pointer.lock();
                         cubeHash[cubeCoord] = currentSlot;
@@ -1022,8 +1025,8 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
             if (dataset.type == Dataset::CubeType::SNAPPY) {
                 if (pool.available()) {
                     auto * currentSlot = pool.take();
-                    const std::size_t cubeBytes = dataset.cubeShape.prod() * (dataset.isOverlay() ? OBJID_BYTES : 1);
-                    std::fill(reinterpret_cast<std::uint8_t *>(currentSlot), reinterpret_cast<std::uint8_t *>(currentSlot) + cubeBytes, 0);
+                    const std::size_t cubeBytes = dataset.cubeShape.prod() * (dataset.isOverlay() ? sizeof(SegCode) : 1);
+                    std::fill(reinterpret_cast<std::uint8_t *>(currentSlot), reinterpret_cast<std::uint8_t *>(currentSlot) + cubeBytes, 0);// id 0 is code 0
                     state->protectCube2Pointer.lock();
                     cubeHash[cubeCoord] = currentSlot;
                     state->protectCube2Pointer.unlock();
@@ -1044,8 +1047,8 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                 if (!known) {
                     if (pool.available()) {
                         auto * currentSlot = pool.take();
-                        auto * slot = reinterpret_cast<std::uint64_t *>(currentSlot);
-                        std::fill(slot, slot + dataset.cubeShape.prod(), Segmentation::singleton().getBackgroundId());
+                        auto * slot = static_cast<SegCode *>(currentSlot);
+                        std::fill(slot, slot + dataset.cubeShape.prod(), segcode::encode(Segmentation::singleton().getBackgroundId()));
                         state->protectCube2Pointer.lock();
                         cubeHash[cubeCoord] = currentSlot;
                         state->protectCube2Pointer.unlock();
@@ -1138,8 +1141,8 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                 } else {
                     if ((maybeReply != nullptr && maybeReply->error() == QNetworkReply::ContentNotFoundError) || (maybeReply == nullptr && !exists)) {//404 → fill
                         auto * currentSlot = pool.take();
-                        const std::size_t cubeBytes = dataset.cubeShape.prod() * (dataset.isOverlay() ? OBJID_BYTES : 1);
-                        std::fill(reinterpret_cast<std::uint8_t *>(currentSlot), reinterpret_cast<std::uint8_t *>(currentSlot) + cubeBytes, 0);
+                        const std::size_t cubeBytes = dataset.cubeShape.prod() * (dataset.isOverlay() ? sizeof(SegCode) : 1);
+                        std::fill(reinterpret_cast<std::uint8_t *>(currentSlot), reinterpret_cast<std::uint8_t *>(currentSlot) + cubeBytes, 0);// id 0 is code 0
                         state->protectCube2Pointer.lock();
                         cubeHash[cubeCoord] = currentSlot;
                         state->protectCube2Pointer.unlock();

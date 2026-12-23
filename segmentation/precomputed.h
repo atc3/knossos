@@ -355,12 +355,24 @@ enum class ChunkOutcome { Decoded, Absent, Corrupt };
  * Absent means the shard's index does not mention the chunk, which for a segmentation is
  * most of the volume: those chunks are empty and are simply not stored. `out` is filled
  * with background either way. A chunk on the volume's far face is stored clipped rather
- * than padded, so it lands in the cube's corner and the rest stays background. */
+ * than padded, so it lands in the cube's corner and the rest stays background.
+ *
+ * `store` puts a row of decoded ids into `out`. The default copies them, for an `out` of
+ * ids; the loader passes one that encodes them, as its slots hold 32-bit codes (see
+ * segmentation/segcode.h). Either way a voxel outside the chunk is Out{}, i.e. id 0. */
+struct CopyIds {
+    template<typename Out>
+    void operator()(const std::uint64_t * src, const std::size_t n, Out * dst) const {
+        std::copy(src, src + n, dst);
+    }
+};
+
+template<typename Out, typename Store = CopyIds>
 inline ChunkOutcome chunkIntoCube(const Scale & scale, const int numChannels, const std::uint64_t grid[3],
                                   const std::uint8_t * bytes, const std::size_t size,
-                                  const std::int32_t cubeShape[3], std::uint64_t * out) {
+                                  const std::int32_t cubeShape[3], Out * out, Store store = {}) {
     const auto cubeVoxels = static_cast<std::size_t>(cubeShape[0]) * cubeShape[1] * cubeShape[2];
-    std::fill(out, out + cubeVoxels, 0);
+    std::fill(out, out + cubeVoxels, Out{});
     auto payload = bytes;
     auto payloadSize = size;
     if (scale.sharded) {
@@ -399,7 +411,7 @@ inline ChunkOutcome chunkIntoCube(const Scale & scale, const int numChannels, co
         for (int y = 0; y < extent[1]; ++y) {
             const auto * src = voxels.data() + (static_cast<std::size_t>(z) * extent[1] + y) * extent[0];
             auto * dst = out + (static_cast<std::size_t>(z) * cubeShape[1] + y) * cubeShape[0];
-            std::copy(src, src + extent[0], dst);
+            store(src, static_cast<std::size_t>(extent[0]), dst);
         }
     }
     return ChunkOutcome::Decoded;

@@ -28,6 +28,7 @@
 #include "dataset.h"
 #include "loader.h"
 #include "segmentation/cubeloader.h"
+#include "segmentation/segcode.h"
 #include "segmentation/segmentation.h"
 #include "segmentation/shapeinterpolation.h"
 #include "stateInfo.h"
@@ -85,6 +86,29 @@ std::string pack(const std::string & snappyCube) {
 
 bool unpack(const std::string & packed, std::string & snappyCube) {
     return snappy::Uncompress(packed.data(), packed.size(), &snappyCube);
+}
+
+/* A snapshot holds the slot's bytes, a 32-bit code per voxel (segcode.h). The loader's cache
+ * of edited cubes, which the evicted path hands blocks to and reads them back from, holds
+ * 64-bit ids. These convert, snappy to snappy; nullopt for anything not exactly `voxels`. */
+std::optional<std::string> idsFromCodes(const std::string & snappyCodes, const std::size_t voxels) {
+    std::size_t length{0};
+    if (!snappy::GetUncompressedLength(snappyCodes.data(), snappyCodes.size(), &length) || length != voxels * sizeof(SegCode)) {
+        return std::nullopt;
+    }
+    const std::unique_ptr<SegCode[]> codes{new SegCode[voxels]};
+    if (!snappy::RawUncompress(snappyCodes.data(), snappyCodes.size(), reinterpret_cast<char *>(codes.get()))) {
+        return std::nullopt;
+    }
+    return segcode::compressAsIds(codes.get(), voxels);
+}
+
+std::optional<std::string> codesFromIds(const std::string & snappyIds, const std::size_t voxels) {
+    const std::unique_ptr<SegCode[]> codes{new SegCode[voxels]};
+    if (!segcode::uncompressIds(snappyIds.data(), snappyIds.size(), codes.get(), voxels)) {
+        return std::nullopt;
+    }
+    return Loader::compressCube(codes.get(), voxels * sizeof(SegCode));
 }
 
 // what one step would hold were nothing shared with its neighbours, for MAX_STEP_BYTES
@@ -466,9 +490,11 @@ void UndoStack::applyEntry(UndoEntry & entry, std::deque<UndoEntry> & opposite, 
      * mag-2 data as the redo, which a redo then wrote into the mag-1 blocks. At any other
      * magnification every block goes through the snappy cache of its own. */
     const bool atEntryMag = entry.magIndex == Dataset::datasets[layerId].magIndex;
+    const auto voxels = cubeBytes / sizeof(SegCode);
     for (const auto & [cubeCoord, packed] : entry.cubes) {
         std::string before;
-        if (!unpack(packed, before)) {
+        std::size_t length{0};
+        if (!unpack(packed, before) || !snappy::GetUncompressedLength(before.data(), before.size(), &length) || length != cubeBytes) {
             qWarning() << "undo: the snapshot of block" << cubeCoord << "did not decompress; the block is left as it is";
             continue;
         }
@@ -479,8 +505,10 @@ void UndoStack::applyEntry(UndoEntry & entry, std::deque<UndoEntry> & opposite, 
             inverse.ownBytes += now.size();
             snappy::RawUncompress(before.c_str(), before.size(), reinterpret_cast<char *>(slot));
             restoredResident.insert(cubeCoord);
+        } else if (auto ids = idsFromCodes(before, voxels)) {
+            evicted[cubeCoord] = std::move(*ids);
         } else {
-            evicted[cubeCoord] = std::move(before);
+            qWarning() << "undo: the snapshot of block" << cubeCoord << "did not decompress; the block is left as it is";
         }
     }
 
@@ -492,9 +520,11 @@ void UndoStack::applyEntry(UndoEntry & entry, std::deque<UndoEntry> & opposite, 
             const auto & cached = guard.cubes[entry.magIndex];
             for (const auto & [cubeCoord, before] : evicted) {
                 if (const auto it = cached.find(cubeCoord); it != std::end(cached)) {
-                    auto & now = inverse.cubes[cubeCoord];
-                    now = pack(it->second);
-                    inverse.ownBytes += now.size();
+                    if (const auto codes = codesFromIds(it->second, voxels)) {
+                        auto & now = inverse.cubes[cubeCoord];
+                        now = pack(*codes);
+                        inverse.ownBytes += now.size();
+                    }
                 }
             }
         }

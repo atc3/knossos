@@ -38,6 +38,8 @@
 #include <unordered_map>
 #include <vector>
 
+enum class SegCode : std::uint32_t;// a voxel of segmentation, see segmentation/segcode.h
+
 namespace std {
 template<>
 struct hash<QVector3D> {
@@ -68,9 +70,9 @@ private:
 public:
     QOpenGLTexture lut{QOpenGLTexture::Target1D};
     gpu_lut_cube(const Coordinate & gpucubeshape);
-    std::vector<gpu_index> prepare(boost::multi_array_ref<uint64_t, 3>::const_array_view<3>::type view);
+    std::vector<gpu_index> prepare(boost::multi_array_ref<SegCode, 3>::const_array_view<3>::type view);
     void upload(const std::vector<gpu_index> & data);
-    void generate(boost::multi_array_ref<std::uint64_t, 3>::const_array_view<3>::type view);
+    void generate(boost::multi_array_ref<SegCode, 3>::const_array_view<3>::type view);
 };
 
 class TextureLayer {

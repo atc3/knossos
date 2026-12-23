@@ -27,6 +27,7 @@
 #include "annotation/file_io.h"
 #include "functions.h"
 #include "loader.h"
+#include "segmentation/segcode.h"
 #include "segmentation/segmentation.h"
 #include "skeleton/skeletonizer.h"
 #include "stateInfo.h"
@@ -401,7 +402,7 @@ void Viewer::dcSliceExtract(std::uint8_t * datacube, floatCoordinate *currentPxI
  * each pixel is tested for its position and is omitted if outside of the area.
  *
  */
-void Viewer::ocSliceExtract(std::uint64_t * datacube, Coordinate cubePosInAbsPx, std::uint8_t * slice, ViewportOrtho & vp, const std::size_t layerId) {
+void Viewer::ocSliceExtract(const SegCode * datacube, Coordinate cubePosInAbsPx, std::uint8_t * slice, ViewportOrtho & vp, const std::size_t layerId) {
     const auto cubeShape = Dataset::datasets[layerId].cubeShape;
     // we traverse ZY column first because of better locailty of reference
     const std::size_t voxelIncrement = vp.viewportType == VIEWPORT_ZY ? cubeShape.x : 1;
@@ -448,7 +449,7 @@ void Viewer::ocSliceExtract(std::uint64_t * datacube, Coordinate cubePosInAbsPx,
         datacube += voxelIncrement * v1start;
         slice += texNext * v1start;
         for (int xxy = v1start; xxy < v1end; ++xxy) {
-            const uint64_t subobjectId = datacube[0];
+            const uint64_t subobjectId = segcode::decode(datacube[0]);
             if (subobjectId == bgid) {// blank background
                 std::fill(slice, slice + 4, 0);
                 ++counter;
@@ -482,10 +483,10 @@ void Viewer::ocSliceExtract(std::uint64_t * datacube, Coordinate cubePosInAbsPx,
                     uint64_t objectId = seg.tryLargestObjectContainingSubobject(subobjectId);
                     if (selected && seg.mouseFocusedObjectId == objectId) {
                         if(isPastFirstRow && isBeforeLastRow && isNotFirstColumn && isNotLastColumn) {
-                            const uint64_t left   = seg.tryLargestObjectContainingSubobject(*reinterpret_cast<uint64_t*>(datacube - voxelIncrement));
-                            const uint64_t right  = seg.tryLargestObjectContainingSubobject(*reinterpret_cast<uint64_t*>(datacube + voxelIncrement));
-                            const uint64_t top    = seg.tryLargestObjectContainingSubobject(*reinterpret_cast<uint64_t*>(datacube - sliceIncrement));
-                            const uint64_t bottom = seg.tryLargestObjectContainingSubobject(*reinterpret_cast<uint64_t*>(datacube + sliceIncrement));
+                            const uint64_t left   = seg.tryLargestObjectContainingSubobject(segcode::decode(*(datacube - voxelIncrement)));
+                            const uint64_t right  = seg.tryLargestObjectContainingSubobject(segcode::decode(*(datacube + voxelIncrement)));
+                            const uint64_t top    = seg.tryLargestObjectContainingSubobject(segcode::decode(*(datacube - sliceIncrement)));
+                            const uint64_t bottom = seg.tryLargestObjectContainingSubobject(segcode::decode(*(datacube + sliceIncrement)));
                             //enhance alpha of this voxel if any of the surrounding voxels belong to another object
                             if (objectId != left || objectId != right || objectId != top || objectId != bottom) {
                                 slice[3] = std::min(255, slice[3]*4);
@@ -494,10 +495,10 @@ void Viewer::ocSliceExtract(std::uint64_t * datacube, Coordinate cubePosInAbsPx,
                     }
                 }
                 else if (selected && isPastFirstRow && isBeforeLastRow && isNotFirstColumn && isNotLastColumn) {
-                    const uint64_t left   = datacube[-voxelIncrement];
-                    const uint64_t right  = datacube[+voxelIncrement];
-                    const uint64_t top    = datacube[-sliceIncrement];
-                    const uint64_t bottom = datacube[+sliceIncrement];
+                    const uint64_t left   = segcode::decode(datacube[-voxelIncrement]);
+                    const uint64_t right  = segcode::decode(datacube[+voxelIncrement]);
+                    const uint64_t top    = segcode::decode(datacube[-sliceIncrement]);
+                    const uint64_t bottom = segcode::decode(datacube[+sliceIncrement]);
                     //enhance alpha of this voxel if any of the surrounding voxels belong to another subobject
                     if (subobjectId != left || subobjectId != right || subobjectId != top || subobjectId != bottom) {
                         slice[3] = std::min(255, slice[3]*4);
@@ -593,7 +594,7 @@ void Viewer::vpGenerateTexture(ViewportOrtho & vp, const std::size_t layerId) {
             sync.addFuture(QtConcurrent::run([this, &vp, &texData, cube, first, slicePositionWithinCube, slicePosInAbsPx, index, layerId, cubeShape, isImage]()  {
                 if (cube != nullptr) {
                     if (!isImage) {
-                        ocSliceExtract(reinterpret_cast<std::uint64_t *>(cube) + slicePositionWithinCube, slicePosInAbsPx, texData.data() + index, vp, layerId);
+                        ocSliceExtract(static_cast<const SegCode *>(cube) + slicePositionWithinCube, slicePosInAbsPx, texData.data() + index, vp, layerId);
                     } else {
                         const auto combine = boost::make_optional(!first, Dataset::datasets[layerId].renderSettings.combineSlicesType);
                         dcSliceExtract(reinterpret_cast<std::uint8_t  *>(cube) + slicePositionWithinCube, slicePosInAbsPx, texData.data() + index, vp.texture.rawData[layerId].data() + index / 4, vp, layerId, combine);

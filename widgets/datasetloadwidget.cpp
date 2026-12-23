@@ -29,6 +29,7 @@
 #include "loader.h"
 #include "mainwindow.h"
 #include "network.h"
+#include "segmentation/segcode.h"
 #include "segmentation/segmentation.h"
 #include "skeleton/skeletonizer.h"
 #include "stateInfo.h"
@@ -423,7 +424,7 @@ void DatasetLoadWidget::adaptMemoryConsumption(boost::optional<Coordinate> cubeS
     if (lastCubeShape.z != 1) {// assuming this is actually 2D – it doesn’t have to be
         mebibytes *= fov + lastCubeShape.z;
     }
-    mebibytes += segmentationOverlayCheckbox.isChecked() * OBJID_BYTES * mebibytes;
+    mebibytes += segmentationOverlayCheckbox.isChecked() * sizeof(SegCode) * mebibytes;// a 32-bit code a voxel
     mebibytes += infos.size() * std::pow(std::pow(2, std::ceil(std::log2(fov + cubeEdgeSpin.value()))), 2) *4./*RGBA*/*2/*cpu+gpu*/*3/*vps*//(1<<20);
     auto text = QString("FOV per dimension (%1 MiB memory)").arg(mebibytes);
     superCubeSizeLabel.setText(text);
