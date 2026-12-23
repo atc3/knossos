@@ -136,6 +136,7 @@ class segmentListElement;
 class Mesh;
 class ViewportOrtho;
 Coordinate getCoordinateFromOrthogonalClick(const QPointF pos, ViewportOrtho & vp);
+floatCoordinate getFloatCoordinateFromOrthogonalClick(const QPointF pos, ViewportOrtho & vp);
 class ViewportBase : public QOpenGLWidget, protected QOpenGLFunctions_1_4 { // glBlendFuncSeparate requires 1.4
     Q_OBJECT
 protected:
@@ -160,7 +161,8 @@ private:
     bool resizeButtonHold = false;
     void moveVP(const QPoint & globalPos);
 
-    QSet<nodeListElement *> nodeSelection(int x, int y);
+    // the nodes in the selection square, which ends at (x, y)
+    virtual QSet<nodeListElement *> nodeSelection(int x, int y);
     // rendering
     virtual void resizeGL(int width, int height) override;
     bool sphereInFrustum(floatCoordinate pos, float radius);

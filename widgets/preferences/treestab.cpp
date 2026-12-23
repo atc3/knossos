@@ -36,6 +36,13 @@
 TreesTab::TreesTab(QWidget *parent) : QWidget(parent) {
     depthCutoffSpin.setSingleStep(0.5);
     depthCutoffSpin.setMinimum(0.5);
+    boxSelectDepthSpin.setRange(0, 1000);
+    boxSelectDepthSpin.setPrefix(tr("± "));
+    boxSelectDepthSpin.setSuffix(tr(" slices"));
+    boxSelectDepthSpin.setToolTip(tr("Shift+drag in a slice viewport selects the nodes inside the box and up to this many slices\n"
+                                     "in front of and behind it, counted at the magnification on screen; Ctrl+drag toggles them.\n"
+                                     "In Merge Tracing their trees are selected too, ready for the watershed.\n"
+                                     "0 is the slice on screen only. The depth cutoff above decides only which nodes are drawn."));
 
     renderQualityCombo.addItems({tr("High (slow)"), tr("Default (very fast)"), tr("Low (fastest)")});
     renderQualityCombo.setToolTip(tr("<b>Skeleton rendering quality:</b><br/>"
@@ -56,6 +63,7 @@ TreesTab::TreesTab(QWidget *parent) : QWidget(parent) {
     renderingLayout.addRow(tr("MSAA"), &msaaSpin);
     renderingLayout.addRow(&ownTreeColorsCheck, &loadTreeLUTButton);
     renderingLayout.addRow(tr("Depth cutoff:"), &depthCutoffSpin);
+    renderingLayout.addRow(tr("Box selection depth:"), &boxSelectDepthSpin);
     renderingLayout.addRow(tr("Skeleton rendering quality:"), &renderQualityCombo);
     renderingLayout.setAlignment(Qt::AlignTop);
     renderingGroup.setLayout(&renderingLayout);
@@ -115,6 +123,7 @@ TreesTab::TreesTab(QWidget *parent) : QWidget(parent) {
     });
     QObject::connect(&loadTreeLUTButton, &QPushButton::clicked, [this]() { loadTreeLUTButtonClicked(); });
     QObject::connect(&depthCutoffSpin, static_cast<void(QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged), [](const double value) { state->viewerState->depthCutOff = value; });
+    QObject::connect(&boxSelectDepthSpin, qOverload<int>(&QSpinBox::valueChanged), [](const int value) { state->viewerState->boxSelectDepth = value; });
     QObject::connect(&renderQualityCombo, static_cast<void(QComboBox::*)(int)>(&QComboBox::currentIndexChanged), [](const int value){
         if(value == 0) { // tubes and spheres
             state->viewerState->cumDistRenderThres = 1.f;
@@ -178,6 +187,7 @@ void TreesTab::loadTreeLUTButtonClicked(QString path) {
 
 void TreesTab::saveSettings(QSettings & settings) const {
     settings.setValue(DEPTH_CUTOFF, depthCutoffSpin.value());
+    settings.setValue(BOX_SELECT_DEPTH, boxSelectDepthSpin.value());
     settings.setValue(HIGHLIGHT_ACTIVE_TREE, highlightActiveTreeCheck.isChecked());
     settings.setValue(HIGHLIGHT_INTERSECTIONS, highlightIntersectionsCheck.isChecked());
     settings.setValue(LIGHT_EFFECTS, lightEffectsCheck.isChecked());
@@ -203,6 +213,8 @@ void TreesTab::loadSettings(const QSettings & settings) {
     highlightIntersectionsCheck.clicked(highlightIntersectionsCheck.isChecked());
     depthCutoffSpin.setValue(settings.value(DEPTH_CUTOFF, 5.).toDouble());
     depthCutoffSpin.valueChanged(depthCutoffSpin.value());
+    boxSelectDepthSpin.setValue(settings.value(BOX_SELECT_DEPTH, 5).toInt());
+    boxSelectDepthSpin.valueChanged(boxSelectDepthSpin.value());
     auto renderQuality = settings.value(RENDERING_QUALITY, 1).toInt();
     renderQualityCombo.setCurrentIndex(renderQuality);
     if (renderQualityCombo.currentIndex() == -1) {

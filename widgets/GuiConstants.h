@@ -98,6 +98,7 @@ const QString SKELETON_VIEW = "skeleton_view";
 
 // Preferences Tree Tab
 const QString DEPTH_CUTOFF = "depth_cutoff";
+const QString BOX_SELECT_DEPTH = "box_select_depth";
 const QString HIGHLIGHT_ACTIVE_TREE = "hightlight_active_tree";
 const QString HIGHLIGHT_INTERSECTIONS = "highlight_intersections";
 const QString LIGHT_EFFECTS = "light_effects";
