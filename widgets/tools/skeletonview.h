@@ -68,6 +68,7 @@ public:
         ShowOnly = 2
     };
     SynapseDisplayModes mode = SynapseDisplayModes::Hide;
+    bool hideEmpty{true};// trees without nodes: an empty new tree, or one whose nodes were all deleted
     virtual QVariant data(const QModelIndex & index, int role = Qt::DisplayRole) const override;
     virtual bool setData(const QModelIndex & index, const QVariant & value, int role = Qt::EditRole) override;
     virtual bool dropMimeData(const QMimeData * data, Qt::DropAction action, int row, int column, const QModelIndex & parent) override;
@@ -183,6 +184,7 @@ public:
      * "In orthogonal viewports" and View ▸ Show Skeletons; MainWindow keeps the three in step.
      * Here so it is at hand while painting, where a node over the voxels is in the way. */
     QCheckBox showSkeletonsCheck{tr("Show skeletons")};
+    QCheckBox hideEmptyTreesCheck{tr("Hide empty")};
     explicit SkeletonView(QWidget * const parent = nullptr);
     void jumpToNextNode(const bool forward) const;
     void jumpToNextTree(const bool forward) const;

@@ -185,6 +185,7 @@ const QString WALK_FRAMES = "walk_frames";
 // Tools Widget QuickTab
 const QString SEARCH_FOR_NODE = "search_for_node";
 const QString SEARCH_FOR_TREE = "search_for_tree";
+const QString HIDE_EMPTY_TREES = "hide_empty_trees";
 
 // Comments Highlighting
 const QString CUSTOM_COMMENT_APPEND = "append_comment";

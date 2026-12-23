@@ -65,6 +65,7 @@ An **Inventory** tab in the annotation window lists every object in the segmenta
 - **Viewport layouts:** stock arrangements plus your own named presets.
 - **Number keys 1–9** switch annotation mode, in the order of the mode list.
 - **View ▸ Show Skeletons (Cmd+Shift+T)** hides or shows skeletons in the slice viewports, and so does a **Show skeletons** checkbox above the Skeletons tab's tree table. Both drive the existing Preferences ▸ Trees ▸ *In orthogonal viewports* setting, so all three agree and the choice is remembered. A hidden skeleton cannot be clicked either, so painting goes through it.
+- **Hide empty**, beside the Skeletons tab's tree comment filter and on by default, leaves trees without nodes out of the tree table: a new tree before its first node, or one whose nodes were all deleted. A tree appears as soon as it gets a node. The count under the table still includes them ("5 trees, 4 shown"), and the choice is remembered.
 - Default annotation file names start with the dataset name (`<dataset>_annotation-<date>.000.k.zip`).
 - **The Annotation window can be made narrow** (about 290 pixels, from over 800). Its rows of buttons and filters (Inventory, Segmentation, Comments) fold onto further lines instead of setting the window's minimum width.
 - **File ▸ Go To Annotations Folder**, and an **Action ▸ Memory Report**.
