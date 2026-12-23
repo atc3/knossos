@@ -207,15 +207,11 @@ bool UndoStack::recordCube(const std::size_t layerId, const CoordOfCube & cubeCo
     if (pending.cubes.find(cubeCoord) != std::end(pending.cubes)) {
         return false;// already have this cube's "before" state for this operation
     }
-    /* Through a scratch string, keeping only an exact-size copy — compressing straight into
-     * the entry's string left each snapshot holding snappy's worst-case buffer, ~19.6 MB for
-     * a 16 MiB cube, while the budget below counted only the compressed length. The history
-     * then believed it held hundreds of megabytes while holding gigabytes. See
-     * Loader::Worker::snappyCacheBackupRaw for the same fix. */
-    thread_local std::string scratch;
-    snappy::Compress(reinterpret_cast<const char *>(rawCube), overlayCubeBytes(layerId), &scratch);
+    /* Exact size (see Loader::compressCube). Compressing straight into the entry's string
+     * left each snapshot holding snappy's worst-case buffer, ~19.6 MB for a 16 MiB cube,
+     * while the budget below counted only the compressed length. */
     auto & compressed = pending.cubes[cubeCoord];
-    compressed = std::string(scratch.data(), scratch.size());
+    compressed = Loader::compressCube(rawCube, overlayCubeBytes(layerId));
     pending.bytes += compressed.capacity();// what it really holds, not just its length
     return true;
 }
@@ -398,15 +394,13 @@ void UndoStack::applyEntry(UndoEntry & entry, std::deque<UndoEntry> & opposite, 
     // snappy cache, from which it re-hydrates — that path is why undo still works after
     // you have scrolled far enough away for the cubes to be evicted.
     Loader::Worker::SnappySet evicted;
-    std::string scratch;
     CubeCoordSet restoredResident;
     for (auto & [cubeCoord, before] : entry.cubes) {
         auto * slot = residentCubePointer(layerId, cubeCoord);
         if (slot != nullptr) {
-            scratch.clear();
-            snappy::Compress(reinterpret_cast<const char *>(slot), cubeBytes, &scratch);
-            inverse.bytes += scratch.size();
-            inverse.cubes[cubeCoord] = scratch;
+            auto & now = inverse.cubes[cubeCoord];
+            now = Loader::compressCube(slot, cubeBytes);
+            inverse.bytes += now.size();
             snappy::RawUncompress(before.c_str(), before.size(), reinterpret_cast<char *>(slot));
             restoredResident.insert(cubeCoord);
         } else {

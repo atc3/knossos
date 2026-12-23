@@ -603,6 +603,11 @@ void Scanner::cancel() {
     abortInFlight();
     flushDeltas(true);
     maybeCheckpoint(true);
+    releaseDecodeBuffer();
+}
+
+void Scanner::releaseDecodeBuffer() {// startScan() makes it again
+    std::vector<std::uint64_t>{}.swap(decodeBuffer);
 }
 
 void Scanner::stop(const State outcome, const QString & detail) {
@@ -610,6 +615,7 @@ void Scanner::stop(const State outcome, const QString & detail) {
     abortInFlight();
     flushDeltas(true);
     writeCache(outcome == State::Complete);
+    releaseDecodeBuffer();
     emit finished(outcome, detail);
 }
 

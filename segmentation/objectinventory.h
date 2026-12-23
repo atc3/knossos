@@ -196,8 +196,10 @@ private:
     ScanSpec spec;
     /* One buffer for all of them. Several replies can be outstanding, but each is decoded
      * and folded in inside its own finished handler, and handlers on one thread run to
-     * completion in turn, so they never overlap. 16 MiB once instead of per request. */
+     * completion in turn, so they never overlap. 16 MiB once per sweep instead of per
+     * request, and given back when the sweep ends (releaseDecodeBuffer). */
     std::vector<std::uint64_t> decodeBuffer;
+    void releaseDecodeBuffer();
 
     SweepCursor sweep;            // how far the walk has got, in a form a resume can trust
     std::uint32_t grid[3]{1, 1, 1};

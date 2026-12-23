@@ -66,6 +66,16 @@ class Worker;
 }
 
 namespace Loader {
+/* A cube, snappy-compressed into a string of exactly the compressed size.
+ *
+ * snappy::Compress(…, std::string *) sizes its string to MaxCompressedLength (19.6 MB for
+ * a 16 MiB overlay cube), zero-filling it, then shortens the length but not the capacity.
+ * Stored directly, every compressed cube held 19.6 MB; kept as a reusable scratch instead,
+ * it was 19.6 MB per thread for the rest of the session and an 18 MB memset per cube.
+ * Compressing into a transient buffer that is not zeroed touches only the pages the
+ * output occupies, and the result holds only its bytes. */
+std::string compressCube(const void * cube, std::size_t bytes);
+
 using DecompressionResult = std::tuple<bool, void*, QIODevice*>;
 /* The blocks a load is limited to, or null for the whole supercube.
  *
