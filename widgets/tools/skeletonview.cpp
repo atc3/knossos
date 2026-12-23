@@ -1109,6 +1109,9 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
 }
 
 void SkeletonView::jumpToSelectedTree() {
+    // the last watershed's report is about that run; going to a tree moves on from it
+    watershedStatusLabel.clear();
+    watershedStatusLabel.hide();
     const auto & trees = state->skeletonState->selectedTrees;
     if (trees.empty() || trees.front()->nodes.empty()) {
         return;
