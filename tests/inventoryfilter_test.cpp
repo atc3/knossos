@@ -134,6 +134,24 @@ int main() {
         check((objinv::buildRows(recs, both, known, beenThere) == std::vector<std::uint32_t>{2}),
               "both at once");
 
+        const std::set<std::size_t> wiped{2, 3};
+        const auto erased = [&](const std::size_t i){ return wiped.count(i) != 0; };
+        Filter he; he.hideErased = true;
+        check((objinv::buildRows(recs, he, known, beenThere, objinv::NoTags{}, erased) == std::vector<std::uint32_t>{0, 1}),
+              "hiding erased objects keeps the rest, visited and annotated ones included");
+        check(objinv::buildRows(recs, Filter{}, known, beenThere, objinv::NoTags{}, erased).size() == recs.size(),
+              "off by default: erased objects stay listed");
+        check(objinv::buildRows(recs, he, known, beenThere).size() == recs.size(),
+              "a caller that passes no erased predicate has nothing erased");
+        Filter all; all.hideKnown = all.hideVisited = all.hideErased = true;
+        check(objinv::buildRows(recs, all, known, beenThere, objinv::NoTags{}, erased).empty(),
+              "all three hide boxes together");
+        std::vector<std::uint32_t> rows;
+        objinv::appendRows(rows, std::vector<Rec>(recs.begin(), recs.begin() + 3), 0, he, known, beenThere, objinv::NoTags{}, erased);
+        objinv::appendRows(rows, recs, 3, he, known, beenThere, objinv::NoTags{}, erased);
+        check(rows == objinv::buildRows(recs, he, known, beenThere, objinv::NoTags{}, erased),
+              "appending with erased objects hidden matches a rebuild");
+
         const auto huge = std::numeric_limits<std::uint64_t>::max();
         const auto extreme = records({huge, 0});
         Filter def;

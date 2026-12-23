@@ -137,6 +137,7 @@ class ObjectInventoryView : public QWidget {
     QSpinBox minVoxelsSpin;
     QCheckBox hideKnownCheck{tr("hide annotated")};
     QCheckBox hideVisitedCheck{tr("hide visited")};
+    QCheckBox hideErasedCheck{tr("hide erased")};
     QLabel idRangeLabel{tr("ids")};
     QLineEdit minIdEdit, maxIdEdit;
     QLabel idRangeDash{tr("–")};
