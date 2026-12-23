@@ -423,6 +423,7 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
                                            "with Split or Changed since split they also select the tree's piece."));
 
     goToButton.setToolTip(tr("Center the view on the selected tree's first node, and select the object it lies on.\n"
+                             "The tree is marked \"visited: yes\" in its Properties.\n"
                              "Enter in the tree table does the same, as does double-clicking a tree's ID."));
     goToButton.setEnabled(false);
     watershedButton.setToolTip(tr("Split the objects the selected trees lie on, one piece per tree on the object.\n"
@@ -1122,6 +1123,11 @@ void SkeletonView::jumpToSelectedTree() {
     goToObjectWaited.start();
     Segmentation::singleton().clearObjectSelection();// not the last object's outline while this one loads
     selectGoToObject();
+    // a mark of which trees you have been to, shown in Properties and saved with the annotation
+    const auto visited = QStringLiteral("visited");
+    if (auto * tree = Skeletonizer::singleton().findTreeByTreeID(goToTreeId); tree != nullptr && !tree->properties.contains(visited)) {
+        Skeletonizer::singleton().setTreeProperties(*tree, {{visited, QStringLiteral("yes")}});
+    }
 }
 
 /* Selects the object Go to's tree lies on, so its voxels are outlined: a split tree's piece, else
