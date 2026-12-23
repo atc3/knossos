@@ -395,8 +395,14 @@ void UndoStack::applyEntry(UndoEntry & entry, std::deque<UndoEntry> & opposite, 
     // you have scrolled far enough away for the cubes to be evicted.
     Loader::Worker::SnappySet evicted;
     CubeCoordSet restoredResident;
+    /* Only at the magnification the entry was painted at. residentCubePointer() looks blocks
+     * up at the current one, where the same coordinates are other data: undoing a mag-1
+     * stroke after zooming out to mag 2 wrote the mag-1 blocks over mag-2 ones, and kept
+     * mag-2 data as the redo, which a redo then wrote into the mag-1 blocks. At any other
+     * magnification every block goes through the snappy cache of its own. */
+    const bool atEntryMag = entry.magIndex == Dataset::datasets[layerId].magIndex;
     for (auto & [cubeCoord, before] : entry.cubes) {
-        auto * slot = residentCubePointer(layerId, cubeCoord);
+        auto * slot = atEntryMag ? residentCubePointer(layerId, cubeCoord) : nullptr;
         if (slot != nullptr) {
             auto & now = inverse.cubes[cubeCoord];
             now = Loader::compressCube(slot, cubeBytes);
