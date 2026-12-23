@@ -51,6 +51,7 @@
 
 #include <boost/range/combine.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <stdexcept>
@@ -115,6 +116,35 @@ bool Loader::Controller::isFinished() {
     return worker->isFinished.load();
 }
 
+void Loader::SlotPool::configure(const std::size_t bytesPerSlot, const std::size_t maxSlots) {
+    freeList.clear();
+    owned.clear();
+    slotBytes = bytesPerSlot;
+    capacity = maxSlots;
+}
+
+void * Loader::SlotPool::take() {
+    if (freeList.empty()) {
+        if (owned.size() >= capacity) {// callers ask available() first; allocating beats writing through a null slot
+            qCritical() << "cube slot taken beyond the supercube's" << capacity;
+        }
+        owned.emplace_back(new std::uint8_t[slotBytes]);// not zeroed: every user writes the whole slot
+        return owned.back().get();
+    }
+    auto * slot = freeList.back();
+    freeList.pop_back();
+    return slot;
+}
+
+void Loader::SlotPool::releaseFree() {
+    if (freeList.empty()) {
+        return;
+    }
+    std::unordered_set<void *> release(std::begin(freeList), std::end(freeList));
+    owned.erase(std::remove_if(std::begin(owned), std::end(owned), [&release](const auto & slot){ return release.count(slot.get()) != 0; }), std::end(owned));
+    freeList.clear();
+}
+
 std::string Loader::compressCube(const void * const cube, const std::size_t bytes) {
     const std::unique_ptr<char[]> buffer{new char[snappy::MaxCompressedLength(bytes)]};
     std::size_t length{0};
@@ -124,25 +154,34 @@ std::string Loader::compressCube(const void * const cube, const std::size_t byte
 
 Loader::Controller::MemoryReport Loader::Controller::memoryReport() {
     MemoryReport report;
-    {
-        QMutexLocker lock{&state->protectCube2Pointer};
-        for (std::size_t layerId{0}; layerId < worker->slotChunk.size(); ++layerId) {
-            report.slotsTotal += worker->slotChunk[layerId].size();
-            report.slotsFree += worker->freeSlots[layerId].size();
-            for (const auto & chunk : worker->slotChunk[layerId]) {
-                report.slotBytes += chunk.size();
+    /* Counted on the loader thread, the only one that changes the slot pools and the payload
+     * cache. Read from the GUI thread, as this used to be, it raced with the loader: the slot
+     * lists were walked while cubes were being taken and returned, under a mutex not every
+     * one of those held. */
+    const auto collect = [this, &report](){
+        for (const auto & pool : worker->slotPool) {
+            report.slotsTotal += pool.allocatedCount();
+            report.slotsFree += pool.freeCount();
+            report.slotBytes += pool.bytes();
+        }
+        report.slotsCapacity = worker->slotPool.size() * static_cast<std::size_t>(std::pow(state->M, 3));
+        report.payloadBlocks = worker->payloadLru.size();
+        report.payloadBytes = worker->payloadBytes;
+        QMutexLocker lock{&worker->snappyCacheMutex};
+        for (const auto & layer : worker->snappyCache) {
+            for (const auto & mag : layer) {
+                report.snappyCubes += mag.size();
+                for (const auto & [cubeCoord, cube] : mag) {
+                    (void)cubeCoord;
+                    report.snappyBytes += cube.capacity();
+                }
             }
         }
-    }
-    QMutexLocker lock{&worker->snappyCacheMutex};
-    for (const auto & layer : worker->snappyCache) {
-        for (const auto & mag : layer) {
-            report.snappyCubes += mag.size();
-            for (const auto & [cubeCoord, cube] : mag) {
-                (void)cubeCoord;
-                report.snappyBytes += cube.capacity();
-            }
-        }
+    };
+    if (workerThread.isRunning() && QThread::currentThread() != &workerThread) {
+        QMetaObject::invokeMethod(worker.get(), collect, Qt::BlockingQueuedConnection);
+    } else {
+        collect();
     }
     return report;
 }
@@ -285,16 +324,16 @@ Loader::Worker::~Worker() {
 }
 
 template<typename CubeHash, typename Slots, typename Keep>
-void unloadCubes(CubeHash & loadedCubes, Slots & freeSlots, Keep keep) {
-    unloadCubes(loadedCubes, freeSlots, keep, [](const CoordOfCube &, void *){});
+void unloadCubes(CubeHash & loadedCubes, Slots & pool, Keep keep) {
+    unloadCubes(loadedCubes, pool, keep, [](const CoordOfCube &, void *){});
 }
 
 template<typename CubeHash, typename Slots, typename Keep, typename UnloadHook>
-void unloadCubes(CubeHash & loadedCubes, Slots & freeSlots, Keep keep, UnloadHook todo) {
+void unloadCubes(CubeHash & loadedCubes, Slots & pool, Keep keep, UnloadHook todo) {
     for (auto it = std::begin(loadedCubes); it != std::end(loadedCubes);) {
         if (!keep(it->first)) {
             todo(CoordOfCube(it->first.x, it->first.y, it->first.z), it->second);
-            freeSlots.emplace_back(it->second);
+            pool.give(it->second);
             it = loadedCubes.erase(it);
         } else {
             ++it;
@@ -316,7 +355,7 @@ void Loader::Worker::unloadCurrentMagnification(const std::size_t layerId) {
             //remove from work queue
             modifiedCacheQueue[layerId][loaderMagnification].erase(cubeCoord);
         }
-        freeSlots[layerId].emplace_back(remSlotPtr);
+        slotPool[layerId].give(remSlotPtr);
         state->viewer->reslice_notify_all(layerId, cubeCoord);
     }
     state->cube2Pointer[layerId][loaderMagnification].clear();
@@ -325,6 +364,9 @@ void Loader::Worker::unloadCurrentMagnification(const std::size_t layerId) {
 void Loader::Worker::unloadCurrentMagnification() {
     for (std::size_t layerId{0}; layerId < datasets.size(); ++layerId) {
         unloadCurrentMagnification(layerId);
+        /* Everything is free now; let the memory go. The next magnification takes only what
+         * it fills, and a coarse one fills few: a 1000³ dataset at mag 8 is 1–2 blocks. */
+        slotPool[layerId].releaseFree();
     }
 }
 
@@ -337,6 +379,17 @@ void Loader::Worker::snappyCacheSupplySnappy(const std::size_t layerId, const Co
     if (cubeMagnification >= snappyCache[layerId].size()) {
         qWarning() << QObject::tr("ignored snappy cube (%1, %2, %3) for higher than available log2(mag) = %4 ≥ %5)")
                       .arg(cubeCoord.x).arg(cubeCoord.y).arg(cubeCoord.z).arg(cubeMagnification).arg(snappyCache[layerId].size());
+        return;
+    }
+    /* Only a cube of exactly this layer's size: everything that reads this cache — the
+     * loader restoring it into a slot, mesh generation, the inventory — decompresses it into
+     * a buffer of that size. An annotation saved against a dataset with a bigger cube shape
+     * would otherwise write past the end of one. */
+    std::size_t length{0};
+    const std::size_t cubeBytes = datasets[layerId].cubeShape.prod() * OBJID_BYTES;
+    if (!snappy::GetUncompressedLength(cube.data(), cube.size(), &length) || length != cubeBytes) {
+        qWarning() << QObject::tr("ignored edited cube (%1, %2, %3): %4 bytes, where this dataset's cubes are %5")
+                      .arg(cubeCoord.x).arg(cubeCoord.y).arg(cubeCoord.z).arg(length).arg(cubeBytes);
         return;
     }
     snappyCache[layerId][cubeMagnification].emplace(std::piecewise_construct, std::forward_as_tuple(cubeCoord), std::forward_as_tuple(cube));
@@ -357,7 +410,7 @@ void Loader::Worker::snappyCacheSupplySnappy(const std::size_t layerId, const Co
         QMutexLocker locker(&state->protectCube2Pointer);
         auto cubePtr = cubeQuery(state->cube2Pointer, layerId, loaderMagnification, cubeCoord);
         if (cubePtr != nullptr) {
-            freeSlots[layerId].emplace_back(cubePtr);
+            slotPool[layerId].give(cubePtr);
             state->cube2Pointer[layerId][loaderMagnification].erase(cubeCoord);
         }
     }
@@ -383,7 +436,7 @@ void Loader::Worker::snappyCacheReplace(const std::size_t layerId, const quint64
             }
             QMutexLocker locker(&state->protectCube2Pointer);
             if (auto * cubePtr = cubeQuery(state->cube2Pointer, layerId, loaderMagnification, cubeCoord); cubePtr != nullptr) {
-                freeSlots[layerId].emplace_back(cubePtr);
+                slotPool[layerId].give(cubePtr);
                 state->cube2Pointer[layerId][loaderMagnification].erase(cubeCoord);
             }
         }
@@ -401,7 +454,7 @@ void Loader::Worker::snappyCacheClear() {
     //unload all modified cubes
     for (std::size_t layerId{0}; layerId < datasets.size(); ++layerId) {
         for (std::size_t mag = 0; mag < state->cube2Pointer[layerId].size(); ++mag) {
-            unloadCubes(state->cube2Pointer[layerId][mag], freeSlots[layerId], [this, layerId, mag](const CoordOfCube & cubeCoord){
+            unloadCubes(state->cube2Pointer[layerId][mag], slotPool[layerId], [this, layerId, mag](const CoordOfCube & cubeCoord){
                 const bool unflushed = modifiedCacheQueue[layerId][mag].find(cubeCoord) != std::end(modifiedCacheQueue[layerId][mag]);
                 const bool flushed = snappyCache[layerId][mag].find(cubeCoord) != std::end(snappyCache[layerId][mag]);
                 return !unflushed && !flushed;//only keep cubes which are neither in snappy cache nor in modified queue
@@ -457,10 +510,10 @@ void Loader::Worker::abortDownloadsFinishDecompression() {
     }
 }
 
-decltype(Loader::Worker::slotDecompression)::value_type::iterator Loader::Worker::finalizeDecompression(QFutureWatcher<DecompressionResult> & watcher, decltype(freeSlots)::value_type & freeSlots, decltype(slotDecompression)::value_type & decompressions, const CoordOfCube & cubeCoord) {
+decltype(Loader::Worker::slotDecompression)::value_type::iterator Loader::Worker::finalizeDecompression(QFutureWatcher<DecompressionResult> & watcher, SlotPool & pool, decltype(slotDecompression)::value_type & decompressions, const CoordOfCube & cubeCoord) {
     auto [success, currentSlot, io] = watcher.result();
     if (!success) {//decompression unsuccessful
-        freeSlots.emplace_back(currentSlot);
+        pool.give(currentSlot);
     }
     io->deleteLater();
     auto it = decompressions.erase(decompressions.find(cubeCoord));
@@ -485,7 +538,7 @@ void Loader::Worker::abortDownloadsFinishDecompression(std::size_t layerId, Func
     for (auto it = std::begin(slotDecompression[layerId]); it != std::end(slotDecompression[layerId]);) {
         if (!keep(it->first)) {
             it->second->waitForFinished();
-            it = finalizeDecompression(*it->second, freeSlots[layerId], slotDecompression[layerId], it->first);
+            it = finalizeDecompression(*it->second, slotPool[layerId], slotDecompression[layerId], it->first);
         } else {
             ++it;
         }
@@ -586,7 +639,7 @@ void Loader::Worker::cleanup(const Coordinate center) {
             continue;
         }
         QMutexLocker locker(&state->protectCube2Pointer);
-        unloadCubes(state->cube2Pointer[layerId][loaderMagnification], freeSlots[layerId], insideCurrentSupercubeWrap(center, datasets[layerId])
+        unloadCubes(state->cube2Pointer[layerId][loaderMagnification], slotPool[layerId], insideCurrentSupercubeWrap(center, datasets[layerId])
                     , [this, layerId](const CoordOfCube & cubeCoord, void * remSlotPtr){
             if (datasets[layerId].isOverlay()) {// TODO is it the snappy layer?
                 if (modifiedCacheQueue[layerId][loaderMagnification].find(cubeCoord) != std::end(modifiedCacheQueue[layerId][loaderMagnification])) {
@@ -834,11 +887,7 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
             abortPrefetches(layerId);
         }
     }
-    // freeSlots[] are lists of pointers to locations that
-    // can hold data or overlay cubes. Whenever we want to load a new
-    // datacube, we load it into a location from this list. Whenever a
-    // datacube in memory becomes invalid, we add the pointer to its
-    // memory location back into this list.
+    // slotPool[] holds the memory each layer's cubes are loaded into; see SlotPool.
     if (changedDatasets.size() != datasets.size()) {
         if (changedDatasets.size() < datasets.size()) {
             unloadCurrentMagnification();
@@ -846,8 +895,7 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
         slotOpen.resize(changedDatasets.size());
         slotDownload.resize(changedDatasets.size());
         slotDecompression.resize(changedDatasets.size());
-        slotChunk.resize(changedDatasets.size());
-        freeSlots.resize(changedDatasets.size());
+        slotPool.resize(changedDatasets.size());
         {
             QMutexLocker locker(&state->protectCube2Pointer);
             state->cube2Pointer.resize(changedDatasets.size());
@@ -877,8 +925,7 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                 continue;// loader-relevant layer properties didn’t change
             }
             unloadCurrentMagnification(layerId);
-            slotChunk[layerId].clear();
-            freeSlots[layerId].clear();
+            slotPool[layerId].configure(0, 0);
         }
         if (!changedDatasets[layerId].allocationEnabled) {
             continue;
@@ -886,16 +933,9 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
         const auto overlayFactor = changedDatasets[layerId].isOverlay() ? OBJID_BYTES : 1;
 
         const auto cubeBytes = changedDatasets[layerId].cubeShape.prod() * overlayFactor;
-        const auto cubeSetElements = std::pow(state->M, 3);
-        const auto cubeSetBytes = cubeSetElements * cubeBytes;
-        qDebug() << layerId << "Allocating" << cubeSetBytes / 1024. / 1024. << "MiB for cubes.";
-        QElapsedTimer time;
-        time.start();
-        for (std::size_t i = 0; i < cubeSetBytes; i += cubeBytes) {
-            slotChunk[layerId].emplace_back(cubeBytes, 0);// zero init chunk of chars
-            freeSlots[layerId].emplace_back(slotChunk[layerId].back().data());// append newest element
-        }
-        qDebug() << "in" << qSetRealNumberPrecision(2) << time.nsecsElapsed()/1e9 << "s";
+        const auto cubeSetElements = static_cast<std::size_t>(std::pow(state->M, 3));
+        qDebug() << layerId << "up to" << cubeSetElements * cubeBytes / 1024. / 1024. << "MiB for cubes, allocated as they load.";
+        slotPool[layerId].configure(cubeBytes, cubeSetElements);
     }
     datasets = changedDatasets;
     loaderCacheSize = cacheSize;
@@ -921,7 +961,7 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
     }
 
     auto startDownload = [this, center, loadingNr](const std::size_t layerId, const Dataset dataset, const CoordOfCube cubeCoord, decltype(slotDownload)::value_type & downloads
-            , decltype(slotDecompression)::value_type & decompressions, decltype(freeSlots)::value_type & freeSlots, decltype(state->cube2Pointer)::value_type::value_type & cubeHash){
+            , decltype(slotDecompression)::value_type & decompressions, SlotPool & pool, decltype(state->cube2Pointer)::value_type::value_type & cubeHash){
         auto & opens = slotOpen[layerId];
         const auto c = dataset.cube2global(cubeCoord);
         const auto b = dataset.boundary;
@@ -932,7 +972,7 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
             QMutexLocker lock{&snappyCacheMutex};
             auto snappyIt = snappyCache[layerId][loaderMagnification].find(cubeCoord);
             if (snappyIt != std::end(snappyCache[layerId][loaderMagnification])) {
-                if (!freeSlots.empty()) {
+                if (pool.available()) {
                     auto downloadIt = downloads.find(cubeCoord);
                     if (downloadIt != std::end(downloads)) {
                         downloadIt->second->abort();
@@ -943,14 +983,15 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                     }
                     state->protectCube2Pointer.lock();
                     const auto currentSlotIt = cubeHash.find(cubeCoord);
-                    auto * currentSlot = currentSlotIt != std::end(cubeHash) ? currentSlotIt->second : freeSlots.front();
+                    auto * currentSlot = currentSlotIt != std::end(cubeHash) ? currentSlotIt->second : pool.take();
                     cubeHash.erase(cubeCoord);
                     state->protectCube2Pointer.unlock();
-                    if (currentSlot == freeSlots.front()) {
-                        freeSlots.pop_front();
-                    }
+                    // only a cube of exactly the slot's size; see snappyCacheSupplySnappy()
+                    std::size_t length{0};
+                    const std::size_t cubeBytes = dataset.cubeShape.prod() * OBJID_BYTES;
                     //directly uncompress snappy cube into the OC slot
-                    const auto success = snappy::RawUncompress(snappyIt->second.c_str(), snappyIt->second.size(), reinterpret_cast<char*>(currentSlot));
+                    const auto success = snappy::GetUncompressedLength(snappyIt->second.c_str(), snappyIt->second.size(), &length) && length == cubeBytes
+                            && snappy::RawUncompress(snappyIt->second.c_str(), snappyIt->second.size(), reinterpret_cast<char*>(currentSlot));
                     if (success) {
                         state->protectCube2Pointer.lock();
                         cubeHash[cubeCoord] = currentSlot;
@@ -959,11 +1000,11 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
 
                         state->viewer->reslice_notify_all(layerId, cubeCoord);
                     } else {
-                        freeSlots.emplace_back(currentSlot);
-                        qCritical() << layerId << cubeCoord << "snappy extract failed" << snappyIt->second.size();
+                        pool.give(currentSlot);
+                        qCritical() << layerId << cubeCoord << "snappy extract failed" << snappyIt->second.size() << "bytes, for" << length << "of" << cubeBytes;
                     }
                 } else {
-                    qCritical() << layerId << cubeCoord << "no slots for snappy extract" << cubeHash.size() << freeSlots.size();
+                    qCritical() << layerId << cubeCoord << "no slots for snappy extract" << cubeHash.size() << pool.freeCount();
                 }
                 return;
             }
@@ -976,9 +1017,8 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
 
         if (cubeNotAlreadyLoaded && cubeNotDownloading && cubeNotDecompressing) {
             if (dataset.type == Dataset::CubeType::SNAPPY) {
-                if (!freeSlots.empty()) {
-                    auto * currentSlot = freeSlots.front();
-                    freeSlots.pop_front();
+                if (pool.available()) {
+                    auto * currentSlot = pool.take();
                     const std::size_t cubeBytes = dataset.cubeShape.prod() * (dataset.isOverlay() ? OBJID_BYTES : 1);
                     std::fill(reinterpret_cast<std::uint8_t *>(currentSlot), reinterpret_cast<std::uint8_t *>(currentSlot) + cubeBytes, 0);
                     state->protectCube2Pointer.lock();
@@ -986,7 +1026,7 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                     state->protectCube2Pointer.unlock();
                     state->viewer->reslice_notify_all(layerId, cubeCoord);
                 } else {
-                    qCritical() << layerId << cubeCoord << "no slots for snappy extract" << cubeHash.size() << freeSlots.size();
+                    qCritical() << layerId << cubeCoord << "no slots for snappy extract" << cubeHash.size() << pool.freeCount();
                 }
                 return;
             }
@@ -999,9 +1039,8 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                 bool known = false;
                 static_cast<void>(dataset.precomputedRequest(cubeCoord, known));
                 if (!known) {
-                    if (!freeSlots.empty()) {
-                        auto * currentSlot = freeSlots.front();
-                        freeSlots.pop_front();
+                    if (pool.available()) {
+                        auto * currentSlot = pool.take();
                         auto * slot = reinterpret_cast<std::uint64_t *>(currentSlot);
                         std::fill(slot, slot + dataset.cubeShape.prod(), Segmentation::singleton().getBackgroundId());
                         state->protectCube2Pointer.lock();
@@ -1015,17 +1054,16 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                 }
             }
             // the bytes the server sent last time, if they are still held: no network at all
-            const auto decompressFrom = [this, layerId, dataset, cubeCoord, &decompressions, &freeSlots, &cubeHash](QIODevice & device){
-                auto * currentSlot = freeSlots.front();
-                freeSlots.pop_front();
+            const auto decompressFrom = [this, layerId, dataset, cubeCoord, &decompressions, &pool, &cubeHash](QIODevice & device){
+                auto * currentSlot = pool.take();
                 auto * watcher = new QFutureWatcher<DecompressionResult>;
-                QObject::connect(watcher, &QFutureWatcher<DecompressionResult>::finished, this, [this, watcher, &freeSlots, &decompressions, cubeCoord](){
-                    finalizeDecompression(*watcher, freeSlots, decompressions, cubeCoord);
+                QObject::connect(watcher, &QFutureWatcher<DecompressionResult>::finished, this, [this, watcher, &pool, &decompressions, cubeCoord](){
+                    finalizeDecompression(*watcher, pool, decompressions, cubeCoord);
                 });
                 decompressions[cubeCoord].reset(watcher);
                 watcher->setFuture(QtConcurrent::run(&decompressionPool, std::bind(&decompressCube, currentSlot, std::ref(device), layerId, dataset, std::ref(cubeHash), cubeCoord)));
             };
-            if (dataset.url.scheme() != "file" && !freeSlots.empty()) {
+            if (dataset.url.scheme() != "file" && pool.available()) {
                 if (const auto * cached = payloadFind(layerId, cubeCoord)) {
                     auto * buffer = new QBuffer;
                     buffer->setData(*cached);
@@ -1069,9 +1107,9 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                     return *qnam.get(request);
                 }
             }();
-            auto processDownload = [this, layerId, dataset, &io, cubeCoord, &downloads, &decompressions, &freeSlots, &cubeHash, decompressFrom](bool exists = false){
-                if (freeSlots.empty()) {
-                    qCritical() << layerId << cubeCoord << static_cast<int>(dataset.type) << "no slots for decompression" << cubeHash.size() << freeSlots.size();
+            auto processDownload = [this, layerId, dataset, &io, cubeCoord, &downloads, &decompressions, &pool, &cubeHash, decompressFrom](bool exists = false){
+                if (!pool.available()) {
+                    qCritical() << layerId << cubeCoord << static_cast<int>(dataset.type) << "no slots for decompression" << cubeHash.size() << pool.freeCount();
                     io.deleteLater();
                     downloads.erase(cubeCoord);
                     broadcastProgress();
@@ -1096,8 +1134,7 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                     decompressFrom(io);
                 } else {
                     if ((maybeReply != nullptr && maybeReply->error() == QNetworkReply::ContentNotFoundError) || (maybeReply == nullptr && !exists)) {//404 → fill
-                        auto * currentSlot = freeSlots.front();
-                        freeSlots.pop_front();
+                        auto * currentSlot = pool.take();
                         const std::size_t cubeBytes = dataset.cubeShape.prod() * (dataset.isOverlay() ? OBJID_BYTES : 1);
                         std::fill(reinterpret_cast<std::uint8_t *>(currentSlot), reinterpret_cast<std::uint8_t *>(currentSlot) + cubeBytes, 0);
                         state->protectCube2Pointer.lock();
@@ -1212,7 +1249,7 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
         if (loadingNr == Loader::Controller::singleton().loadingNr) {
             if (datasets[layerId].loadingEnabled) {
                 try {
-                    startDownload(layerId, datasets[layerId], cubeCoord, slotDownload[layerId], slotDecompression[layerId], freeSlots[layerId], state->cube2Pointer.at(layerId).at(loaderMagnification));
+                    startDownload(layerId, datasets[layerId], cubeCoord, slotDownload[layerId], slotDecompression[layerId], slotPool[layerId], state->cube2Pointer.at(layerId).at(loaderMagnification));
                 } catch (const std::out_of_range &) {}
             }
         }

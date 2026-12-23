@@ -68,6 +68,7 @@ Split an object by placing one skeleton tree inside each piece it should become,
 - **Google Cloud Storage** datasets load (they were mistaken for Brainmaps volumes, and sent auth requests GCS does not answer).
 - **File ▸ Open Annotation From URL** downloads a `.k.zip` or `.nml` (https:// or gs://) into `annotationFiles/downloaded/` and opens it; dragging such a link onto the window does the same.
 - Downloaded blocks are kept in memory after you move away (1 GiB by default; set in the dataset dialog), so going back does not download them again.
+- **Memory for blocks is taken as they load**, instead of for the whole field of view (125 blocks per layer at the default size) at startup, and is given back on a magnification change. KNOSSOS on a 192³ crop now takes about 0.9 GiB instead of 3 GiB, and opening a dataset no longer zero-fills 2.2 GiB first. **Action ▸ Memory Report** also shows the downloaded-block cache, and no longer copies the interpolation chain to measure it. An edited block in a `.k.zip` whose size does not match the dataset's blocks is ignored with a warning instead of written past the end of its slot.
 - **File ▸ Reload Dataset From Server** re-fetches blocks when files changed on the server, bypassing Google's edge cache for an hour. Blocks you painted keep your edits.
 - A `.k.toml` layer can declare `MaxId`, so new objects get ids above those already in the data.
 - An unreadable `ServerFormat` is reported instead of the layer silently loading empty.
