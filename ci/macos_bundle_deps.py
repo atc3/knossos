@@ -70,6 +70,21 @@ def resolve(dep, referrer, search):
     return os.path.realpath(dep) if os.path.exists(dep) else None
 
 
+def bundled_framework(target, frameworks):
+    """The bundle's own copy of a framework binary, if the bundle already has that framework.
+
+    macdeployqt bundles Qt's frameworks but leaves references to them alone in libraries it
+    did not build, such as quazip and qtkeychain, which link Homebrew's QtCore by absolute
+    path. Copying that binary in a second time, flat, loads two QtCores into the process —
+    two sets of Qt's globals and Objective-C classes, which objc warns can crash."""
+    parts = target.split(os.sep)
+    for i, part in enumerate(parts):
+        if part.endswith(".framework"):
+            inside = os.path.join(frameworks, *parts[i:])
+            return inside if os.path.exists(inside) else None
+    return None
+
+
 def main(app):
     app = os.path.abspath(app)
     frameworks = os.path.join(app, "Contents", "Frameworks")
@@ -96,6 +111,12 @@ def main(app):
                     continue
                 if target.startswith(SYSTEM_PREFIXES):
                     continue
+                inside = bundled_framework(target, frameworks)
+                if inside is not None:
+                    rel = os.path.relpath(inside, os.path.join(app, "Contents", "MacOS"))
+                    run("install_name_tool", "-change", dep, "@executable_path/" + rel, path)
+                    changed = True
+                    continue
                 name = copied.get(target)
                 if name is None:
                     name = os.path.basename(target)
@@ -109,18 +130,29 @@ def main(app):
                 run("install_name_tool", "-change", dep, "@executable_path/../Frameworks/" + name, path)
                 changed = True
 
-    # anything still pointing outside the bundle is a library this Mac has and others do not
+    # anything still pointing outside the bundle is a library this Mac has and others do not,
+    # and a bundle-relative reference to a file that is not there fails on every Mac
     bad = []
     files = [os.path.join(r, f) for r, _, fs in os.walk(app) for f in fs]
     for path in filter(is_macho, files):
         for dep in deps(path)[0]:
-            if dep.startswith(SYSTEM_PREFIXES) or dep.startswith("@executable_path/"):
+            if dep.startswith("@executable_path/"):
+                if not os.path.exists(os.path.join(app, "Contents", "MacOS", dep[len("@executable_path/"):])):
+                    bad.append(f"{os.path.relpath(path, app)} -> {dep} (missing)")
+                continue
+            if dep.startswith(SYSTEM_PREFIXES):
                 continue
             target = resolve(dep, path, [frameworks])
             if target is None or not target.startswith(app + "/"):
                 bad.append(f"{os.path.relpath(path, app)} -> {dep}")
     if bad:
-        print("references outside the bundle remain:", *bad, sep="\n  ")
+        print("references that do not resolve inside the bundle:", *bad, sep="\n  ")
+        return 1
+    # a framework's binary copied in loose beside the framework itself is a second copy
+    twice = [f for f in sorted(os.listdir(frameworks))
+             if os.path.isfile(os.path.join(frameworks, f)) and os.path.isdir(os.path.join(frameworks, f + ".framework"))]
+    if twice:
+        print("libraries bundled twice, loose and as a framework:", *twice, sep="\n  ")
         return 1
 
     # sign inside out: every loose Mach-O, then frameworks, then the app
