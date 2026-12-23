@@ -21,6 +21,7 @@
  */
 
 #include "viewer.h"
+#include "widgets/intensitywindowsettings.h"
 
 #include "annotation/annotation.h"
 #include "annotation/file_io.h"
@@ -260,19 +261,33 @@ const auto datasetAdjustment = [](auto layerId, auto index){
         auto bias = Dataset::datasets[layerId].renderSettings.bias;
         const auto range = Dataset::datasets[layerId].renderSettings.rangeDelta;
         const bool invert = range < 0;
-        int dynIndex = (index - bias * 255) / std::abs(range);
+        // rounded, not truncated: truncating left the white point at 254 whenever the division came out a hair under 255
+        int dynIndex = std::lround((index - bias * 255) / std::abs(range));
         dynIndex = invert ? 255 - dynIndex : dynIndex;
         std::uint8_t val = std::min(static_cast<int>(MAX_COLORVAL), std::max(0, dynIndex));
         return std::tuple(val, val, val);
     }
 };
 
-void Viewer::dcSliceExtract(std::uint8_t * datacube, Coordinate cubePosInAbsPx, std::uint8_t * slice, ViewportOrtho & vp, const std::size_t layerId, const boost::optional<decltype(Dataset::LayerRenderSettings::combineSlicesType)> combineType) {
+void Viewer::dcSliceExtract(std::uint8_t * datacube, Coordinate cubePosInAbsPx, std::uint8_t * slice, std::uint16_t * raw, ViewportOrtho & vp, const std::size_t layerId, const boost::optional<decltype(Dataset::LayerRenderSettings::combineSlicesType)> combineType) {
     const auto cubeCoord = Dataset::current().global2cube(cubePosInAbsPx);
     const auto cubeMaxGlobalCoord = Dataset::current().cube2global(cubeCoord + CoordOfCube{1,1,1}) - Coordinate{1,1,1};
     const auto cubeShape = Dataset::current().cubeShape;
     const auto partlyOutsideMovementArea = Annotation::singleton().outsideMovementArea(Dataset::current().cube2global(cubeCoord))
             || Annotation::singleton().outsideMovementArea(cubeMaxGlobalCoord);
+    /* A cube straddling the dataset's edge is padded beyond it, usually with zeros. That is no
+     * image, so the raw values there are NO_DATA: counted, a crop's black border would drag
+     * the Layers panel's percentiles down to 0. The texture still shows it as before. */
+    const auto & boundary = Dataset::datasets[layerId].boundary;
+    const auto outsideDataset = [&boundary](const Coordinate & coord){
+        return coord.x < 0 || coord.y < 0 || coord.z < 0 || coord.x >= boundary.x || coord.y >= boundary.y || coord.z >= boundary.z;
+    };
+    const bool partlyOutsideDataset = outsideDataset(Dataset::current().cube2global(cubeCoord)) || outsideDataset(cubeMaxGlobalCoord);
+    const auto globalOf = [&vp, cubePosInAbsPx](const int xxy, const int yzz){
+        const auto offsetx = Dataset::current().scaleFactor.componentMul(Coordinate(vp.viewportType == VIEWPORT_XY || vp.viewportType == VIEWPORT_XZ, vp.viewportType == VIEWPORT_ZY, 0) * xxy);
+        const auto offsety = Dataset::current().scaleFactor.componentMul(Coordinate(0, vp.viewportType == VIEWPORT_XY, vp.viewportType == VIEWPORT_XZ || vp.viewportType == VIEWPORT_ZY) * yzz);
+        return cubePosInAbsPx + offsetx + offsety;
+    };
     // we traverse ZY column first because of better locailty of reference
     const std::size_t voxelIncrement = vp.viewportType == VIEWPORT_ZY ? cubeShape.x : 1;
     const std::size_t sliceIncrement = vp.viewportType == VIEWPORT_XY ? cubeShape.x : cubeShape.x * cubeShape.y;
@@ -280,7 +295,7 @@ void Viewer::dcSliceExtract(std::uint8_t * datacube, Coordinate cubePosInAbsPx, 
     const std::size_t texNext = vp.viewportType == VIEWPORT_ZY ? cubeShape.x * 4 : 4;// RGBA per pixel
     const std::ptrdiff_t texNextLine = vp.viewportType == VIEWPORT_ZY ? 4 - 4 * cubeShape.y * cubeShape.x : 0;// don’t rely on unsigned overflow
 
-    const bool isDatasetAdjustment = state->viewerState->datasetColortableOn || Dataset::datasets[layerId].renderSettings.bias > 0.0 || Dataset::datasets[layerId].renderSettings.rangeDelta < 1.0;
+    const bool isDatasetAdjustment = state->viewerState->datasetColortableOn || Dataset::datasets[layerId].renderSettings.bias != 0.0 || Dataset::datasets[layerId].renderSettings.rangeDelta != 1.0;
     for (int yzz = 0; yzz < (vp.viewportType == VIEWPORT_XY ? cubeShape.y : cubeShape.z); ++yzz) {
         for (int xxy = 0; xxy < (vp.viewportType == VIEWPORT_ZY ? cubeShape.y : cubeShape.x); ++xxy) {
             uint8_t r, g, b;
@@ -290,34 +305,38 @@ void Viewer::dcSliceExtract(std::uint8_t * datacube, Coordinate cubePosInAbsPx, 
                 r = g = b = datacube[0];
             }
             if (partlyOutsideMovementArea) {
-                const auto offsetx = Dataset::current().scaleFactor.componentMul(Coordinate(vp.viewportType == VIEWPORT_XY || vp.viewportType == VIEWPORT_XZ, vp.viewportType == VIEWPORT_ZY, 0) * xxy);
-                const auto offsety = Dataset::current().scaleFactor.componentMul(Coordinate(0, vp.viewportType == VIEWPORT_XY, vp.viewportType == VIEWPORT_XZ || vp.viewportType == VIEWPORT_ZY) * yzz);
-                if (Annotation::singleton().outsideMovementArea(cubePosInAbsPx + offsetx + offsety)) {
+                if (Annotation::singleton().outsideMovementArea(globalOf(xxy, yzz))) {
                     const double d = state->viewerState->outsideMovementAreaFactor / 100.0 + (1 - state->viewerState->outsideMovementAreaFactor / 100.0) * state->viewerState->showOnlyRawData;
                     r *= d; g *= d; b *= d;
                 }
             }
+            const std::uint16_t value = partlyOutsideDataset && outsideDataset(globalOf(xxy, yzz)) ? intensitywindow::NO_DATA : datacube[0];
             if (combineType) {
                 if (combineType.get() == decltype(Dataset::LayerRenderSettings::combineSlicesType)::min) {
                     slice[0] = std::min(slice[0], r);
                     slice[1] = std::min(slice[1], g);
                     slice[2] = std::min(slice[2], b);
+                    raw[0] = std::min(raw[0], value);// NO_DATA is larger than any value
                 } else if (combineType.get() == decltype(Dataset::LayerRenderSettings::combineSlicesType)::max) {
                     slice[0] = std::max(slice[0], r);
                     slice[1] = std::max(slice[1], g);
                     slice[2] = std::max(slice[2], b);
+                    raw[0] = value == intensitywindow::NO_DATA ? raw[0] : raw[0] == intensitywindow::NO_DATA ? value : std::max(raw[0], value);
                 }
             } else {
                 slice[0] = r;
                 slice[1] = g;
                 slice[2] = b;
                 slice[3] = 255;
+                raw[0] = value;
             }
             datacube += voxelIncrement;
             slice += texNext;
+            raw += texNext / 4;
         }
         datacube += lineIncrement;
         slice += texNextLine;
+        raw += texNextLine / 4;
     }
 }
 
@@ -517,6 +536,13 @@ void Viewer::vpGenerateTexture(ViewportOrtho & vp, const std::size_t layerId) {
             * ((vp.viewportType == VIEWPORT_XY) || !Dataset::datasets[layerId].renderSettings.combineSlicesXyOnly);
     bool first{true};
     const auto cubeShape = Dataset::datasets[layerId].cubeShape;
+    const bool isImage = !Dataset::datasets[layerId].isOverlay();
+    if (isImage) {
+        if (vp.texture.rawData.size() < vp.texture.texData.size()) {
+            vp.texture.rawData.resize(vp.texture.texData.size());
+        }
+        vp.texture.rawData[layerId].resize(vp.texture.texData[layerId].size() / 4, intensitywindow::NO_DATA);
+    }
     auto for_each_resliced_cube_do = [this, layerId, cubeShape, &vp](const CoordOfCube upperLeftDc, auto func){
         for (int x_dc = 0; x_dc < state->M; ++x_dc) {
             for (int y_dc = 0; y_dc < state->M; ++y_dc) {
@@ -550,7 +576,7 @@ void Viewer::vpGenerateTexture(ViewportOrtho & vp, const std::size_t layerId) {
         }
         const CoordOfCube upperLeftDc = Dataset::datasets[layerId].global2cube(vp.texture.leftUpperPxInAbsPx) + offsetCube;
         QFutureSynchronizer<void> sync;
-        for_each_resliced_cube_do(upperLeftDc, [this, cubeShape, layerId, &vp, &sync, currentPosition_inside_dc, first](auto, auto, auto currentDc, auto index){
+        for_each_resliced_cube_do(upperLeftDc, [this, cubeShape, layerId, &vp, &sync, currentPosition_inside_dc, first, isImage](auto, auto, auto currentDc, auto index){
             int slicePositionWithinCube = vp.n.componentMul(currentPosition_inside_dc.componentMul(Coordinate{1, cubeShape.x, cubeShape.y * cubeShape.x})).length();
             Coordinate offsetCubeGlobal = vp.n.componentMul(vp.n.componentMul(currentPosition_inside_dc));// ensure n is positive by multiplying with itself
 
@@ -562,16 +588,19 @@ void Viewer::vpGenerateTexture(ViewportOrtho & vp, const std::size_t layerId) {
             Coordinate slicePosInAbsPx = Dataset::datasets[layerId].cube2global(currentDc) + Dataset::datasets[layerId].scaleFactor.componentMul(offsetCubeGlobal);
             // This is used to index into the texture. overlayData[index] is the first
             // byte of the datacube slice at position (x_dc, y_dc) in the texture.
-            sync.addFuture(QtConcurrent::run([this, &vp, cube, first, slicePositionWithinCube, slicePosInAbsPx, index, layerId, cubeShape]()  {
+            sync.addFuture(QtConcurrent::run([this, &vp, cube, first, slicePositionWithinCube, slicePosInAbsPx, index, layerId, cubeShape, isImage]()  {
                 if (cube != nullptr) {
-                    if (Dataset::datasets[layerId].isOverlay()) {
+                    if (!isImage) {
                         ocSliceExtract(reinterpret_cast<std::uint64_t *>(cube) + slicePositionWithinCube, slicePosInAbsPx, vp.texture.texData[layerId].data() + index, vp, layerId);
                     } else {
                         const auto combine = boost::make_optional(!first, Dataset::datasets[layerId].renderSettings.combineSlicesType);
-                        dcSliceExtract(reinterpret_cast<std::uint8_t  *>(cube) + slicePositionWithinCube, slicePosInAbsPx, vp.texture.texData[layerId].data() + index, vp, layerId, combine);
+                        dcSliceExtract(reinterpret_cast<std::uint8_t  *>(cube) + slicePositionWithinCube, slicePosInAbsPx, vp.texture.texData[layerId].data() + index, vp.texture.rawData[layerId].data() + index / 4, vp, layerId, combine);
                     }
                 } else {
                     std::fill(vp.texture.texData[layerId].data() + index, vp.texture.texData[layerId].data() + index + 4 * cubeShape.y * cubeShape.x, 0);
+                    if (isImage) {// mirrors the texture, which goes black here
+                        std::fill(vp.texture.rawData[layerId].data() + index / 4, vp.texture.rawData[layerId].data() + index / 4 + cubeShape.y * cubeShape.x, intensitywindow::NO_DATA);
+                    }
                 }
             }));
         });
@@ -1235,13 +1264,72 @@ void Viewer::loadDatasetLUT(const QString & path) {
     datasetColorAdjustmentsChanged();
 }
 
+intensitywindow::Histogram Viewer::visibleHistogram(const std::size_t layerId) const {
+    intensitywindow::Histogram histogram{};
+    if (layerId >= Dataset::datasets.size() || Dataset::datasets[layerId].isOverlay()) {
+        return histogram;
+    }
+    const auto cubeShape = Dataset::datasets[layerId].cubeShape;
+    window->forEachOrthoVPDo([&](const ViewportOrtho & vp) {
+        const auto & texture = vp.texture;
+        if (vp.viewportType == VIEWPORT_ARBITRARY || !vp.isVisible() || layerId >= texture.rawData.size() || texture.rawData[layerId].empty()) {
+            return;
+        }
+        // the part of the texture on screen, from the texture coordinates its quad is drawn with
+        const auto size = static_cast<double>(texture.size);
+        const int x0 = std::floor(std::min(texture.texLUx, texture.texRUx) * size);
+        const int x1 = std::ceil(std::max(texture.texLUx, texture.texRUx) * size);
+        const int y0 = std::floor(std::min(texture.texLUy, texture.texRLy) * size);
+        const int y1 = std::ceil(std::max(texture.texLUy, texture.texRLy) * size);
+        const auto & raw = texture.rawData[layerId];
+        intensitywindow::accumulate(histogram, raw.data(), raw.size(), static_cast<std::size_t>(viewerState.texEdgeLength) * cubeShape.x
+                                    , cubeShape.x, cubeShape.y, state->M, x0, x1, y0, y1);
+    });
+    return histogram;
+}
+
+namespace {
+void applyWindow(Dataset & layer, const intensitywindow::Window & window) {
+    const auto settings = intensitywindow::toRenderSettings(window);
+    layer.renderSettings.bias = settings.bias;
+    layer.renderSettings.rangeDelta = settings.rangeDelta;
+}
+}
+
 void Viewer::datasetColorAdjustmentsChanged() {
-    for (std::size_t layerId{0}; layerId < Dataset::datasets.size(); ++layerId) {
-        Dataset::datasets[layerId].renderSettings.rangeDelta = state->viewerState->luminanceRangeDelta;
-        Dataset::datasets[layerId].renderSettings.bias = state->viewerState->luminanceBias;
+    for (auto & layer : Dataset::datasets) {
+        if (!layer.isOverlay()) {
+            applyWindow(layer, intensitywindow::savedWindow(layer).value_or(viewerState.defaultWindow));
+        }
     }
     reslice_notify();
     emit layerRenderSettingsChanged();
+}
+
+void Viewer::setLayerWindow(const std::size_t layerId, const intensitywindow::Window & window) {
+    if (layerId < Dataset::datasets.size() && !Dataset::datasets[layerId].isOverlay()) {
+        applyWindow(Dataset::datasets[layerId], window);
+        intensitywindow::saveWindow(Dataset::datasets[layerId], window);
+        reslice_notify(layerId);
+    }
+}
+
+void Viewer::resetLayerWindow(const std::size_t layerId) {
+    if (layerId < Dataset::datasets.size() && !Dataset::datasets[layerId].isOverlay()) {
+        intensitywindow::forgetWindow(Dataset::datasets[layerId]);
+        applyWindow(Dataset::datasets[layerId], viewerState.defaultWindow);
+        reslice_notify(layerId);
+        emit layerRenderSettingsChanged();
+    }
+}
+
+bool Viewer::layerHasOwnWindow(const std::size_t layerId) const {
+    return layerId < Dataset::datasets.size() && intensitywindow::savedWindow(Dataset::datasets[layerId]).has_value();
+}
+
+void Viewer::setDefaultWindow(const intensitywindow::Window & window) {
+    viewerState.defaultWindow = window;
+    datasetColorAdjustmentsChanged();// layers without their own follow it
 }
 
 void Viewer::addRotation(const QQuaternion & quaternion) {

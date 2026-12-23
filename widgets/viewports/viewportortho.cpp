@@ -182,6 +182,7 @@ void ViewportOrtho::resetTexture(const std::size_t layerCount) {
         image.fill(borderColor);
         texture.texHandle = decltype(texture.texHandle)(layerCount);
         texture.texData = decltype(texture.texData)(layerCount);
+        texture.rawData = decltype(texture.rawData)(layerCount);
         for (std::size_t i{0}; i < layerCount; ++i) {
             auto & elem = texture.texHandle[i];
             elem.destroy();

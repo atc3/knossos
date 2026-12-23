@@ -129,11 +129,15 @@ const QString OVERRIDE_NODES_RADIUS_VALUE = "override_nodes_radius_value";
 const QString SHOW_NODE_COMMENTS = "show_node_comments";
 
 // Preferences Dataset & Segmentation Tab
-const QString BIAS = "bias";
+const QString BIAS = "bias";// read once, to carry the old global bias over into DEFAULT_CONTRAST_*
+const QString DEFAULT_CONTRAST_BLACK = "default_contrast_black";
+const QString DEFAULT_CONTRAST_WHITE = "default_contrast_white";
+// group of each image layer's own brightness/contrast window, see widgets/intensitywindowsettings.h
+const QString LAYER_CONTRAST = "layer_contrast";
 const QString DATASET_LINEAR_FILTERING = "dataset_linear_filtering";
 const QString DATASET_LUT_FILE = "dataset_lut_file";
 const QString DATASET_LUT_FILE_USED = "dataset_lut_file_used";
-const QString RANGE_DELTA = "range_delta";
+const QString RANGE_DELTA = "range_delta";// as BIAS
 const QString SEGMENTATION_CREATE_PAINT_OBJECT = "segmentation_create_paint_object";
 const QString SEGMENTATION_OVERLAY_ALPHA = "segmentation_overlay_alpha";
 const QString SEGMENTATITION_HIGHLIGHT_BORDER = "segmentation_border_highlighting";

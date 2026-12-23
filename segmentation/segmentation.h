@@ -51,6 +51,13 @@ enum SegmentationColor {
     Object
 };
 
+// what colour a piece split off an object shows
+enum class SplitOffColor {
+    Distinct,// its own, or a different one if its own would match what it left, so you see what went
+    Own,// its own regardless: a whole merge-traced tree is being undone, so it looks as before the trace
+    Kept,// that of the object it left, so nothing changes on screen: a node deleted in merge tracing
+};
+
 class Segmentation : public QObject {
 Q_OBJECT
     friend void connectedComponent(const Coordinate & seed);
@@ -195,7 +202,7 @@ Q_OBJECT
     void changeComment(Object & obj, const QString & comment);
     void newSubObject(Object & obj, uint64_t subObjID);
 
-    void unmergeObject(Object & object, Object & other, const Coordinate & position);
+    void unmergeObject(Object & object, Object & other, const Coordinate & position, SplitOffColor splitOffColor = SplitOffColor::Distinct);
 
     Object & objectFromSubobject(Segmentation::SubObject & subobject, const Coordinate & position);
 public:
@@ -407,7 +414,8 @@ public:
     void mergelistSave(QTextStream & stream) const;
     void mergelistLoad(QIODevice & file);
     void mergelistLoad(QTextStream & stream);
-    void loadOverlayLutFromFile(const QString & filename = ":/resources/color_palette/default.json");
+    // segmentation.json is default.json with its near-white colors replaced; see resources/color_palette/segmentation_palette.py
+    void loadOverlayLutFromFile(const QString & filename = ":/resources/color_palette/segmentation.json");
     template<typename Func>
     void bulkOperation(Func func) {
         {
@@ -450,7 +458,7 @@ public slots:
     void clear();
     void deleteSelectedObjects();
     void mergeSelectedObjects();
-    void unmergeSelectedObjects(const Coordinate & clickPos);
+    void unmergeSelectedObjects(const Coordinate & clickPos, SplitOffColor splitOffColor = SplitOffColor::Distinct);
     void jumpToSelectedObject();
     bool placeCommentForSelectedObjects(const QString & comment);
     void setSelectedObjectsMutability(bool immutable);

@@ -185,18 +185,8 @@ LayerDialogWidget::LayerDialogWidget(QWidget *parent) : DialogVisibilityNotify(P
     optionsLayout.addWidget(&opacitySliderLabel, row, col=0);
     optionsLayout.addWidget(&opacitySlider, row, ++col);
     optionsLayout.addWidget(&linearFilteringCheckBox, row, ++col);
-    biasSlider.setMaximum(255);
-    biasSpinBox.setMaximum(255);
-    optionsLayout.addWidget(&biasSliderLabel, ++row, col=0);
-    optionsLayout.addWidget(&biasSlider, row, ++col);
-    optionsLayout.addWidget(&biasSpinBox, row, ++col);
-    rangeDeltaSlider.setRange(-255, 255);
-    rangeDeltaSlider.setTickInterval(255);
-    rangeDeltaSpinBox.setRange(-255, 255);
-    rangeDeltaSlider.setTickPosition(QSlider::TicksBothSides);
-    optionsLayout.addWidget(&rangeDeltaSliderLabel, ++row, col=0);
-    optionsLayout.addWidget(&rangeDeltaSlider, row, ++col);
-    optionsLayout.addWidget(&rangeDeltaSpinBox, row, ++col);
+    optionsLayout.addWidget(&windowLabel, ++row, col=0, Qt::AlignTop);
+    optionsLayout.addWidget(&windowWidget, row, ++col, 1, 3);
     combineSlicesType.addItems({"min", "max"});
     optionsLayout.addWidget(&combineSlicesCheck, ++row, col=0);
     optionsLayout.addWidget(&combineSlicesType, row, ++col);
@@ -302,10 +292,21 @@ LayerDialogWidget::LayerDialogWidget(QWidget *parent) : DialogVisibilityNotify(P
             emit itemModel.dataChanged(changeIndex, changeIndex, QVector<int>(Qt::EditRole));
         }
     });
-    QObject::connect(&rangeDeltaSlider, &QAbstractSlider::valueChanged, this, &LayerDialogWidget::updateRangeDeltaHandle);
-    QObject::connect(&rangeDeltaSpinBox, static_cast<void(QSpinBox::*)(int)>(&QSpinBox::valueChanged), this, &LayerDialogWidget::updateRangeDeltaHandle);
-    QObject::connect(&biasSlider, &QAbstractSlider::valueChanged, this, &LayerDialogWidget::updateBiasHandle);
-    QObject::connect(&biasSpinBox, static_cast<void(QSpinBox::*)(int)>(&QSpinBox::valueChanged), this, &LayerDialogWidget::updateBiasHandle);
+    windowWidget.setHistogramSource([this]{
+        const auto layer = currentLayer();
+        return layer ? state->viewer->visibleHistogram(*layer) : intensitywindow::Histogram{};
+    });
+    QObject::connect(&windowWidget, &IntensityWindowWidget::windowChanged, this, [this](const double black, const double white){
+        if (const auto layer = currentLayer()) {
+            state->viewer->setLayerWindow(*layer, {black, white});// and saves it for this dataset
+            windowWidget.showDefaultButton(true, true);
+        }
+    });
+    QObject::connect(&windowWidget, &IntensityWindowWidget::defaultRequested, this, [this]{
+        if (const auto layer = currentLayer()) {
+            state->viewer->resetLayerWindow(*layer);
+        }
+    });
 
     QObject::connect(&combineSlicesCheck, &QCheckBox::stateChanged, [this](int checkstate){
         const auto& currentIndex = treeView.selectionModel()->currentIndex();
@@ -396,28 +397,13 @@ LayerDialogWidget::LayerDialogWidget(QWidget *parent) : DialogVisibilityNotify(P
     setWindowFlags(windowFlags() & (~Qt::WindowContextHelpButtonHint));
 }
 
-void LayerDialogWidget::updateRangeDeltaHandle(const int value) {
-    const auto& currentIndex = treeView.selectionModel()->currentIndex();
-    if(currentIndex.isValid()) {
-        std::size_t ordered_index = itemModel.ordered_i(currentIndex.row());
-        auto& layerSettings = Dataset::datasets[ordered_index].renderSettings;
-        layerSettings.rangeDelta = static_cast<float>(value) / rangeDeltaSlider.maximum();
-        rangeDeltaSlider.setValue(value);
-        rangeDeltaSpinBox.setValue(value);
-        state->viewer->reslice_notify(ordered_index);
+std::optional<std::size_t> LayerDialogWidget::currentLayer() const {
+    const auto & currentIndex = treeView.selectionModel()->currentIndex();
+    if (!currentIndex.isValid() || static_cast<std::size_t>(currentIndex.row()) >= state->viewerState->layerOrder.size()) {
+        return std::nullopt;
     }
-}
-
-void LayerDialogWidget::updateBiasHandle(const int value) {
-    const auto& currentIndex = treeView.selectionModel()->currentIndex();
-    if(currentIndex.isValid()) {
-        std::size_t ordered_index = itemModel.ordered_i(currentIndex.row());
-        auto& layerSettings = Dataset::datasets[ordered_index].renderSettings;
-        layerSettings.bias = static_cast<float>(value) / biasSlider.maximum();
-        biasSlider.setValue(value);
-        biasSpinBox.setValue(value);
-        state->viewer->reslice_notify(ordered_index);
-    }
+    const auto layer = itemModel.ordered_i(currentIndex.row());
+    return layer < Dataset::datasets.size() ? std::optional{layer} : std::nullopt;
 }
 
 void LayerDialogWidget::loadSettings() {
@@ -444,8 +430,16 @@ void LayerDialogWidget::updateLayerProperties() {
         const auto ordered_index = itemModel.ordered_i(currentIndex.row());
         auto & layerSettings = Dataset::datasets[ordered_index].renderSettings;
         opacitySlider.setValue(static_cast<int>(layerSettings.opacity * opacitySlider.maximum()));
-        biasSlider.setValue(static_cast<int>(layerSettings.bias * biasSlider.maximum()));
-        rangeDeltaSlider.setValue(static_cast<int>(layerSettings.rangeDelta * rangeDeltaSlider.maximum()));
+        windowWidget.setWindow(intensitywindow::fromRenderSettings(layerSettings.bias, layerSettings.rangeDelta));
+        const bool isImage = !Dataset::datasets[ordered_index].isOverlay();
+        const bool lookupTable = state->viewerState->datasetColortableOn;
+        windowWidget.setEnabled(isImage && !lookupTable);
+        windowWidget.showDefaultButton(true, state->viewer->layerHasOwnWindow(ordered_index));
+        windowLabel.setEnabled(windowWidget.isEnabled());
+        windowWidget.setToolTip(!isImage ? tr("Segmentation layers have no brightness or contrast")
+                              : lookupTable ? tr("A dataset color lookup table is loaded (Preferences ▸ Dataset & Segmentation), which replaces the window")
+                              : QString{});
+        windowWidget.refreshHistogram();
         linearFilteringCheckBox.setChecked(layerSettings.textureFilter == QOpenGLTexture::Linear);
 
         combineSlicesCheck.setChecked(layerSettings.combineSlicesEnabled);

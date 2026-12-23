@@ -44,6 +44,7 @@
 #include <QDataStream>
 #include <QElapsedTimer>
 #include <QMessageBox>
+#include <QScopedValueRollback>
 #include <QSignalBlocker>
 #include <QXmlStreamAttributes>
 
@@ -1016,6 +1017,7 @@ bool Skeletonizer::delTree(decltype(treeListElement::treeID) treeID) {
     }
     {
         QSignalBlocker blocker{this};// bulk operation
+        const QScopedValueRollback<bool> wholeTree{deletingTree, true};
         for (auto nodeIt = std::begin(treeToDel->nodes); nodeIt != std::end(treeToDel->nodes); nodeIt = std::begin(treeToDel->nodes)) {
             delNode(0, &*nodeIt);
         }
