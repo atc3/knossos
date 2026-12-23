@@ -96,7 +96,8 @@ struct Grid {
     Grid() = default;
     Grid(const int x, const int y, const int z, const std::uint8_t fill = Void)
         : nx{x}, ny{y}, nz{z}, state(static_cast<std::size_t>(x) * y * z, fill) {}
-    std::size_t voxels() const { return state.size(); }
+    // from the shape, so it still holds once split() has let go of `state`
+    std::size_t voxels() const { return static_cast<std::size_t>(nx) * ny * nz; }
     std::size_t at(const int x, const int y, const int z) const {
         return (static_cast<std::size_t>(z) * ny + y) * nx + x;
     }
@@ -129,7 +130,13 @@ struct Tree {
 // A piece's number in the result; CUT marks the voxels the cut took.
 using Label = std::uint16_t;
 constexpr Label CUT = std::numeric_limits<Label>::max();
-constexpr std::size_t MAX_TREES = CUT - 1;
+/* While split() runs, its labels stand in for the grid's state, which it lets go of before
+ * the depth is allocated: OUTSIDE where the voxel is not part of the object, and, until the
+ * depth has been measured from it, BACKGROUND where it is background. OUTSIDE is CUT, which
+ * the cut does not use until the end and which oneSidedLines() already passes over. */
+constexpr Label OUTSIDE = CUT;
+constexpr Label BACKGROUND = CUT - 1;
+constexpr std::size_t MAX_TREES = CUT - 2;
 
 /* skimage.draw.line_nd(start, stop, endpoint=False) for integer end points.
  *
@@ -192,15 +199,16 @@ inline std::vector<Voxel> treeVoxels(const Tree & tree, const Voxel & origin = {
     return out;
 }
 
-/* The seeds: tree k (0-based) labels its dilated skeleton k + 1, later trees overwriting
- * earlier ones, on Object voxels only (skimage multiplies the markers by the mask).
+/* The seeds: tree k (0-based) labels its dilated skeleton k + 1 in `markers`, later trees
+ * overwriting earlier ones, on the voxels `isObject(index)` accepts only (skimage multiplies
+ * the markers by the mask).
  *
  * The dilation runs in a box around each tree, grown by `iterations`, rather than over the
  * grid, so a hundred trees cost a hundred small boxes and not a hundred passes over the
  * object. Line voxels outside the grid are dropped first, as the offline script clips them
  * to its box. */
-inline std::vector<Label> seeds(const Grid & grid, const std::vector<Tree> & trees, const int iterations, const Voxel & origin = {0, 0, 0}) {
-    std::vector<Label> markers(grid.voxels(), 0);
+template <typename IsObject>
+void drawSeeds(const Grid & grid, const IsObject & isObject, const std::vector<Tree> & trees, const int iterations, const Voxel & origin, std::vector<Label> & markers) {
     for (std::size_t k = 0; k < trees.size() && k < MAX_TREES; ++k) {
         auto line = treeVoxels(trees[k], origin);
         line.erase(std::remove_if(std::begin(line), std::end(line), [&](const Voxel & v){
@@ -236,7 +244,7 @@ inline std::vector<Label> seeds(const Grid & grid, const std::vector<Tree> & tre
             for (int z = 0; z < bz; ++z)
             for (int y = 0; y < by; ++y)
             for (int x = 0; x < bx; ++x) {
-                if (cur[local(x, y, z)] != 0 || grid.state[grid.at(x + lo[0], y + lo[1], z + lo[2])] != Object) {
+                if (cur[local(x, y, z)] != 0 || !isObject(grid.at(x + lo[0], y + lo[1], z + lo[2]))) {
                     continue;
                 }
                 bool hit = false;
@@ -257,22 +265,33 @@ inline std::vector<Label> seeds(const Grid & grid, const std::vector<Tree> & tre
         for (int y = 0; y < by; ++y)
         for (int x = 0; x < bx; ++x) {
             const auto g = grid.at(x + lo[0], y + lo[1], z + lo[2]);
-            if (cur[local(x, y, z)] != 0 && grid.state[g] == Object) {
+            if (cur[local(x, y, z)] != 0 && isObject(g)) {
                 markers[g] = label;
             }
         }
     }
+}
+
+// The seeds on a grid, as drawSeeds() draws them: 0 where there is none.
+inline std::vector<Label> seeds(const Grid & grid, const std::vector<Tree> & trees, const int iterations, const Voxel & origin = {0, 0, 0}) {
+    std::vector<Label> markers(grid.voxels(), 0);
+    drawSeeds(grid, [&](const std::size_t i){ return grid.state[i] == Object; }, trees, iterations, origin, markers);
     return markers;
 }
 
-/* Squared distance from each voxel to the nearest Background voxel, in units of the finest
+/* Squared distance from each voxel to the nearest background voxel, in units of the finest
  * axis's spacing (so exactly the voxel distance when the voxels are cubes, which is what the
- * offline script measures). Only Object voxels' values are used. */
-inline std::vector<float> squaredDepth(const Grid & grid, const double spacing[3]) {
+ * offline script measures). Only object voxels' values are used.
+ *
+ * Reads the background from split()'s labels, where it is BACKGROUND, and leaves OUTSIDE
+ * there instead: from here on background and void are alike. */
+inline std::vector<float> squaredDepth(const Grid & grid, std::vector<Label> & labels, const double spacing[3]) {
     const auto inf = std::numeric_limits<float>::infinity();
     std::vector<float> d2(grid.voxels());
     for (std::size_t i = 0; i < grid.voxels(); ++i) {
-        d2[i] = grid.state[i] == Background ? 0.f : inf;
+        const auto background = labels[i] == BACKGROUND;
+        d2[i] = background ? 0.f : inf;
+        labels[i] = background ? OUTSIDE : labels[i];
     }
     const auto finest = std::max(1e-12, std::min(spacing[0], std::min(spacing[1], spacing[2])));
     const auto w = [&](const int a){ const auto r = spacing[a] / finest; return r * r; };
@@ -305,10 +324,10 @@ inline std::vector<std::ptrdiff_t> neighbourOffsets(const Grid & grid) {
 
 /* skimage's watershed_raveled() without compactness or watershed lines, heap and all.
  *
- * `labels` comes in holding the markers and leaves holding the flood. `level` is what is
- * flooded, lowest first — here the negated squared depth, which orders the voxels exactly
- * as max(depth) − depth does, ties included. Returns false if `cancel` was raised, with
- * `labels` part-flooded. */
+ * `labels` comes in holding the markers on the object, 0 on the rest of it and OUTSIDE off
+ * it (the mask), and leaves holding the flood. `level` is what is flooded, lowest first —
+ * here the negated squared depth, which orders the voxels exactly as max(depth) − depth
+ * does, ties included. Returns false if `cancel` was raised, with `labels` part-flooded. */
 inline bool flood(const Grid & grid, const std::vector<float> & level, std::vector<Label> & labels, const std::atomic<bool> * cancel = nullptr) {
     struct Item {
         float value;
@@ -358,12 +377,7 @@ inline bool flood(const Grid & grid, const std::vector<float> & level, std::vect
     };
 
     for (std::size_t i = 0; i < grid.voxels(); ++i) {
-        if (labels[i] != 0 && grid.state[i] != Object) {
-            labels[i] = 0;// markers * mask
-        }
-    }
-    for (std::size_t i = 0; i < grid.voxels(); ++i) {
-        if (labels[i] != 0) {
+        if (labels[i] != 0 && labels[i] != OUTSIDE) {
             push({level[i], 0, static_cast<std::uint32_t>(i)});
         }
     }
@@ -377,8 +391,8 @@ inline bool flood(const Grid & grid, const std::vector<float> & level, std::vect
         const auto item = pop();
         for (const auto offset : offsets) {
             const auto n = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(item.index) + offset);
-            if (grid.state[n] != Object || labels[n] != 0) {
-                continue;
+            if (labels[n] != 0) {
+                continue;// off the object (OUTSIDE), or flooded
             }
             ++age;
             labels[n] = labels[item.index];
@@ -444,36 +458,47 @@ struct Result {
     bool cancelled{false};
 };
 
-inline Result split(const Grid & grid, const std::vector<Tree> & trees, const Params & params, const std::atomic<bool> * cancel = nullptr) {
+/* Takes the grid by value and lets go of its state as soon as the labels hold it, so the
+ * peak is the labels, the depth and the flood's heap: 6 bytes a voxel and the heap, where
+ * keeping the state too would make it 7. A caller with no further use for the grid moves it
+ * in. */
+inline Result split(Grid grid, const std::vector<Tree> & trees, const Params & params, const std::atomic<bool> * cancel = nullptr) {
     Result result;
-    result.labels = seeds(grid, trees, params.iterations, params.lineOrigin);
+    auto & labels = result.labels;
+    labels.resize(grid.voxels());
+    for (std::size_t i = 0; i < grid.voxels(); ++i) {
+        const auto s = grid.state[i];
+        labels[i] = s == Object ? 0 : s == Background ? BACKGROUND : OUTSIDE;
+        result.objectVoxels += s == Object;
+    }
+    std::vector<std::uint8_t>{}.swap(grid.state);
+    drawSeeds(grid, [&](const std::size_t i){ return labels[i] < BACKGROUND; }, trees, params.iterations, params.lineOrigin, labels);
     {
-        auto level = squaredDepth(grid, params.spacing);
+        auto level = squaredDepth(grid, labels, params.spacing);
         for (auto & v : level) {
             v = -v;
         }
-        if (!flood(grid, level, result.labels, cancel)) {
+        if (!flood(grid, level, labels, cancel)) {
             result.cancelled = true;
             return result;
         }
     }
     const auto count = std::min(trees.size(), MAX_TREES);
     std::vector<std::size_t> sizes(count + 1, 0);
-    for (std::size_t i = 0; i < grid.voxels(); ++i) {
-        if (grid.state[i] == Object) {
-            ++result.objectVoxels;
-            if (result.labels[i] == 0) {
-                ++result.unreached;
-            }
-        }
-        if (result.labels[i] != 0) {
-            ++sizes[result.labels[i]];
+    for (const auto label : labels) {
+        if (label == 0) {
+            ++result.unreached;
+        } else if (label != OUTSIDE) {
+            ++sizes[label];
         }
     }
-    const auto cut = oneSidedLines(grid, result.labels, sizes);
+    const auto cut = oneSidedLines(grid, labels, sizes);
+    for (auto & label : labels) {
+        label = label == OUTSIDE ? 0 : label;
+    }
     for (const auto i : cut) {
-        --sizes[result.labels[i]];
-        result.labels[i] = CUT;
+        --sizes[labels[i]];
+        labels[i] = CUT;
     }
     result.cut = cut.size();
     result.sizes = std::move(sizes);

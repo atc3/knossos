@@ -32,7 +32,7 @@ bool NodeListDecorator::is_branch_node(nodeListElement *self) {
     return self->isBranchNode;
 }
 
-QList<segmentListElement *> *NodeListDecorator::segments(nodeListElement *self) {
+QList<segmentListElement *> NodeListDecorator::segments(nodeListElement *self) {
     return self->getSegments();
 }
 

@@ -40,7 +40,7 @@ signals:
 public slots:
 
     quint64 node_id(nodeListElement *self);
-    QList<segmentListElement *> *segments(nodeListElement *self);
+    QList<segmentListElement *> segments(nodeListElement *self);
     bool is_branch_node(nodeListElement *self);
     QString comment(nodeListElement *self);
     int time(nodeListElement *self);

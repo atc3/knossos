@@ -621,9 +621,26 @@ FloodFillResult floodFillRun(const std::unordered_set<Coordinate> & seeds, std::
         return getCubeRef<std::uint64_t>(cube, layerId)[inCube.z][inCube.y][inCube.x];
     };
 
+    /* Scanline fill: each item of `work` is a voxel found fillable and not yet filled from.
+     * Popping one fills the whole run of target voxels through it along the scan axis, then
+     * queues one voxel per run of target voxels in each neighbouring row.
+     *
+     * It used to fill one voxel at a time, queueing every filled voxel for its neighbours to
+     * be visited. The same voxels are filled, and a neighbour in an unloaded block is still
+     * met once from each filled voxel next to it, so the frontier and its count are the same
+     * too. What waits in `work` is a voxel per run rather than one per filled voxel: a runaway
+     * 3D fill stopped at the 20M-voxel cap used to hold ~190 MB of queued coordinates. Only
+     * where a capped fill stops differs, as the cap is checked once per run. */
     std::vector<Coordinate> work = std::move(resumed);
     const auto resuming = !work.empty();
-    const auto claim = [&](const Coordinate & pos){
+    const auto inArea = [&](const Coordinate & pos){
+        return pos.x >= areaMin.x && pos.y >= areaMin.y && pos.z >= areaMin.z
+                && pos.x <= areaMax.x && pos.y <= areaMax.y && pos.z <= areaMax.z;
+    };
+    const auto fillable = [&](const Coordinate & pos){
+        if (!inArea(pos)) {
+            return false;
+        }
         auto * cube = cubeAt(pos);
         if (cube == nullptr) {
             // A cube that is not in memory is a wall, not background. Without this check
@@ -632,32 +649,34 @@ FloodFillResult floodFillRun(const std::unordered_set<Coordinate> & seeds, std::
             ++result.blockedAtBoundary;
             result.pendingCubes.insert(cachedCoord);
             result.deferred.insert(pos);// a set: the same frontier voxel is reached from several sides
-            return;
+            return false;
         }
-        auto & voxel = voxelAt(cube, pos);
-        if (voxel != targetSoid) {
-            return;
-        }
-        voxel = fillsoid;
-        if (result.voxelsFilled == 0) {
-            result.filledMin = result.filledMax = pos;
-        } else {
-            result.filledMin = {std::min(result.filledMin.x, pos.x), std::min(result.filledMin.y, pos.y), std::min(result.filledMin.z, pos.z)};
-            result.filledMax = {std::max(result.filledMax.x, pos.x), std::max(result.filledMax.y, pos.y), std::max(result.filledMax.z, pos.z)};
-        }
-        ++result.voxelsFilled;
-        result.cubes.insert(cachedCoord);
-        work.push_back(pos);
+        return voxelAt(cube, pos) == targetSoid;
+    };
+    // in 2D only the two axes spanned by the viewport plane are walked; rows run along the first
+    std::vector<int> crossAxes;
+    if (options.threeDimensional || options.view != brush_t::view_t::zy) {
+        crossAxes.push_back(0);
+    }
+    if (options.threeDimensional || options.view != brush_t::view_t::xz) {
+        crossAxes.push_back(1);
+    }
+    if (options.threeDimensional || options.view != brush_t::view_t::xy) {
+        crossAxes.push_back(2);
+    }
+    const auto scanAxis = crossAxes.front();
+    crossAxes.erase(std::begin(crossAxes));
+    const auto moved = [&step](Coordinate pos, const int axis, const int steps){
+        (axis == 0 ? pos.x : axis == 1 ? pos.y : pos.z) += steps * (axis == 0 ? step.x : axis == 1 ? step.y : step.z);
+        return pos;
     };
 
     for (const auto & seed : seeds) {
-        if (seed.x < areaMin.x || seed.y < areaMin.y || seed.z < areaMin.z
-                || seed.x > areaMax.x || seed.y > areaMax.y || seed.z > areaMax.z) {
-            continue;
+        if (fillable(seed)) {
+            work.push_back(seed);
         }
-        claim(seed);
     }
-    if (!resuming && work.empty() && result.voxelsFilled == 0 && result.blockedAtBoundary == 0) {
+    if (!resuming && work.empty() && result.blockedAtBoundary == 0) {
         result.seedNotLoaded = seeds.size() == 1 && cubeAt(*std::begin(seeds)) == nullptr;
         coordCubesMarkChanged(result.cubes);
         return result;
@@ -670,34 +689,55 @@ FloodFillResult floodFillRun(const std::unordered_set<Coordinate> & seeds, std::
             result.hitCap = true;
             break;
         }
-        if (options.pauseAfterMs > 0 && (++popped & 0x3FFF) == 0
+        if (options.pauseAfterMs > 0 && (++popped & 0xFF) == 0
                 && std::chrono::steady_clock::now() - started > std::chrono::milliseconds(options.pauseAfterMs)) {
             result.paused = true;
             result.pendingWork = std::move(work);
             break;
         }
-        const auto pos = work.back();
+        const auto seed = work.back();
         work.pop_back();
-
-        const auto visit = [&](const Coordinate & next){
-            if (next.x < areaMin.x || next.y < areaMin.y || next.z < areaMin.z
-                    || next.x > areaMax.x || next.y > areaMax.y || next.z > areaMax.z) {
-                return;
+        // a run queued from two rows is filled from the first; and a resumed fill's blocks may be gone
+        if (!fillable(seed)) {
+            continue;
+        }
+        auto first = seed, last = seed;
+        for (auto next = moved(first, scanAxis, -1); fillable(next); next = moved(next, scanAxis, -1)) {
+            first = next;
+        }
+        for (auto next = moved(last, scanAxis, 1); fillable(next); next = moved(next, scanAxis, 1)) {
+            last = next;
+        }
+        if (result.voxelsFilled == 0) {
+            result.filledMin = first;
+            result.filledMax = last;
+        } else {
+            result.filledMin = {std::min(result.filledMin.x, first.x), std::min(result.filledMin.y, first.y), std::min(result.filledMin.z, first.z)};
+            result.filledMax = {std::max(result.filledMax.x, last.x), std::max(result.filledMax.y, last.y), std::max(result.filledMax.z, last.z)};
+        }
+        for (auto pos = first;; pos = moved(pos, scanAxis, 1)) {
+            voxelAt(cubeAt(pos), pos) = fillsoid;
+            result.cubes.insert(cachedCoord);
+            ++result.voxelsFilled;
+            if (pos == last) {
+                break;
             }
-            claim(next);
-        };
-        // in 2D only the two axes spanned by the viewport plane are walked
-        if (options.threeDimensional || options.view != brush_t::view_t::zy) {
-            visit({pos.x + step.x, pos.y, pos.z});
-            visit({pos.x - step.x, pos.y, pos.z});
         }
-        if (options.threeDimensional || options.view != brush_t::view_t::xz) {
-            visit({pos.x, pos.y + step.y, pos.z});
-            visit({pos.x, pos.y - step.y, pos.z});
-        }
-        if (options.threeDimensional || options.view != brush_t::view_t::xy) {
-            visit({pos.x, pos.y, pos.z + step.z});
-            visit({pos.x, pos.y, pos.z - step.z});
+        for (const auto axis : crossAxes) {
+            for (const int side : {-1, 1}) {
+                bool inRun = false;
+                for (auto pos = first;; pos = moved(pos, scanAxis, 1)) {
+                    const auto next = moved(pos, axis, side);
+                    const auto open = fillable(next);
+                    if (open && !inRun) {
+                        work.push_back(next);
+                    }
+                    inRun = open;
+                    if (pos == last) {
+                        break;
+                    }
+                }
+            }
         }
     }
 

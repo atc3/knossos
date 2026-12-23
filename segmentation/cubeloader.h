@@ -129,7 +129,7 @@ struct FloodFillResult {
     CubeCoordSet pendingCubes;          // non-resident cubes the fill wanted to enter
     std::unordered_set<Coordinate> deferred;// frontier voxels in those cubes, to resume from
     bool paused{false};                 // ran past pauseAfterMs; pendingWork resumes it
-    std::vector<Coordinate> pendingWork;// filled voxels whose neighbours were not yet visited
+    std::vector<Coordinate> pendingWork;// voxels found fillable and not yet filled from; see floodFillContinue()
 };
 
 // Fills from `seeds`, replacing `targetSoid` with `fillsoid`. Marks the written cubes.

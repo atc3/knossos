@@ -60,7 +60,7 @@ public:
     nodeListElement(const nodeListElement &) = delete;
     bool operator==(const nodeListElement & other) const;
 
-    QList<segmentListElement *> *getSegments();
+    QList<segmentListElement *> getSegments();
 };
 
 class segmentListElement {

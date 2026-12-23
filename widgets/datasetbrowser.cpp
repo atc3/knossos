@@ -31,27 +31,31 @@ DatasetBrowser::DatasetBrowser(QWidget * parent) : DialogVisibilityNotify(DATASE
     layout.addWidget(&listview);
     setLayout(&layout);
 
-    const auto path = dirModel.myComputer().toString();
-
-    dirModel.setRootPath(path);
-    dirModel.setFilter(QDir::NoDotAndDotDot | QDir::AllDirs);
-
-    treeview.setModel(&dirModel);
-    treeview.setRootIndex(dirModel.index(path));
-
-    QObject::connect(treeview.selectionModel(), &QItemSelectionModel::currentChanged, [this](auto index){
-        const auto path = dirModel.fileInfo(index).absoluteFilePath();
-        // recreate model because it displays directories if they they were root at one point
-        // https://bugreports.qt.io/browse/QTBUG-74471
-        fileModel = std::make_unique<QFileSystemModel>();
-        fileModel->setFilter(QDir::NoDotAndDotDot | QDir::Files);
-        fileModel->setNameFilterDisables(false);
-        fileModel->setNameFilters({"*.conf"});
-        listview.setModel(fileModel.get());
-        listview.setRootIndex(fileModel->setRootPath(path));
-    });
     QObject::connect(&listview, &QTreeView::doubleClicked, [this](auto index){
         const auto path = fileModel->fileInfo(index).absoluteFilePath();
         state->mainWindow->widgetContainer.datasetLoadWidget.loadDataset(boost::none, QUrl::fromLocalFile(path));
     });
+}
+
+void DatasetBrowser::showEvent(QShowEvent * event) {
+    if (!dirModel) {
+        dirModel = std::make_unique<QFileSystemModel>();
+        const auto path = dirModel->myComputer().toString();
+        dirModel->setRootPath(path);
+        dirModel->setFilter(QDir::NoDotAndDotDot | QDir::AllDirs);
+        treeview.setModel(dirModel.get());
+        treeview.setRootIndex(dirModel->index(path));
+        QObject::connect(treeview.selectionModel(), &QItemSelectionModel::currentChanged, this, [this](auto index){
+            const auto path = dirModel->fileInfo(index).absoluteFilePath();
+            // recreate model because it displays directories if they they were root at one point
+            // https://bugreports.qt.io/browse/QTBUG-74471
+            fileModel = std::make_unique<QFileSystemModel>();
+            fileModel->setFilter(QDir::NoDotAndDotDot | QDir::Files);
+            fileModel->setNameFilterDisables(false);
+            fileModel->setNameFilters({"*.conf"});
+            listview.setModel(fileModel.get());
+            listview.setRootIndex(fileModel->setRootPath(path));
+        });
+    }
+    DialogVisibilityNotify::showEvent(event);
 }

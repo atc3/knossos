@@ -90,8 +90,8 @@ QSet<nodeListElement *> shortestPath(nodeListElement & lhs, const nodeListElemen
             }
             return path;
         }
-        for (const auto & segment : *(node->getSegments())) {
-            auto * neighbor = (node == &segment->source) ? &segment->target : &segment->source;
+        for (auto & segment : node->segments) {
+            auto * neighbor = (node == &segment.source) ? &segment.target : &segment.source;
             if (explored.find(neighbor) == std::end(explored)) {
                 frontier.emplace(neighbor, cost + 1);
                 parentMap[neighbor] = node;
@@ -1579,10 +1579,10 @@ bool Skeletonizer::extractConnectedComponent(std::uint64_t nodeID) {
 
 boost::optional<nodeListElement &> Skeletonizer::unconnectedNode(nodeListElement & node) const {
     for (auto [id, nextNode] : skeletonState.nodesByNodeID) {
-        auto * segments = nextNode->getSegments();
-        if (nextNode == &node || segments->size() > 1) {
+        const auto degree = nextNode->segments.size();
+        if (nextNode == &node || degree > 1) {
             continue; // enough to look at degree 1 nodes
-        } else if (segments->size() == 0) {
+        } else if (degree == 0) {
             return *nextNode;
         }
         auto path = shortestPath(node, *nextNode);

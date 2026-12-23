@@ -60,9 +60,7 @@ enum class SplitOffColor {
 
 class Segmentation : public QObject {
 Q_OBJECT
-    friend void connectedComponent(const Coordinate & seed);
     friend void generateMeshesForSubobjectsOfSelectedObjects();
-    friend void verticalSplittingPlane(const Coordinate & seed);
     friend auto & objectFromId(const quint64 objId);
     friend void selectMeshesForObjects();
     friend class SegmentationObjectModel;
@@ -75,8 +73,6 @@ Q_OBJECT
 
     class Object;
     class SubObject {
-        friend void connectedComponent(const Coordinate & seed);
-        friend void verticalSplittingPlane(const Coordinate & seed);
         friend class SegmentationObjectModel;
         friend class Segmentation;
         friend class UndoStack;// saves and restores the id watermark
@@ -106,8 +102,6 @@ Q_OBJECT
     }
 
     class Object {
-        friend void connectedComponent(const Coordinate & seed);
-        friend void verticalSplittingPlane(const Coordinate & seed);
         friend class SegmentationObjectModel;
         friend class TouchedObjectModel;
         friend class SegmentationView;
