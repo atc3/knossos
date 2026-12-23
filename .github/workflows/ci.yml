@@ -31,6 +31,7 @@ jobs:
   tests:
     name: Unit tests
     runs-on: macos-15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -48,6 +49,7 @@ jobs:
   build:
     name: Build and smoke test
     runs-on: macos-15
+    timeout-minutes: 60  # a cold run, dependencies included, takes about 5
     steps:
       - uses: actions/checkout@v7
         with:
