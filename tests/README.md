@@ -341,6 +341,56 @@ c++ -std=c++17 -O2 -I .. -o /tmp/ir_test inventoryroute_test.cpp && /tmp/ir_test
 
 Exits non-zero on failure.
 
+## skeletonwatershed_test
+
+Exercises `segmentation/skeletonwatershed.h`, the skeleton watershed (neck cut), and
+`squaredEdt3d` in `segmentation/distancetransform.h`.
+- **3D distance transform:** checked against brute force on random volumes, including
+  anisotropic spacing. Isotropic values are exact integers.
+- **Invariants on 300 random objects:**
+  - labels land only on the object;
+  - no two pieces share a face;
+  - the parts left unchanged are exactly the components no seed reaches;
+  - pieces, cut and unreached voxels add up to the object.
+- **Binning:** `bin2` of a block grid; odd sizes round up; a cell is object if any voxel is,
+  and void only if all are.
+- **Where lines are drawn:** `line_nd` rounds half to even, so a line passing exactly between
+  two voxels lands on one or the other depending on where it is drawn. The offline script
+  draws each line relative to the start of its box, and `treeVoxels(tree, origin)` must do
+  the same:
+  - a real line with such ties changes when moved by one voxel;
+  - on 500 random trees, a tree moved by `o` and drawn from origin `o` gives its own line
+    moved by `o`.
+- **Against the Python function:** given a fixtures directory, every case must equal 3dem's
+  `skeleton_watershed()` voxel for voxel. There are 31 cases:
+  - dumbbells, one of them symmetric so the tie-break decides;
+  - an off-center neck between line seeds, a bead chain, and three pieces meeting;
+  - a seed line crossing background, and overlapping seeds;
+  - a part no seed reaches, and an object touching the box edge;
+  - a slab of uniform depth, and branching diagonal lines with a zero-length edge;
+  - 0 and 2 dilations;
+  - eight random objects;
+  - ten thin tubes seeded along their length.
+
+  Seven of the cases also run at half resolution. The thin tubes are there because the
+  thick shapes cannot tell where lines are drawn: a seed one voxel off does not move their
+  cut. Drawn from the wrong origin, four of the tube cases fail and every other case still
+  passes.
+
+The fixtures are generated, not committed. `skeletonwatershed_fixtures.py` runs 3dem's
+`san/skeleton_watershed.py` (PR #281 or later) on the synthetic cases. It stubs the heavy
+imports that function does not use (pyvista, tensorstore, h5py, fastremap, knossos_utils),
+so it needs only numpy, scipy and **scikit-image 0.25**. Older scikit-image floods in a
+different order and will not match.
+
+```bash
+python -I skeletonwatershed_fixtures.py <3dem>/san/skeleton_watershed.py /tmp/skelws_fixtures
+c++ -std=c++17 -O2 -I .. -o /tmp/skelws_test skeletonwatershed_test.cpp && /tmp/skelws_test /tmp/skelws_fixtures
+```
+
+Without the directory argument it runs only the checks that need no fixtures. Exits
+non-zero on failure.
+
 ## slicealign_test
 
 Exercises `segmentation/slicealign.h`, the best-overlap translation that shape interpolation

@@ -520,6 +520,16 @@ std::optional<uint64_t> Segmentation::objectIndexOfSubobject(const uint64_t subO
     return largestObjectContainingSubobject(it->second);
 }
 
+std::vector<std::uint64_t> Segmentation::subobjectIdsOfObject(const std::uint64_t objectIndex) const {
+    std::vector<std::uint64_t> ids;
+    if (objectIndex < objects.size()) {
+        for (const auto & sub : objects[objectIndex].subobjects) {
+            ids.push_back(sub.get().id);
+        }
+    }
+    return ids;
+}
+
 std::vector<std::uint64_t> Segmentation::selectedSubobjectIds(const bool fragmentsOnly) const {
     std::vector<std::uint64_t> ids;
     if (fragmentsOnly) {

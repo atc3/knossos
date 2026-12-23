@@ -363,6 +363,8 @@ public:
      * that one sets the object's location as a side effect, so using it merely to look
      * something up would overwrite wherever the user last painted. */
     std::optional<uint64_t> objectIndexOfSubobject(const uint64_t subObjectId) const;
+    // Every subobject id of the object at `objectIndex`; empty for an index out of range.
+    std::vector<std::uint64_t> subobjectIdsOfObject(std::uint64_t objectIndex) const;
     /* Every subobject id the selection covers, in a stable order.
      *
      * Paintera's distinction between "active fragments" and "active segments", which is a

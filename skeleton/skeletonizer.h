@@ -252,6 +252,9 @@ public:
 
     template<typename T>
     void setComment(T & elem, const QString & newContent);
+    /* Sets tree properties, removing those given a null QVariant. They are saved as attributes
+     * of the tree's <thing> element and read back as strings. Marks the annotation changed. */
+    void setTreeProperties(treeListElement & tree, const QVariantHash & changes);
 
     boost::optional<nodeListElement &> addNode(boost::optional<decltype(nodeListElement::nodeID)> nodeID, const float radius, const decltype(treeListElement::treeID) treeID, const Coordinate & position, const ViewportType VPtype, const int inMag, boost::optional<uint64_t> time, const bool respectLocks, const QHash<QString, QVariant> & properties = {});
 

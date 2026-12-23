@@ -49,11 +49,26 @@
 
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 class QWidget;
+
+/* Something outside the overlay that an operation changed along with its voxels — a tree's
+ * properties, an inventory row — and that undo has to put back with them, or the two drift
+ * apart: the voxels of a split undone while its trees still say "split".
+ *
+ * Holds the state it will restore. current() reads the same things as they are now, which
+ * is what the opposite stack needs to go the other way. */
+class UndoSide {
+public:
+    virtual ~UndoSide() = default;
+    virtual std::shared_ptr<const UndoSide> current() const = 0;
+    virtual void restore() const = 0;
+    virtual std::size_t bytes() const { return 0; }
+};
 
 struct UndoEntry {
     QString description;
@@ -75,6 +90,11 @@ struct UndoEntry {
      * the objects while the node went on claiming the fragment, so the node goes too. There
      * is no skeleton undo to put it back, so a step like this cannot be redone. */
     std::optional<std::uint64_t> placedNodeId;
+    /* Restored after the voxels and the graph, newest first, so where two cover the same
+     * thing the oldest — the state before the whole step — is what remains. */
+    std::vector<std::shared_ptr<const UndoSide>> sides;
+    // nonzero while a run is folding its steps into this one; see foldIntoBatch()
+    std::uint64_t batch{0};
     std::size_t bytes{0};
 };
 
@@ -120,6 +140,24 @@ public:
     // marks the open scope as the placement of this merge tracing node; see UndoEntry
     void notePlacedNode(const std::uint64_t nodeId) { if (depth != 0) { pending.placedNodeId = nodeId; } }
 
+    /* One history step for an operation over many objects, each written in its own scope.
+     *
+     * Each object gets its own UndoScope so that one whose write fails part-way can be
+     * rolled back alone (undoDiscarding()) without losing the ones before it. Once an
+     * object's step is in, this folds it into the run's step: cubes the run had already
+     * snapshotted keep their older snapshot, which is the state before the run. So the run
+     * is one step, and it can never push the user's own history out by itself.
+     *
+     * A fold that would take the step over the size ceiling (MAX_BYTES) is not done: a
+     * step over it is dropped outright, history and all. The new step starts a second
+     * batch instead, and the id returned is that batch's. Pass 0 to start the first. */
+    std::uint64_t foldIntoBatch(std::uint64_t batch, const QString & description);
+    // how many steps endScope() has pushed, to tell whether a scope left one
+    std::uint64_t pushCount() const { return pushes; }
+    // attaches to the newest step; see UndoSide
+    void addSide(std::shared_ptr<const UndoSide> side);
+    void renameNewest(const QString & description);
+
 signals:
     void changed();
 
@@ -144,6 +182,8 @@ private:
     std::uint64_t graphRevisionAtScopeStart{0};
     std::uint64_t mergeRevisionAtScopeStart{0};
     bool droppedBecauseTooLarge{false};
+    std::uint64_t pushes{0};
+    std::uint64_t lastBatch{0};
 };
 
 /* RAII scope. Nested scopes collapse into the outermost one, so a helper that opens its

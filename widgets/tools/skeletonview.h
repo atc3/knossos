@@ -24,6 +24,7 @@
 
 #include "widgets/Spoiler.h"
 #include "widgets/UserOrientableSplitter.h"
+#include "widgets/flowlayout.h"
 
 #include <QAbstractListModel>
 #include <QButtonGroup>
@@ -58,9 +59,11 @@ public:
 class TreeModel : public AbstractSkeletonModel<TreeModel> {
     Q_OBJECT
     friend class AbstractSkeletonModel<TreeModel>;
-    const std::vector<QString> header = {"ID", ""/*color*/, "Show", "#", "Comment", "Properties"};
-    const std::vector<Qt::ItemFlags> flagModifier = {Qt::ItemIsDropEnabled, {}, Qt::ItemIsUserCheckable, {}, Qt::ItemIsEditable, {}};
+    // Watershed is last so that no existing column's index moves
+    const std::vector<QString> header = {"ID", ""/*color*/, "Show", "#", "Comment", "Properties", "Watershed"};
+    const std::vector<Qt::ItemFlags> flagModifier = {Qt::ItemIsDropEnabled, {}, Qt::ItemIsUserCheckable, {}, Qt::ItemIsEditable, {}, {}};
 public:
+    static constexpr int WatershedColumn = 6;
     std::vector<std::reference_wrapper<class treeListElement>> cache;
     enum SynapseDisplayModes {
         Hide     = 0,
@@ -68,6 +71,14 @@ public:
         ShowOnly = 2
     };
     SynapseDisplayModes mode = SynapseDisplayModes::Hide;
+    // which trees to list by what the skeleton watershed did with them (skeletonwatershedrun.h)
+    enum WatershedFilter {
+        AnyStatus    = 0,
+        Split        = 1,
+        NotSplit     = 2,
+        ChangedSince = 3,// split, and its nodes have moved since
+    };
+    WatershedFilter watershedFilter = WatershedFilter::AnyStatus;
     bool hideEmpty{true};// trees without nodes: an empty new tree, or one whose nodes were all deleted
     virtual QVariant data(const QModelIndex & index, int role = Qt::DisplayRole) const override;
     virtual bool setData(const QModelIndex & index, const QVariant & value, int role = Qt::EditRole) override;
@@ -116,8 +127,18 @@ class SkeletonView : public QWidget {
 
     QWidget treeDummyWidget;
     QVBoxLayout treeLayout;
-    QHBoxLayout treeTopLayout;
+    FlowLayout treeTopLayout;// these two fold onto further lines in a narrow window
     QComboBox treeFilterCombo;
+    QComboBox treeWatershedFilterCombo;
+    // skeleton watershed: split the objects the trees lie on, one piece per tree
+    FlowLayout watershedLayout;
+    QPushButton watershedButton{tr("Watershed")};
+    QPushButton watershedAllButton{tr("Watershed all")};
+    QLabel watershedTagLabel{tr("Tag:")};
+    QLineEdit watershedTagEdit{"skelws"};
+    QLabel watershedDilationLabel{tr("Seed dilation:")};
+    QSpinBox watershedDilationSpin;
+    QLabel watershedStatusLabel;
     // tree comment filter
     QHBoxLayout treeCommentLayout;
     QLineEdit treeCommentFilter;
@@ -179,6 +200,7 @@ class SkeletonView : public QWidget {
     QPushButton disableCurrentLockingButton{tr("Disable current locking")};
 
     void exportSWC(const bool pixelSpace);
+    void runWatershed(bool all);
 public:
     /* Skeletons in the slice viewports, on or off — the same switch as Preferences ▸ Trees ▸
      * "In orthogonal viewports" and View ▸ Show Skeletons; MainWindow keeps the three in step.
