@@ -74,6 +74,37 @@ using DecompressionResult = std::tuple<bool, void*, QIODevice*>;
  * commit walks a planned set — passes them here, and the rest of the supercube is left
  * unfetched instead of downloaded for nothing. Eviction is unchanged. */
 using CubeFilter = std::shared_ptr<const std::unordered_set<CoordOfCube>>;
+/* The memory one layer's cubes are loaded into.
+ *
+ * Slots are allocated as cubes arrive, up to `capacity` (the M³ supercube), and recycled
+ * from then on. They used to be allocated, and zero-filled, all at once whenever a dataset
+ * was loaded: at the default M = 5, 125 × 16 MiB for a segmentation layer and 125 × 2 MiB
+ * for an image, resident from the first second. A 192³ crop has 8 cubes per layer, so 234
+ * of those 250 slots never held anything.
+ *
+ * Not zeroed, because nothing reads a slot before writing all of it: decompressCube()
+ * accepts only a complete cube, and the snappy restore and the empty-block fills write
+ * every byte. Most recently returned slots are handed out first, since they are the ones
+ * still in cache.
+ *
+ * A slot is either here (free) or in cube2Pointer, or being decompressed into; the pool
+ * owns them all. Worker thread only. */
+class SlotPool {
+    std::vector<std::unique_ptr<std::uint8_t[]>> owned;
+    std::vector<void *> freeList;
+    std::size_t slotBytes{0};
+    std::size_t capacity{0};
+public:
+    void configure(std::size_t bytesPerSlot, std::size_t maxSlots);// drops every slot
+    bool available() const { return !freeList.empty() || owned.size() < capacity; }
+    void * take();// a free slot, or a new one; its contents are undefined. available() first.
+    void give(void * slot) { freeList.emplace_back(slot); }
+    // gives back the memory of every free slot; called once everything has been unloaded
+    void releaseFree();
+    std::size_t allocatedCount() const { return owned.size(); }
+    std::size_t freeCount() const { return freeList.size(); }
+    std::size_t bytes() const { return owned.size() * slotBytes; }
+};
 class Worker : public QObject {
     Q_OBJECT
     friend class Loader::Controller;
@@ -93,8 +124,7 @@ private:
     std::vector<ptr<OpenWatcher>> solitaryConfinement;// disconnected worker threads that wait for IO
     std::vector<std::unordered_map<CoordOfCube, QNetworkReply*>> slotDownload;
     std::vector<std::unordered_map<CoordOfCube, DecompressionOperationPtr>> slotDecompression;
-    std::vector<std::list<std::vector<std::uint8_t>>> slotChunk;// slot ownership
-    std::vector<std::list<void *>> freeSlots;
+    std::vector<SlotPool> slotPool;// per layer
     int currentMaxMetric;
 
     std::atomic_bool isFinished{false};
@@ -107,7 +137,7 @@ private:
     void snappyCacheBackupRaw(const std::size_t layerId, const CoordOfCube &, const void * cube);
     void snappyCacheClear();
 
-    decltype(slotDecompression)::value_type::iterator finalizeDecompression(QFutureWatcher<DecompressionResult> & watcher, decltype(freeSlots)::value_type & freeSlots, decltype(slotDecompression)::value_type & decompressions, const CoordOfCube & cubeCoord);
+    decltype(slotDecompression)::value_type::iterator finalizeDecompression(QFutureWatcher<DecompressionResult> & watcher, SlotPool & pool, decltype(slotDecompression)::value_type & decompressions, const CoordOfCube & cubeCoord);
     void abortDownloadsFinishDecompression();
     template<typename Func>
     void abortDownloadsFinishDecompression(std::size_t, Func);
@@ -250,8 +280,9 @@ public:
      * clearing the annotation — saving writes the cubes out but keeps them, because this is
      * also what an evicted cube is re-hydrated from. */
     struct MemoryReport {
-        std::size_t slotsTotal{0}, slotsFree{0}, slotBytes{0};
+        std::size_t slotsTotal{0}, slotsFree{0}, slotBytes{0}, slotsCapacity{0};
         std::size_t snappyCubes{0}, snappyBytes{0};
+        std::size_t payloadBlocks{0}, payloadBytes{0};
     };
     MemoryReport memoryReport();
 

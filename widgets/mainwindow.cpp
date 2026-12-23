@@ -1052,24 +1052,30 @@ void MainWindow::createMenus() {
         box.setIcon(QMessageBox::Information);
         box.setText(tr("Memory held by KNOSSOS"));
         box.setInformativeText(tr(
-            "<b>Cube cache:</b> %1 across %2 slots, %3 free.<br/>"
-            "Fixed at startup from the field of view; it does not grow.<br/><br/>"
-            "<b>Modified cubes (unsaved annotation):</b> %4 in %5 cubes, %10 each.<br/>"
+            "<b>Cube cache:</b> %1 in %2 slots, %3 of them free.<br/>"
+            "Taken as blocks load, up to %4 slots (the field of view), and given back when "
+            "the magnification changes.<br/><br/>"
+            "<b>Downloaded blocks, compressed:</b> %5 for %6 blocks.<br/>"
+            "What the server sent, so that going back to a block costs a decompression "
+            "rather than a download. Capped in the dataset dialog.<br/><br/>"
+            "<b>Modified cubes (unsaved annotation):</b> %7 in %8 cubes, %9 each.<br/>"
             "One compressed copy of every cube touched since the annotation was opened. "
             "This is the number that grows all session. Saving writes them out but keeps "
             "them, because an evicted cube is restored from here — only opening or clearing "
             "an annotation releases them.<br/><br/>"
-            "<b>Undo history:</b> %6 across %7 step(s).<br/>"
-            "<b>Interpolation chain:</b> %8 across %9 key slice(s).")
-            .arg(size(loader.slotBytes)).arg(loader.slotsTotal).arg(loader.slotsFree)
+            "<b>Undo history:</b> %10 across %11 step(s).<br/>"
+            "<b>Interpolation chain:</b> %12 across %13 key slice(s), and %14 of distance maps "
+            "and cross-sections computed from them.")
+            .arg(size(loader.slotBytes)).arg(loader.slotsTotal).arg(loader.slotsFree).arg(loader.slotsCapacity)
+            .arg(size(loader.payloadBytes)).arg(loader.payloadBlocks)
             .arg(size(loader.snappyBytes)).arg(loader.snappyCubes)
-            .arg(size(UndoStack::singleton().totalBytes()))
-            .arg(UndoStack::singleton().undoEntries().size() + UndoStack::singleton().redoEntries().size())
-            .arg(size(si.saveState().bytes())).arg(si.sliceCount())
             // per-cube average: a cube is 16 MiB raw, so this says at a glance whether the
             // data is compressing well or barely at all, which is the difference between
             // this number being a nuisance and being the whole problem
-            .arg(size(loader.snappyCubes != 0 ? loader.snappyBytes / loader.snappyCubes : 0)));
+            .arg(size(loader.snappyCubes != 0 ? loader.snappyBytes / loader.snappyCubes : 0))
+            .arg(size(UndoStack::singleton().totalBytes()))
+            .arg(UndoStack::singleton().undoEntries().size() + UndoStack::singleton().redoEntries().size())
+            .arg(size(si.sliceBytes())).arg(si.sliceCount()).arg(size(si.cacheBytes())));
         box.exec();
     });
 
