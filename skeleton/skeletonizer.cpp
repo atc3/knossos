@@ -558,7 +558,7 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
                         // raised, not set: a dataset that declares its own max id (Dataset::maxId)
                         // has already been applied, and an annotation must not lower that floor
                         auto & seg = Segmentation::singleton();
-                        seg.setMaxId(std::max(seg.getMaxId(), attributes.value("maxId").toULongLong()));
+                        seg.setMaxId(std::max<std::uint64_t>(seg.getMaxId(), attributes.value("maxId").toULongLong()));
                     }
                     if (attributes.hasAttribute("brushRadius")) {
                         Segmentation::singleton().brush.setRadius(attributes.value("brushRadius").toDouble());
