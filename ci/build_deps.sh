@@ -1,14 +1,17 @@
 #!/bin/bash
-# Build the three KNOSSOS dependencies Homebrew has no Qt 5 build of, PythonQt, QtKeychain and
-# QuaZip, and install them into one prefix. Each is pinned to the commit KNOSSOS is built and
-# released with. CI caches the result; locally it is what ~/knossos-deps holds.
+# Build the three KNOSSOS dependencies that have no suitable Qt 5 package, PythonQt, QtKeychain
+# and QuaZip, and install them into one prefix. Each is pinned to the commit KNOSSOS is built
+# and released with. CI caches the result; locally it is what ~/knossos-deps holds.
 #
-#   ci/build_macos_deps.sh [prefix]          (default: ~/knossos-deps)
+#   ci/build_deps.sh [prefix]          (default: ~/knossos-deps)
 #
-# Needs Homebrew's qt@5, python@3.12, cmake and ninja. Configure KNOSSOS with
+# macOS: needs Homebrew's qt@5, python@3.12, cmake and ninja. Configure KNOSSOS with
 # -DCMAKE_PREFIX_PATH="$(brew --prefix qt@5);<prefix>"; ci/package_macos_dmg.sh calls the
-# prefix KNOSSOS_DEPS. Sources and build directories go to <prefix>/src, so a rerun only
-# rebuilds what changed. CMAKE_BUILD_PARALLEL_LEVEL limits the jobs (default: every core).
+# prefix KNOSSOS_DEPS.
+# Elsewhere: set QT_PREFIX and PYTHON_ROOT, e.g. both /usr on Ubuntu (see .github/workflows/ci.yml).
+#
+# Sources and build directories go to <prefix>/src, so a rerun only rebuilds what changed.
+# CMAKE_BUILD_PARALLEL_LEVEL limits the jobs (default: every core).
 set -euo pipefail
 PREFIX=${1:-$HOME/knossos-deps}
 QT=${QT_PREFIX:-$(brew --prefix qt@5)}

@@ -1,9 +1,13 @@
-# Build KNOSSOS on macOS, run the unit tests in tests/, and smoke-test the app.
+# Build KNOSSOS, run the unit tests in tests/, and smoke-test the app.
 #
-# The two jobs run side by side. The unit tests need only a compiler, snappy and toml11, so
-# they run on Linux: they report within minutes, check the tests build with GCC too, and do
-# not wait for a macOS runner, which GitHub is often short of. The macOS job runs them again
-# with the compiler releases are built with.
+# Every push and pull request gets the two Linux jobs, which GitHub picks up within seconds:
+# the unit tests, and a full build of the app with an offscreen smoke test. The macOS build,
+# the platform releases are made for, runs on pushes to master and when started by hand
+# (Actions > CI > Run workflow, on any branch). It is kept off pull requests because GitHub
+# is short of Apple Silicon runners: in December 2026 most macOS jobs here waited the full
+# 15 minutes and were cancelled as "not acquired", and GitHub's own note on them read "Due to
+# capacity constraints, jobs targeting macOS arm64 runners may experience longer queue
+# times." Intel macOS runners are no way round it: Homebrew no longer has bottles for them.
 name: CI
 
 on:
@@ -48,10 +52,84 @@ jobs:
         # skeletonwatershed_test runs without its fixtures, which come from the 3dem repository
         run: ci/run_tests.sh --toml11 "$RUNNER_TEMP/toml11/single_include"
 
+  linux:
+    name: Build and smoke test (Linux, GCC)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the build stamps `git describe` into the app
+
+      - name: Install dependencies
+        # Ubuntu's Qt 5.15, Python 3.12, Boost and snappy; QtKeychain and QuaZip are built
+        # below at the commits the releases use, so libsecret, zlib and bzip2 are for them
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends ninja-build pkg-config \
+              qtbase5-dev libqt5opengl5-dev qttools5-dev libglu1-mesa-dev python3-dev \
+              libboost-dev libsnappy-dev libsecret-1-dev zlib1g-dev libbz2-dev
+
+      - name: Dependency cache key
+        id: deps
+        run: echo "key=deps-${ImageOS:-linux}-${{ runner.arch }}-qt$(qmake -query QT_VERSION)-${{ hashFiles('ci/build_deps.sh') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore PythonQt, QtKeychain and QuaZip
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: ~/knossos-deps
+          key: ${{ steps.deps.outputs.key }}
+
+      - name: Build PythonQt, QtKeychain and QuaZip
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: QT_PREFIX=/usr PYTHON_ROOT=/usr ci/build_deps.sh ~/knossos-deps && rm -rf ~/knossos-deps/src
+
+      - name: Configure
+        run: |
+          cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_CXX_FLAGS=-Wno-deprecated-declarations \
+                -DCMAKE_PREFIX_PATH="$HOME/knossos-deps" \
+                -DPython_FIND_STRATEGY=LOCATION -DPython_ROOT_DIR=/usr
+
+      - name: Build
+        run: cmake --build build 2>&1 | tee build.log
+
+      - name: List compiler warnings
+        if: always()
+        run: |
+          touch build.log
+          grep -E "warning:" build.log | sed "s|$GITHUB_WORKSPACE/||" | sort -u > warnings.txt || true
+          n=$(wc -l < warnings.txt | tr -d ' ')
+          echo "$n distinct compiler warnings"
+          cat warnings.txt
+          {
+            echo "### Linux: $n distinct compiler warnings"
+            if [ "$n" -gt 0 ]; then echo '```'; cat warnings.txt; echo '```'; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test (knossos exit)
+        # as on macOS below: start, import from Python through PythonQt, quit after 5 s
+        run: |
+          mkdir -p "$RUNNER_TEMP/home"
+          HOME="$RUNNER_TEMP/home" QT_QPA_PLATFORM=offscreen timeout 120 build/knossos exit 2>&1 | tee smoke.log
+          if grep -q "Traceback" smoke.log; then echo "::error::Python raised during the smoke test"; exit 1; fi
+          grep -q "testing from PythonQt.QtGui import QPushButton" smoke.log || { echo "::error::the smoke test never reached its Python imports"; exit 1; }
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-logs
+          path: |
+            build.log
+            smoke.log
+          if-no-files-found: ignore
+
   build:
     name: Build, unit tests and smoke test (macOS)
-    # macOS 26, GitHub's current standard Apple Silicon image. The older images get less
-    # capacity: pinned to macos-15, five of seven jobs were never picked up (December 2026).
+    if: github.event_name != 'pull_request'  # see the top of this file
+    # macOS 26, GitHub's current standard Apple Silicon image
     runs-on: macos-26
     timeout-minutes: 60  # a cold run, dependencies included, takes about 5
     steps:
@@ -65,7 +143,7 @@ jobs:
       - name: Dependency cache key
         id: deps
         # ImageOS (e.g. macos26): dependencies built against one macOS release stay with it
-        run: echo "key=deps-${ImageOS:-macos}-${{ runner.arch }}-qt$(brew list --versions qt@5 | awk '{print $2}')-${{ hashFiles('ci/build_macos_deps.sh') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=deps-${ImageOS:-macos}-${{ runner.arch }}-qt$(brew list --versions qt@5 | awk '{print $2}')-${{ hashFiles('ci/build_deps.sh') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore PythonQt, QtKeychain and QuaZip
         id: cache
@@ -77,7 +155,7 @@ jobs:
       - name: Build PythonQt, QtKeychain and QuaZip
         if: steps.cache.outputs.cache-hit != 'true'
         # sources and build trees are not worth caching, only the installed prefix
-        run: ci/build_macos_deps.sh ~/knossos-deps && rm -rf ~/knossos-deps/src
+        run: ci/build_deps.sh ~/knossos-deps && rm -rf ~/knossos-deps/src
 
       - name: Configure
         run: |
@@ -101,7 +179,7 @@ jobs:
           echo "$n distinct compiler warnings"
           cat warnings.txt
           {
-            echo "### $n distinct compiler warnings"
+            echo "### macOS: $n distinct compiler warnings"
             if [ "$n" -gt 0 ]; then echo '```'; cat warnings.txt; echo '```'; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -126,7 +204,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: logs
+          name: macos-logs
           path: |
             build.log
             smoke.log
