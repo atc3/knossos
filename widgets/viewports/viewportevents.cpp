@@ -146,7 +146,7 @@ void segmentation_brush_work(const QMouseEvent *event, ViewportOrtho & vp) {
 
     if (Annotation::singleton().annotationMode.testFlag(AnnotationMode::ObjectMerge)) {
         merging(event, vp);
-    } else if (Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_Paint) || Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_OverPaint)) {//paint and erase
+    } else if (Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_Paint)) {//paint and erase
         if (event->modifiers().testFlag(Qt::AltModifier)) {
             merging(event, vp);
         } else {
@@ -813,7 +813,7 @@ void ViewportOrtho::handleMouseReleaseMiddle(const QMouseEvent *event) {
     if (!Annotation::singleton().outsideMovementArea(clickedCoordinate)) {
         EmitOnCtorDtor eocd(&SignalRelay::Signal_EventModel_handleMouseReleaseMiddle, state->signalRelay, clickedCoordinate, viewportType, event);
         const auto & mode = Annotation::singleton().annotationMode;
-        if (mode.testFlag(AnnotationMode::Mode_Paint) || mode.testFlag(AnnotationMode::Mode_OverPaint)) {
+        if (mode.testFlag(AnnotationMode::Mode_Paint)) {
             // Shift picks the 3D fill; plain middle click is the 2D one
             segmentation_flood_fill(clickedCoordinate, *this, event->modifiers().testFlag(Qt::ShiftModifier));
         }

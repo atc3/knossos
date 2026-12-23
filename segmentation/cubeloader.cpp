@@ -103,7 +103,6 @@ struct PaintGuard {
         case Segmentation::PaintTarget::OnlyBackground:
         case Segmentation::PaintTarget::BackgroundWithGap:// the gap itself is checked separately
             return voxel == background || voxel == value;
-        case Segmentation::PaintTarget::OnlyExisting: return voxel != background;
         case Segmentation::PaintTarget::Anything: break;
         }
         return true;
@@ -118,10 +117,7 @@ struct PaintGuard {
 
 PaintGuard currentPaintGuard() {
     const auto & seg = Segmentation::singleton();
-    // Mode_OverPaint has always meant "only over existing segmentation"; keep it winning
-    // over the toggle rather than having two settings disagree
-    const auto overPaint = Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_OverPaint);
-    return {overPaint ? Segmentation::PaintTarget::OnlyExisting : seg.paintTarget, seg.getBackgroundId()};
+    return {seg.paintTarget, seg.getBackgroundId()};
 }
 }
 
@@ -363,7 +359,7 @@ void writeVoxels(const Coordinate & centerPos, const uint64_t value, const brush
     //the brush differentiations were moved outside the core lambda which is called for every voxel
     CubeCoordSet cubeChangeSet;
     CubeCoordSet cubeChangeSetWholeCube;
-    if (Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_Paint) || Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_OverPaint)) {
+    if (Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_Paint)) {
         const auto region = getRegion(centerPos, brush);
         const auto guard = currentPaintGuard();
         // only built when the gap rule is on; it costs one read of the grown region
