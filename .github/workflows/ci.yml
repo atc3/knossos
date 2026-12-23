@@ -41,8 +41,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install snappy
-        run: sudo apt-get install -y --no-install-recommends libsnappy-dev
+      - name: Install snappy and numpy
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libsnappy-dev python3-numpy
 
       - name: Fetch toml11
         # the same branch the app's build fetches (CMakeLists.txt, FetchContent_Declare)
@@ -51,6 +53,10 @@ jobs:
       - name: Run every tests/*_test.cpp
         # skeletonwatershed_test runs without its fixtures, which come from the 3dem repository
         run: ci/run_tests.sh --toml11 "$RUNNER_TEMP/toml11/single_include"
+
+      - name: Check the segmentation palette
+        # segmentation.json against the script that generates it; see tests/README.md
+        run: python3 resources/color_palette/segmentation_palette.py --check
 
   linux:
     name: Build and smoke test (Linux, GCC)

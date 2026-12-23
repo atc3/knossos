@@ -7,7 +7,7 @@ computation and worth pinning down.
 
 `ci/run_tests.sh` builds and runs all of them, the way each section below describes, and
 fails if any does. CI runs it on every push and pull request
-(`.github/workflows/ci.yml`). A new `*_test.cpp` is picked up by its name; one that needs a
+(`.github/workflows/ci.yml`), along with the segmentation palette's `--check`. A new `*_test.cpp` is picked up by its name; one that needs a
 library also needs a line in the script's case statement.
 
 ```bash
