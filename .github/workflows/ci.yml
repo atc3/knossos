@@ -62,12 +62,14 @@ jobs:
           fetch-depth: 0  # the build stamps `git describe` into the app
 
       - name: Install dependencies
-        # Ubuntu's Qt 5.15, Python 3.12, Boost and snappy; QtKeychain and QuaZip are built
-        # below at the commits the releases use, so libsecret, zlib and bzip2 are for them
+        # Ubuntu's Qt 5.15, Python 3.12, Boost and snappy. PythonQt's QtAll wraps every Qt
+        # module in its list (extensions/PythonQt_QtAll/CMakeLists.txt), so all of those too.
+        # QtKeychain and QuaZip are built below; libsecret, zlib and bzip2 are for them.
         run: |
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends ninja-build pkg-config \
-              qtbase5-dev libqt5opengl5-dev qttools5-dev libglu1-mesa-dev python3-dev \
+              qtbase5-dev libqt5opengl5-dev qtdeclarative5-dev libqt5svg5-dev qttools5-dev \
+              qtmultimedia5-dev libqt5xmlpatterns5-dev libglu1-mesa-dev python3-dev \
               libboost-dev libsnappy-dev libsecret-1-dev zlib1g-dev libbz2-dev
 
       - name: Dependency cache key
