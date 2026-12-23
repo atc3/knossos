@@ -1,0 +1,123 @@
+# Build KNOSSOS on macOS, run the unit tests in tests/, and smoke-test the app.
+#
+# The two jobs run side by side: the unit tests need only a compiler and snappy, so they
+# report within minutes even when the app build is slow or broken.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+# a newer push to the same branch or PR cancels the run it replaces
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash  # with -eo pipefail, so a failing command in a pipe fails the step
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+
+jobs:
+  tests:
+    name: Unit tests
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install snappy
+        run: brew install snappy
+
+      - name: Fetch toml11
+        # the same branch the app's build fetches (CMakeLists.txt, FetchContent_Declare)
+        run: git clone --quiet --depth 1 --branch main https://github.com/ToruNiina/toml11.git "$RUNNER_TEMP/toml11"
+
+      - name: Run every tests/*_test.cpp
+        # skeletonwatershed_test runs without its fixtures, which come from the 3dem repository
+        run: ci/run_tests.sh --toml11 "$RUNNER_TEMP/toml11/single_include"
+
+  build:
+    name: Build and smoke test
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the build stamps `git describe` into the app
+
+      - name: Install Homebrew dependencies
+        run: brew install qt@5 python@3.12 boost snappy ninja
+
+      - name: Dependency cache key
+        id: deps
+        run: echo "key=deps-${{ runner.os }}-${{ runner.arch }}-qt$(brew list --versions qt@5 | awk '{print $2}')-${{ hashFiles('ci/build_macos_deps.sh') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore PythonQt, QtKeychain and QuaZip
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: ~/knossos-deps
+          key: ${{ steps.deps.outputs.key }}
+
+      - name: Build PythonQt, QtKeychain and QuaZip
+        if: steps.cache.outputs.cache-hit != 'true'
+        # sources and build trees are not worth caching, only the installed prefix
+        run: ci/build_macos_deps.sh ~/knossos-deps && rm -rf ~/knossos-deps/src
+
+      - name: Configure
+        run: |
+          cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_CXX_FLAGS=-Wno-deprecated-declarations \
+                -DCMAKE_PREFIX_PATH="$(brew --prefix qt@5);$HOME/knossos-deps" \
+                -DPython_FIND_STRATEGY=LOCATION -DPython_ROOT_DIR="$(brew --prefix python@3.12)"
+
+      - name: Build
+        run: cmake --build build 2>&1 | tee build.log
+
+      - name: List compiler warnings
+        if: always()
+        run: |
+          touch build.log
+          grep -E "warning:" build.log | sed "s|$GITHUB_WORKSPACE/||" | sort -u > warnings.txt || true
+          n=$(wc -l < warnings.txt | tr -d ' ')
+          echo "$n distinct compiler warnings"
+          cat warnings.txt
+          {
+            echo "### $n distinct compiler warnings"
+            if [ "$n" -gt 0 ]; then echo '```'; cat warnings.txt; echo '```'; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Link the dependency libraries into the app
+        # The app's rpath is its own Frameworks folder. A local build tree gets these links by
+        # hand; ci/package_macos_dmg.sh copies the real files instead.
+        run: |
+          mkdir -p build/knossos.app/Contents/Frameworks
+          ln -sf "$HOME"/knossos-deps/lib/*.dylib build/knossos.app/Contents/Frameworks/
+
+      - name: Smoke test (knossos exit)
+        # `exit` starts the app, imports from Python through PythonQt and quits after 5 s.
+        # Offscreen: a CI runner has no display to put a window on.
+        run: |
+          mkdir -p "$RUNNER_TEMP/home"
+          HOME="$RUNNER_TEMP/home" QT_QPA_PLATFORM=offscreen \
+              perl -e 'alarm 120; exec @ARGV' build/knossos.app/Contents/MacOS/knossos exit 2>&1 | tee smoke.log
+          if grep -q "Traceback" smoke.log; then echo "::error::Python raised during the smoke test"; exit 1; fi
+          grep -q "testing from PythonQt.QtGui import QPushButton" smoke.log || { echo "::error::the smoke test never reached its Python imports"; exit 1; }
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs
+          path: |
+            build.log
+            smoke.log
+          if-no-files-found: ignore
