@@ -6,10 +6,10 @@ Mesh::Mesh(treeListElement * tree, bool useTreeColor, GLenum render_mode) : corr
     }
 }
 
-#include "stateInfo.h"
-#include "widgets/mainwindow.h"
+#include <QOpenGLWidget>
 
 Mesh::~Mesh() {
-    // avoids (apparently inefficient) postponed deletion in the driver
-    state->mainWindow->viewport3D->makeCurrent();
+    if (glWidget != nullptr) {
+        glWidget->makeCurrent();// avoids (apparently inefficient) postponed deletion in the driver
+    }
 }
