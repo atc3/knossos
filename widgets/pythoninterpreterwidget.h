@@ -34,6 +34,7 @@ class PythonInterpreterWidget : public DialogVisibilityNotify {
     QLabel label;
 public:
     explicit PythonInterpreterWidget(QWidget * parent = nullptr);
+    void showEvent(QShowEvent * event) override;
     void loadSettings();
     void saveSettings();
     void startConsole();

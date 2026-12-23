@@ -104,6 +104,7 @@ class Scripting : public QObject {
 public:
     inline static QString initError;
     explicit Scripting();
+    bool ensureStarted();// starts Python if it has not been; false if it cannot be
     void runFile(const QString & filepath, bool runExistingFirst = false);
     void runFile(QIODevice & pyFile, const QString &filename, bool runExistingFirst = false);
     void addObject(const QString& name, QObject* object);
@@ -115,6 +116,7 @@ public:
     QMap<QString, QPair<QString, QString>> registeredPlugins;
     QVariant evalScript(const QString & script, int start);
 private:
+    enum class Start { NotYet, Running, Failed } start{Start::NotYet};
     boost::optional<QString> pluginOverwritePath;
     QStringList _customPathDirs;
     QString pluginDir;

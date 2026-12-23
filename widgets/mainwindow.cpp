@@ -2226,7 +2226,8 @@ void MainWindow::loadSettings() {
     widgetContainer.applyVisibility();
 
     if (state->viewerState->MeshPickingEnabled == false) {
-        warningDisabledFeaturesLabel.setPixmap(warnPixmap.scaled(24, 24));
+        // through QImage: QPixmap(file) would keep the 512 px original in the pixmap cache
+        warningDisabledFeaturesLabel.setPixmap(QPixmap::fromImage(QImage(":/resources/icons/warning_disabled_features.png").scaled(24, 24)));
         warningDisabledFeaturesLabel.setToolTip(tr("Mesh selection is disabled. \nIt requires an OpenGL version ≥ 3.0 Compatibility (not Core). \nYour version: %1").arg(reinterpret_cast<const char*>(::glGetString(GL_VERSION))));
         statusBar()->addPermanentWidget(&warningDisabledFeaturesLabel);
         if (widgetContainer.preferencesWidget.meshesTab.warnDisabledPickingCheck.isChecked()) {

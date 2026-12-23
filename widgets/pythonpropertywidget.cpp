@@ -130,7 +130,7 @@ void PythonPropertyWidget::loadSettings() {
     settings.endGroup();
 
     if (state->scripting != nullptr) {
-        state->scripting->initialize();
+        state->scripting->createDefaultPluginDir();// Python itself starts on first use
     }
 }
 
