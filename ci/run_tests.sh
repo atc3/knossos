@@ -10,7 +10,7 @@
 #               <build>/_deps/toml11-src/single_include. Without it that test is skipped.
 #   --fixtures  skeletonwatershed_test's generated fixtures (see tests/README.md). Without
 #               them it runs only the checks that need none.
-# snappy (segcode_test) comes from Homebrew.
+# snappy (segcode_test) comes from Homebrew on macOS and from the system elsewhere.
 cd "$(dirname "$0")/../tests" || exit 2
 toml11=""
 fixtures=""
@@ -21,7 +21,7 @@ while [ $# -gt 0 ]; do
         *) echo "unknown argument: $1" >&2; exit 2;;
     esac
 done
-brew=$(brew --prefix 2>/dev/null || echo /opt/homebrew)
+brew=$(brew --prefix 2>/dev/null)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 group() { [ -n "${GITHUB_ACTIONS:-}" ] && echo "::group::$1" || echo "== $1"; }
@@ -37,8 +37,11 @@ for src in *_test.cpp; do
     args=()
     case $name in
         segcode_test)
-            flags+=(-I "$brew/include")
-            libs+=(-L "$brew/lib" -lsnappy);;
+            if [ -n "$brew" ]; then
+                flags+=(-I "$brew/include")
+                libs+=(-L "$brew/lib")
+            fi
+            libs+=(-lsnappy);;
         datasetmaxid_test)
             if [ -z "$toml11" ]; then
                 skipped+=("$name (needs --toml11)")

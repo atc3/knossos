@@ -1,7 +1,9 @@
 # Build KNOSSOS on macOS, run the unit tests in tests/, and smoke-test the app.
 #
-# The two jobs run side by side: the unit tests need only a compiler and snappy, so they
-# report within minutes even when the app build is slow or broken.
+# The two jobs run side by side. The unit tests need only a compiler, snappy and toml11, so
+# they run on Linux: they report within minutes, check the tests build with GCC too, and do
+# not wait for a macOS runner, which GitHub is often short of. The macOS job runs them again
+# with the compiler releases are built with.
 name: CI
 
 on:
@@ -29,14 +31,14 @@ env:
 
 jobs:
   tests:
-    name: Unit tests
-    runs-on: macos-15
+    name: Unit tests (Linux, GCC)
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
       - name: Install snappy
-        run: brew install snappy
+        run: sudo apt-get install -y --no-install-recommends libsnappy-dev
 
       - name: Fetch toml11
         # the same branch the app's build fetches (CMakeLists.txt, FetchContent_Declare)
@@ -47,7 +49,7 @@ jobs:
         run: ci/run_tests.sh --toml11 "$RUNNER_TEMP/toml11/single_include"
 
   build:
-    name: Build and smoke test
+    name: Build, unit tests and smoke test (macOS)
     runs-on: macos-15
     timeout-minutes: 60  # a cold run, dependencies included, takes about 5
     steps:
@@ -83,6 +85,9 @@ jobs:
 
       - name: Build
         run: cmake --build build 2>&1 | tee build.log
+
+      - name: Run every tests/*_test.cpp
+        run: ci/run_tests.sh --toml11 build/_deps/toml11-src/single_include
 
       - name: List compiler warnings
         if: always()
