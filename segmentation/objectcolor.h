@@ -55,11 +55,20 @@
  * their smallest fragment. A detached key cannot be written that way, so the few objects
  * holding one are listed in a separate .k.zip entry and in each undo snapshot.
  *
- * ## The seed
+ * ## Neighbouring ids, and the seed
  *
- * Seed 0 is the palette as it always was, key mod palette size. Any other seed hashes the
- * key first, so stepping the seed re-deals every colour at once — including which pairs of
- * ids collide on the same colour, which a mere rotation of the palette would leave alone.
+ * A watershed or a split numbers the pieces it makes consecutively, and those pieces touch,
+ * so ids a few apart must not look alike. The overlay palette is ordered for that: entries
+ * up to three apart, counting around the end, are far apart in colour (see
+ * resources/color_palette/segmentation_palette.py). So every mapping here keeps consecutive
+ * ids on consecutive entries.
+ *
+ * Seed 0 is key mod palette size. Any other seed splits the ids into runs of palette size
+ * — 0–255, 256–511, … — and rotates each run by its own hashed offset. Stepping the seed
+ * then re-deals every colour at once, including which pairs of ids collide on the same
+ * colour (ids a palette size apart lie in different runs), which one rotation of the whole
+ * palette would leave alone. Within a run, neighbours stay neighbours; only the pair either
+ * side of a run boundary, one in palette size, lands on two unrelated entries.
  */
 
 #include <algorithm>
@@ -82,10 +91,12 @@ constexpr std::size_t paletteIndex(const std::uint64_t key, const std::uint64_t 
     if (paletteSize == 0) {
         return 0;
     }
+    const auto entry = static_cast<std::size_t>(key % paletteSize);
     if (seed == 0) {
-        return static_cast<std::size_t>(key % paletteSize);
+        return entry;
     }
-    return static_cast<std::size_t>(mix(key + seed * 0x9E3779B97F4A7C15ull) % paletteSize);
+    const auto offset = static_cast<std::size_t>(mix(key / paletteSize + seed * 0x9E3779B97F4A7C15ull) % paletteSize);
+    return (entry + offset) % paletteSize;
 }
 
 /* The colour key of an object whose fragments are `sorted` (ascending by id, as Object keeps

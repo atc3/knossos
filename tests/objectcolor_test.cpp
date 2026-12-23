@@ -70,6 +70,27 @@ int main() {
         }
         check(parted > 950, "ids that collide at seed 0 mostly stop colliding after a shuffle (" + std::to_string(parted) + " of 1000)");
 
+        /* The palette is ordered so that neighbouring entries look different, which helps only
+         * while neighbouring ids land on neighbouring entries: a watershed numbers its pieces
+         * consecutively. Every seed keeps that, except across a run boundary (one pair in 256). */
+        bool consecutive = true, rotation = true;
+        std::size_t boundaries = 0;
+        for (const std::uint64_t seed : {0ull, 1ull, 4ull, 9ull}) {
+            for (std::uint64_t key = 100000; key < 110000; ++key) {
+                const bool boundary = seed != 0 && (key + 1) % 256 == 0;
+                boundaries += boundary ? 1 : 0;
+                consecutive = consecutive && (boundary || paletteIndex(key + 1, seed, 256) == (paletteIndex(key, seed, 256) + 1) % 256);
+            }
+            std::vector<bool> used(256, false);
+            for (std::uint64_t key = 256 * 400; key < 256 * 401; ++key) {
+                used[paletteIndex(key, seed, 256)] = true;
+            }
+            rotation = rotation && std::all_of(std::begin(used), std::end(used), [](const bool u){ return u; });
+        }
+        check(consecutive, "consecutive ids take consecutive palette entries at every seed, except across the "
+              + std::to_string(boundaries) + " run boundaries");
+        check(rotation, "a run of 256 consecutive ids uses every palette entry once, at every seed");
+
         // roughly uniform use of the palette, so a shuffle does not crowd into a few colours
         std::vector<int> counts(256, 0);
         for (std::uint64_t key = 0; key < 256 * 200; ++key) {
