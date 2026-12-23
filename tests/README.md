@@ -191,6 +191,29 @@ treating the movement area's maximum as inclusive.
 c++ -std=c++17 -O2 -I .. -o /tmp/planarwrite_test planarwrite_test.cpp && /tmp/planarwrite_test
 ```
 
+## segcode_test
+
+Exercises `segmentation/segcode.h`, the 32-bit codes that segmentation voxels hold in memory
+in place of their 64-bit ids. Ids below `0xF0000000` must be their own code, and ids at or
+above it must go through the table: one code per id, stable, decoding exactly. That holds
+from the bottom of the escape range to `~0`. A code the table never issued decodes as 0
+rather than as heap garbage.
+
+Eight threads then encode 200,000 overlapping big ids in different orders. That crosses
+chunk boundaries in the table, and every thread must get the same code for every id, all
+of them distinct.
+
+A cube's worth of runs then goes through the conversions at the edges: small ids, escaped
+ids and 64-bit ids, at 128³ and at sizes that are not a multiple of snappy's block.
+`compressAsIds()` has to produce exactly the bytes `snappy::Compress()` makes of the ids
+themselves, because those bytes are what the cache of edited cubes holds and what
+`.k.zip` files contain. `uncompressIds()` has to give the codes back, and refuse a cube of
+the wrong length rather than write past the end. The 16-bit format's ids are covered too.
+
+```bash
+c++ -std=c++17 -O2 -I .. -I /opt/homebrew/include -L /opt/homebrew/lib -lsnappy -o /tmp/segcode_test segcode_test.cpp && /tmp/segcode_test
+```
+
 ## precomputed_test
 
 Exercises `segmentation/precomputed.h`, which reads a Neuroglancer precomputed
@@ -226,6 +249,9 @@ its cube voxel for voxel, that a chunk clipped at the far face lands in the cube
 the rest background rather than left over from before, and that a chunk the shard does not hold
 comes back *absent* while half a chunk comes back *corrupt*. The sweep counts those two
 differently, so confusing them would either hide damage or report it where there is none.
+The loader's slots hold 32-bit codes rather than ids, so it hands `chunkIntoCube()` a row
+writer of its own: one check decodes a chunk into a `uint32` cube through such a writer
+and requires every row to go through it, once each.
 
 ```bash
 c++ -std=c++17 -O2 -I .. -o /tmp/precomputed_test precomputed_test.cpp && /tmp/precomputed_test

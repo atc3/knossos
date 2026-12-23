@@ -326,6 +326,24 @@ int main() {
         check(cornerMatches, "and lands in the cube's corner");
         check(restIsBackground, "with the rest of the cube background, not left over from before");
 
+        {// the loader's slots hold 32-bit codes, so it passes a row writer of its own
+            std::vector<std::uint32_t> narrow(16 * 8 * 8, 77);
+            std::size_t rows = 0;
+            check(precomputed::chunkIntoCube(scale, 1, edgeAt, shard.data(), shard.size(), cubeShape, narrow.data(),
+                      [&rows](const std::uint64_t * ids, const std::size_t n, std::uint32_t * out){
+                          ++rows;
+                          for (std::size_t i = 0; i < n; ++i) out[i] = static_cast<std::uint32_t>(ids[i] ^ 0x5555);
+                      }) == precomputed::ChunkOutcome::Decoded, "a chunk decodes through the caller's row writer");
+            bool through = true;
+            for (int z = 0; z < 8; ++z) for (int y = 0; y < 8; ++y) for (int x = 0; x < 16; ++x) {
+                const bool inside = x < edgeExtent[0] && y < edgeExtent[1] && z < edgeExtent[2];
+                const auto want = inside ? static_cast<std::uint32_t>(edgeVoxels[idx(edgeExtent, x, y, z)] ^ 0x5555) : 0u;
+                through = through && narrow[(static_cast<std::size_t>(z) * 8 + y) * 16 + x] == want;
+            }
+            check(through, "every voxel of it goes through the writer, and the rest of the cube is Out{}");
+            check(rows == static_cast<std::size_t>(edgeExtent[1]) * edgeExtent[2], "one call a row");
+        }
+
         const std::uint64_t missingAt[3]{1, 0, 0};
         std::fill(std::begin(cube), std::end(cube), 77);
         check(precomputed::chunkIntoCube(scale, 1, missingAt, shard.data(), shard.size(), cubeShape, cube.data())

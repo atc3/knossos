@@ -41,6 +41,8 @@
 
 #include <vector>
 
+enum class SegCode : std::uint32_t;// a voxel of segmentation, see segmentation/segcode.h
+
 enum TreeDisplay {
     OnlySelected = 0x1,
     ShowIn3DVP = 0x2,
@@ -192,7 +194,7 @@ private:
     void dcSliceExtract(std::uint8_t * datacube, Coordinate cubePosInAbsPx, std::uint8_t * slice, std::uint16_t * raw, ViewportOrtho & vp, const std::size_t layerId, const boost::optional<decltype(Dataset::LayerRenderSettings::combineSlicesType)> combineType);
     void dcSliceExtract(std::uint8_t * datacube, floatCoordinate *currentPxInDc_float, std::uint8_t * slice, int s, int *t, const floatCoordinate & v2, const std::size_t layerId, float usedSizeInCubePixels);
 
-    void ocSliceExtract(std::uint64_t * datacube, Coordinate cubePosInAbsPx, std::uint8_t * slice, ViewportOrtho & vp, const std::size_t layerId);
+    void ocSliceExtract(const SegCode * datacube, Coordinate cubePosInAbsPx, std::uint8_t * slice, ViewportOrtho & vp, const std::size_t layerId);
 
     void calcLeftUpperTexAbsPx();
 

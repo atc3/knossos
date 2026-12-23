@@ -26,6 +26,7 @@
 #include "loader.h"
 #include "segmentation.h"
 #include "undostack.h"
+#include "segcode.h"
 #include "segmentationsplit.h"
 #include "stateInfo.h"
 
@@ -44,7 +45,8 @@ std::pair<bool, void *> getRawCube(const Coordinate & pos, const std::size_t lay
     return std::make_pair(rawcube != nullptr, rawcube);
 }
 
-template<typename T = std::uint64_t>
+// a segmentation cube holds a 32-bit code per voxel, see segcode.h; an image cube a byte
+template<typename T = SegCode>
 boost::multi_array_ref<T, 3> getCubeRef(void * const rawcube, const std::size_t layerIdx = Segmentation::singleton().layerId) {
     const auto cubeShape = Dataset::datasets[layerIdx].cubeShape;
     const auto dims = boost::extents[cubeShape.z][cubeShape.y][cubeShape.x];
@@ -58,10 +60,10 @@ std::optional<std::uint64_t> readLayerVoxel(const Coordinate & pos, const std::s
         return std::nullopt;
     }
     const auto inCube = pos.insideCube(Dataset::datasets[layerIdx].cubeShape, Dataset::datasets[layerIdx].scaleFactor);
-    const auto access = [&](auto arg){
-        return getCubeRef<decltype(arg)>(cubeIt.second, layerIdx)[inCube.z][inCube.y][inCube.x];
-    };
-    return Dataset::datasets[layerIdx].isOverlay() ? access(std::uint64_t{}) : access(std::uint8_t{});
+    if (Dataset::datasets[layerIdx].isOverlay()) {
+        return segcode::decode(getCubeRef<SegCode>(cubeIt.second, layerIdx)[inCube.z][inCube.y][inCube.x]);
+    }
+    return getCubeRef<std::uint8_t>(cubeIt.second, layerIdx)[inCube.z][inCube.y][inCube.x];
 }
 
 std::uint64_t readVoxel(const Coordinate & pos) {
@@ -78,7 +80,7 @@ bool writeVoxel(const Coordinate & pos, const uint64_t value, bool isMarkChanged
     }
     UndoStack::singleton().recordCube(Segmentation::singleton().layerId, pos.cube(Dataset::current().cubeShape, Dataset::current().scaleFactor), cubeIt.second);
     const auto inCube = pos.insideCube(Dataset::current().cubeShape, Dataset::current().scaleFactor);
-    getCubeRef<std::uint64_t>(cubeIt.second)[inCube.z][inCube.y][inCube.x] = value;
+    getCubeRef<SegCode>(cubeIt.second)[inCube.z][inCube.y][inCube.x] = segcode::encode(value);
     if (isMarkChanged) {
         Loader::Controller::singleton().markCubeAsModified(Segmentation::singleton().layerId, pos.cube(Dataset::current().cubeShape, Dataset::current().scaleFactor), Dataset::current().magnification);
     }
@@ -171,7 +173,7 @@ auto wholeCubes = [](const Coordinate & globalFirst, const Coordinate & globalLa
         auto rawcube = getRawCube(globalCoord);
         if (rawcube.first) {
             auto cubeRef = getCubeRef(rawcube.second);
-            std::fill(cubeRef.data(), cubeRef.data() + cubeRef.num_elements(), value);
+            std::fill(cubeRef.data(), cubeRef.data() + cubeRef.num_elements(), segcode::encode(value));
             cubeChangeSet.emplace(cubeCoord);
         } else {
             qCritical() << x << y << z << "cube missing for (complete) writeVoxels";
@@ -213,30 +215,31 @@ CubeCoordSet processRegion(const Coordinate & globalFirst, const Coordinate &  g
              * returned set is what callers hand to coordCubesMarkChanged(), and a cube
              * marked modified is copied, compressed and held in the loader's cache for the
              * rest of the session, because that cache *is* the unsaved annotation. The undo
-             * snapshot compresses a whole 16 MiB cube. Doing either on arrival meant every
+             * snapshot compresses a whole 8 MiB cube. Doing either on arrival meant every
              * operation whose bounding box is mostly empty — an interpolation commit over a
              * long chain, a hole fill, a plain read-back — paid both costs for cubes it
              * never touched, in time and for the whole session in memory.
              *
              * The snapshot has to predate the write, so it is taken at the first voxel that
-             * actually changes, with that voxel put back for the duration so what gets
-             * stored is still the pristine cube. The comparison it hangs off costs one
-             * register read against work already being done. */
+             * actually changes, before that voxel is stored. The visitor is handed the id
+             * rather than the voxel, which holds a code for it (segcode.h), and the code is
+             * only written back when the id changed. */
             bool cubeChanged{false};
             for (int z = localStart.z; z <= localEnd.z; ++z)
             for (int y = localStart.y; y <= localEnd.y; ++y)
             for (int x = localStart.x; x <= localEnd.x; ++x) {
                 const Coordinate globalFromVoxelCoord{globalCubeBegin + Dataset::current().scaleFactor.componentMul(Coordinate{x, y, z})};
                 const auto adjustedGlobalCoord = globalFromVoxelCoord.capped(globalFirst, globalLast + 1);// fit to region boundaries that don’t exactly match mag2+ voxel coords
-                auto & voxel = cubeRef[z][y][x];
-                const auto before = voxel;
+                auto & code = cubeRef[z][y][x];
+                const auto before = segcode::decode(code);
+                auto voxel = before;
                 func(voxel, adjustedGlobalCoord);
-                if (voxel != before && !cubeChanged) {
-                    cubeChanged = true;
-                    const auto written = voxel;
-                    voxel = before;// so the snapshot is of the cube as it was
-                    UndoStack::singleton().recordCube(Segmentation::singleton().layerId, cubeCoord, rawcube.second);
-                    voxel = written;
+                if (voxel != before) {
+                    if (!cubeChanged) {
+                        cubeChanged = true;
+                        UndoStack::singleton().recordCube(Segmentation::singleton().layerId, cubeCoord, rawcube.second);
+                    }
+                    code = segcode::encode(voxel);
                 }
             }
             if (cubeChanged) {
@@ -555,7 +558,7 @@ void * residentCubePointer(const std::size_t layerId, const CoordOfCube & cubeCo
 }
 
 std::size_t overlayCubeBytes(const std::size_t layerId) {
-    return OBJID_BYTES * static_cast<std::size_t>(Dataset::datasets[layerId].cubeShape.prod());
+    return sizeof(SegCode) * static_cast<std::size_t>(Dataset::datasets[layerId].cubeShape.prod());
 }
 
 std::pair<Coordinate, Coordinate> residentBoxAround(const Coordinate & pos) {
@@ -616,9 +619,12 @@ FloodFillResult floodFillRun(const std::unordered_set<Coordinate> & seeds, std::
         }
         return cachedCube;
     };
-    const auto voxelAt = [&](void * const cube, const Coordinate & pos) -> std::uint64_t & {
+    // compared and written as codes, which are one-to-one with ids (segcode.h)
+    const auto targetCode = segcode::encode(targetSoid);
+    const auto fillCode = segcode::encode(fillsoid);
+    const auto voxelAt = [&](void * const cube, const Coordinate & pos) -> SegCode & {
         const auto inCube = pos.insideCube(cubeShape, scaleFactor);
-        return getCubeRef<std::uint64_t>(cube, layerId)[inCube.z][inCube.y][inCube.x];
+        return getCubeRef<SegCode>(cube, layerId)[inCube.z][inCube.y][inCube.x];
     };
 
     /* Scanline fill: each item of `work` is a voxel found fillable and not yet filled from.
@@ -651,7 +657,7 @@ FloodFillResult floodFillRun(const std::unordered_set<Coordinate> & seeds, std::
             result.deferred.insert(pos);// a set: the same frontier voxel is reached from several sides
             return false;
         }
-        return voxelAt(cube, pos) == targetSoid;
+        return voxelAt(cube, pos) == targetCode;
     };
     // in 2D only the two axes spanned by the viewport plane are walked; rows run along the first
     std::vector<int> crossAxes;
@@ -716,7 +722,7 @@ FloodFillResult floodFillRun(const std::unordered_set<Coordinate> & seeds, std::
             result.filledMax = {std::max(result.filledMax.x, last.x), std::max(result.filledMax.y, last.y), std::max(result.filledMax.z, last.z)};
         }
         for (auto pos = first;; pos = moved(pos, scanAxis, 1)) {
-            voxelAt(cubeAt(pos), pos) = fillsoid;
+            voxelAt(cubeAt(pos), pos) = fillCode;
             result.cubes.insert(cachedCoord);
             ++result.voxelsFilled;
             if (pos == last) {

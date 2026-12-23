@@ -91,9 +91,10 @@ std::pair<CubeCoordSet, CubeCoordSet> regionCubeResidency(const Coordinate & glo
  * than by the movement area, which may be the whole dataset. */
 std::pair<Coordinate, Coordinate> residentBoxAround(const Coordinate & pos);
 
-// Raw pointer to a resident overlay cube, or nullptr — for snapshotting a cube whole.
+// Raw pointer to a resident overlay cube, or nullptr — for snapshotting a cube whole. It
+// holds a 32-bit code per voxel, not the id itself: see segcode.h.
 void * residentCubePointer(std::size_t layerId, const CoordOfCube &);
-// Uncompressed size of one overlay cube, in bytes.
+// Uncompressed size of one resident overlay cube, in bytes.
 std::size_t overlayCubeBytes(std::size_t layerId);
 
 // Replaces every occurrence of `from` with `to` in a region, returning how many voxels
