@@ -17,6 +17,7 @@
 
 #include <snappy.h>
 
+#include <algorithm>
 #include <unordered_map>
 
 template<typename T, typename U>
@@ -149,22 +150,36 @@ auto generateMeshForSubobjectID(const std::unordered_map<std::uint64_t, std::uin
         const auto cubeShape = Dataset::datasets[Segmentation::singleton().layerId].cubeShape;
         const std::size_t size = cubeShape.prod();
 
-        std::unordered_map<CoordOfCube, std::vector<std::uint64_t>> extractedCubes;// local lookup
-        auto extractedCubeForCoord = [&cubes, &extractedCubes, size](const auto & coord) -> auto & {
-            auto & cube = extractedCubes[coord];
-            if (cube.empty()) {
-                cube.resize(size);
-                auto findIt = cubes.find(coord);
-                if (findIt != std::end(cubes)) {
-                    if (!snappy::RawUncompress(findIt->second.c_str(), findIt->second.size(), reinterpret_cast<char *>(cube.data()))) {
-                        std::runtime_error("failed to extract snappy cube in generateMeshForSubobjectID");
-                    }
-                } else {
-                    std::fill(std::begin(cube), std::end(cube), 0);// dummy data for missing or broken cubes in snappy cache
-                }
+        /* One block decompressed at a time.
+         *
+         * This used to keep every block a task touched until the task ended: its own and up
+         * to 26 neighbours, 16 MiB each at 128³, with a missing neighbour zero-filled to full
+         * size as well. That is ~430 MiB a task, times the thread pool: meshing a fully
+         * edited 192³ crop took 1.5 GiB more than the session already held. Only the task's
+         * own block is needed whole. Of a neighbour, only the voxels on the seams are, and
+         * they are copied into the seam slabs straight away. A missing or unreadable block
+         * reads as 0, as before. */
+        const auto decompress = [&cubes, size](const CoordOfCube & coord, std::vector<std::uint64_t> & out) {
+            const auto it = cubes.find(coord);
+            if (it == std::end(cubes)) {
+                return false;
             }
-            return cube;
+            std::size_t length{0};
+            if (!snappy::GetUncompressedLength(it->second.c_str(), it->second.size(), &length) || length != size * sizeof(std::uint64_t)) {
+                qWarning() << "mesh generation: edited block" << coord << "is not a block of this dataset; meshed as empty";
+                return false;
+            }
+            out.resize(size);
+            if (!snappy::RawUncompress(it->second.c_str(), it->second.size(), reinterpret_cast<char *>(out.data()))) {
+                qWarning() << "mesh generation: edited block" << coord << "did not decompress; meshed as empty";
+                return false;
+            }
+            return true;
         };
+        std::vector<std::uint64_t> own;
+        if (!decompress(pair.first, own)) {
+            own.assign(size, 0);
+        }
 
         const auto scale = Dataset::current().scale;
         const auto inMagCoord = Coordinate{pair.first.x, pair.first.y, pair.first.z}.componentMul(cubeShape);
@@ -176,33 +191,61 @@ auto generateMeshForSubobjectID(const std::unordered_map<std::uint64_t, std::uin
         const std::array<double, 6> extent{{0, dims[0], 0, dims[1], 0, dims[2]}};
 
         if (Dataset::current().boundary.z != 1) {
-            marchingCubes(obj2points, obj2faces, obj2idCounter, extractedCubeForCoord(pair.first), soid2oid, origin, dims, spacing, extent);
+            marchingCubes(obj2points, obj2faces, obj2idCounter, own, soid2oid, origin, dims, spacing, extent);
         }
+        // the six seams: two voxels thick, one in this block and one in the neighbour
+        struct Seam {
+            std::array<double, 3> dims;
+            floatCoordinate unscaledOrigin;
+            Coordinate lo, hi;// global mag coordinates the seam covers, inclusive
+            std::vector<std::uint64_t> data;
+        };
+        std::array<Seam, 6> seams;
         for (std::size_t i = 0; i < 6; ++i) {
-            const std::array<double, 3> dims{{i < 2 ? 2.0 : cubeShape.x + 2, i % 4 < 2 ? cubeShape.y + 2 : 2.0, i < 4 ? cubeShape.z + 2 : 2.0}};
-            const floatCoordinate unscaledOrigin(inMagCoord + floatCoordinate(i == 1 ? cubeShape.x - 1 : -1, i == 3 ? cubeShape.y - 1 : -1, i == 5 ? cubeShape.z - 1 : -1));
-            const std::array<double, 6> extent{{0, dims[0], 0, dims[1], 0, dims[2]}};
-
-            std::vector<std::uint64_t> data(std::reduce(std::begin(dims), std::end(dims), 1.0, std::multiplies<>{}));
-
-            const auto rowSize = dims[0];
-            const auto sliceSize = rowSize * dims[1];
-            for (std::size_t z = 0; z < dims[2]; ++z) {
-                for (std::size_t y = 0; y < dims[1]; ++y) {
-                    for (std::size_t x = 0; x < dims[0]; ++x) {
-                        const Coordinate globalPos = unscaledOrigin + Coordinate(x, y, z);
-                        if (globalPos.x < 0 || globalPos.y < 0 || globalPos.z < 0) {
-                            continue;
-                        }
-                        const CoordOfCube coord(globalPos.x / cubeShape.x, globalPos.y / cubeShape.y, globalPos.z / cubeShape.z);
-                        const CoordInCube inCube(globalPos.x % cubeShape.x, globalPos.y % cubeShape.y, globalPos.z % cubeShape.z);
-                        auto & cube = extractedCubeForCoord(coord);
-                        data[z * sliceSize + y * rowSize + x] = boost::multi_array_ref<uint64_t, 3>(reinterpret_cast<std::uint64_t *>(cube.data()), boost::extents[cubeShape.z][cubeShape.y][cubeShape.x])[inCube.z][inCube.y][inCube.x];
-                    }
+            auto & seam = seams[i];
+            seam.dims = {{i < 2 ? 2.0 : cubeShape.x + 2, i % 4 < 2 ? cubeShape.y + 2 : 2.0, i < 4 ? cubeShape.z + 2 : 2.0}};
+            seam.unscaledOrigin = floatCoordinate(inMagCoord + floatCoordinate(i == 1 ? cubeShape.x - 1 : -1, i == 3 ? cubeShape.y - 1 : -1, i == 5 ? cubeShape.z - 1 : -1));
+            seam.lo = Coordinate(seam.unscaledOrigin);
+            seam.hi = seam.lo + Coordinate(seam.dims[0] - 1, seam.dims[1] - 1, seam.dims[2] - 1);
+            seam.data.assign(static_cast<std::size_t>(seam.dims[0] * seam.dims[1] * seam.dims[2]), 0);
+        }
+        // every block the seams reach into, each read once; nothing at negative coordinates
+        std::vector<CoordOfCube> sources;
+        for (const auto & seam : seams) {
+            for (int z = std::max(0, seam.lo.z) / cubeShape.z; z <= seam.hi.z / cubeShape.z; ++z)
+            for (int y = std::max(0, seam.lo.y) / cubeShape.y; y <= seam.hi.y / cubeShape.y; ++y)
+            for (int x = std::max(0, seam.lo.x) / cubeShape.x; x <= seam.hi.x / cubeShape.x; ++x) {
+                if (std::find(std::begin(sources), std::end(sources), CoordOfCube(x, y, z)) == std::end(sources)) {
+                    sources.emplace_back(x, y, z);
                 }
             }
-            const auto scaledOrigin = scale.componentMul(unscaledOrigin);
-            marchingCubes(obj2points, obj2faces, obj2idCounter, data, soid2oid, {{scaledOrigin.x, scaledOrigin.y, scaledOrigin.z}}, dims, spacing, extent);
+        }
+        std::vector<std::uint64_t> neighbour;
+        for (const auto & source : sources) {
+            const std::uint64_t * block = source == pair.first ? own.data() : decompress(source, neighbour) ? neighbour.data() : nullptr;
+            if (block == nullptr) {
+                continue;// stays 0
+            }
+            const Coordinate blockLo{source.x * cubeShape.x, source.y * cubeShape.y, source.z * cubeShape.z};
+            for (auto & seam : seams) {
+                const Coordinate a{std::max({seam.lo.x, blockLo.x, 0}), std::max({seam.lo.y, blockLo.y, 0}), std::max({seam.lo.z, blockLo.z, 0})};
+                const Coordinate b{std::min(seam.hi.x, blockLo.x + cubeShape.x - 1), std::min(seam.hi.y, blockLo.y + cubeShape.y - 1), std::min(seam.hi.z, blockLo.z + cubeShape.z - 1)};
+                const auto rowSize = static_cast<std::size_t>(seam.dims[0]);
+                const auto sliceSize = rowSize * static_cast<std::size_t>(seam.dims[1]);
+                for (int z = a.z; z <= b.z; ++z)
+                for (int y = a.y; y <= b.y; ++y)
+                for (int x = a.x; x <= b.x; ++x) {
+                    seam.data[(z - seam.lo.z) * sliceSize + (y - seam.lo.y) * rowSize + (x - seam.lo.x)]
+                        = block[(static_cast<std::size_t>(z - blockLo.z) * cubeShape.y + (y - blockLo.y)) * cubeShape.x + (x - blockLo.x)];
+                }
+            }
+        }
+        neighbour = {};
+        own = {};
+        for (const auto & seam : seams) {
+            const std::array<double, 6> extent{{0, seam.dims[0], 0, seam.dims[1], 0, seam.dims[2]}};
+            const auto scaledOrigin = scale.componentMul(seam.unscaledOrigin);
+            marchingCubes(obj2points, obj2faces, obj2idCounter, seam.data, soid2oid, {{scaledOrigin.x, scaledOrigin.y, scaledOrigin.z}}, seam.dims, spacing, extent);
         }
     };
     std::string s;
