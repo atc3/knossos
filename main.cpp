@@ -51,6 +51,7 @@
 #include <iostream>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 
@@ -190,8 +191,16 @@ int main(int argc, char * argv[]) { boost::leaf::try_handle_all([argc, &argv]() 
     }) != end;
 #endif
     QTextCodec::setCodecForLocale(QTextCodec::codecForName("UTF-8"));
+    /* `knossos exit` is the smoke test, run over and over during development while you work in
+     * other apps, so it must stay behind them. MainWindow shows without activating for it, but
+     * Qt itself brings an app launched from a terminal to the front once it has started, unless
+     * this is set; and the splash, never dismissed here, would cover the screen while it is. */
+    const bool smokeTest = argc == 2 && std::string(argv[1]) == "exit";
+    if (smokeTest) {
+        qputenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1");
+    }
     QApplication app(argc, argv);
-    if (argc == 2 && std::string(argv[1]) == "exit") {
+    if (smokeTest) {
         QTimer::singleShot(5000, &app, [](){
             if (::state->scripting) {
                 qDebug() << QDir::currentPath();
@@ -216,7 +225,10 @@ int main(int argc, char * argv[]) { boost::leaf::try_handle_all([argc, &argv]() 
     }
 #endif
 #ifdef NDEBUG
-    Splash splash(qApp->primaryScreen()->devicePixelRatio() == 1.0 ? ":/resources/splash.png" : ":/resources/splash@2x.png");
+    std::optional<Splash> splash;
+    if (!smokeTest) {
+        splash.emplace(qApp->primaryScreen()->devicePixelRatio() == 1.0 ? ":/resources/splash.png" : ":/resources/splash@2x.png");
+    }
 #endif
     qRegisterMetaType<std::string>();
     qRegisterMetaType<Loader::Worker::SnappySet>("Loader::Worker::SnappySet");
@@ -245,11 +257,11 @@ int main(int argc, char * argv[]) { boost::leaf::try_handle_all([argc, &argv]() 
         state.mainWindow->loadSettings();// load settings after viewer and window are accessible through state and viewer
         state.mainWindow->widgetContainer.datasetLoadWidget.loadDataset();// load last used dataset or show
         viewer.timer.start(0);
-        if (!(argc == 2 && std::string(argv[1]) == "exit")) {
 #ifdef NDEBUG
-            splash.finish(state.mainWindow);
-#endif
+        if (splash) {
+            splash->finish(state.mainWindow);
         }
+#endif
     });
     // ensure killed QNAM’s before QNetwork deinitializes
     std::unique_ptr<Loader::Controller> loader_deleter{&Loader::Controller::singleton()};

@@ -283,6 +283,9 @@ void TreeModel::recreate() {
     beginResetModel();
     cache.clear();
     for (auto && tree : state->skeletonState->trees) {
+        if (hideEmpty && tree.nodes.empty()) {
+            continue;
+        }
         const auto split = watershedStatusOf(tree) == skelwsprop::Done;
         const bool watershedOk = watershedFilter == WatershedFilter::AnyStatus
                 || (watershedFilter == WatershedFilter::Split && split)
@@ -489,10 +492,14 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
 
     treeCommentLayout.addWidget(&treeCommentFilter);
     treeCommentLayout.addWidget(&treeRegex);
+    treeCommentLayout.addWidget(&hideEmptyTreesCheck);// here rather than above, which is the row that sets how narrow the window can get
     showSkeletonsCheck.setChecked(true);
     showSkeletonsCheck.setToolTip(tr("Show skeletons in the slice viewports (%1).\n"
                                      "Hidden skeletons cannot be clicked either, so painting goes through them.")
                                   .arg(QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_T).toString(QKeySequence::NativeText)));
+    hideEmptyTreesCheck.setChecked(treeModel.hideEmpty);
+    hideEmptyTreesCheck.setToolTip(tr("Leave trees without nodes out of the list: a new tree before its first node,\n"
+                                      "or one whose nodes were all deleted."));
     treeTopLayout.addWidget(&treeFilterCombo);
     treeTopLayout.addWidget(&treeWatershedFilterCombo);
     treeTopLayout.addStretch();
@@ -615,6 +622,10 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
         treeModel.mode = static_cast<TreeModel::SynapseDisplayModes>(index);
         treeRecreate();
     });
+    QObject::connect(&hideEmptyTreesCheck, &QCheckBox::toggled, [this](const bool checked) {
+        treeModel.hideEmpty = checked;
+        treeRecreate();
+    });
 
     QObject::connect(&treeWatershedFilterCombo, static_cast<void(QComboBox::*)(int)>(&QComboBox::currentIndexChanged), [this](const int index) {
         treeModel.watershedFilter = static_cast<TreeModel::WatershedFilter>(index);
@@ -695,12 +706,22 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
         });
         return static_cast<int>(std::distance(std::cbegin(nodeModel.cache), it));
     };
-    QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::nodeAddedSignal, nodeRecreate);
+    QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::nodeAddedSignal, [this](const nodeListElement & node){
+        if (treeModel.hideEmpty && node.correspondingTree->nodes.size() == 1) {
+            treeRecreate();// its tree was left out while it was empty
+        }
+        nodeRecreate();
+    });
     QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::nodeChangedSignal, [this, nodeIndex](const auto & node){
         const auto index = nodeIndex(node);
         nodeModel.dataChanged(nodeModel.index(index, 0), nodeModel.index(index, nodeModel.columnCount() - 1));
     });
-    QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::nodeRemovedSignal, nodeRecreate);
+    QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::nodeRemovedSignal, [this](){
+        if (treeModel.hideEmpty && std::any_of(std::cbegin(treeModel.cache), std::cend(treeModel.cache), [](const auto & tree){ return tree.get().nodes.empty(); })) {
+            treeRecreate();// that was the last node of its tree
+        }
+        nodeRecreate();
+    });
     QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::jumpedToNodeSignal, [this, nodeIndex](const auto & node){
         const auto modelIndex = nodeSortAndCommentFilterProxy.mapFromSource(nodeModel.index(nodeIndex(node), 0));
         if (modelIndex.isValid()) {
