@@ -95,7 +95,8 @@ jobs:
                 -DPython_FIND_STRATEGY=LOCATION -DPython_ROOT_DIR=/usr
 
       - name: Build
-        run: cmake --build build 2>&1 | tee build.log
+        # -k 0: keep going past a failed file, so one run reports every error
+        run: cmake --build build -- -k 0 2>&1 | tee build.log
 
       - name: List compiler warnings
         if: always()
@@ -167,7 +168,7 @@ jobs:
                 -DPython_FIND_STRATEGY=LOCATION -DPython_ROOT_DIR="$(brew --prefix python@3.12)"
 
       - name: Build
-        run: cmake --build build 2>&1 | tee build.log
+        run: cmake --build build -- -k 0 2>&1 | tee build.log
 
       - name: Run every tests/*_test.cpp
         run: ci/run_tests.sh --toml11 build/_deps/toml11-src/single_include
