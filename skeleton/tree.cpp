@@ -28,25 +28,11 @@
 
 treeListElement::treeListElement(const decltype(treeID) id, const decltype(PropertyQuery::properties) & properties) : PropertyQuery{properties}, treeID{id} {}
 
-QList<nodeListElement *> *treeListElement::getNodes() {
-    QList<nodeListElement *> * nodes = new QList<nodeListElement *>();
-
-    for (auto & node : this->nodes) {
-        nodes->append(&node);
+QList<nodeListElement *> treeListElement::getNodes() {
+    QList<nodeListElement *> list;
+    list.reserve(static_cast<int>(nodes.size()));
+    for (auto & node : nodes) {
+        list.append(&node);
     }
-
-    return nodes;
-}
-
-QList<segmentListElement *> *treeListElement::getSegments() {
-    QList<segmentListElement *> *complete_segments = new QList<segmentListElement *>();
-
-    for(auto & node : nodes) {
-        for(auto & segment : node.segments) {
-            if(!complete_segments->contains(&segment)) {
-                complete_segments->append(&segment);
-            }
-        }
-    }
-    return complete_segments;
+    return list;
 }

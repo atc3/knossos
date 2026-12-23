@@ -38,7 +38,7 @@ public:
 public slots:
     QColor color(treeListElement *self);
     nodeListElement *first_node(treeListElement *self);
-    QList<nodeListElement *> *nodes(treeListElement *self);
+    QList<nodeListElement *> nodes(treeListElement *self);
     quint64 tree_id(treeListElement *self);
     QString comment(treeListElement *self);
     static QString static_Tree_help();

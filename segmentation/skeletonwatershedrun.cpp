@@ -62,8 +62,8 @@ namespace {
 
 /* Above this many voxels in the region, an object is split at half resolution, as the offline
  * script does above its BIG_BOX_VOXELS (3e8 there, sized for a 16 GB cluster job). The split
- * holds about 10 bytes a voxel — the grid, the labels, the depth — plus the flood's heap, so
- * this is roughly a 700 MB ceiling, which a laptop can spare for a moment. */
+ * holds 6 bytes a voxel — the labels and the depth — plus the flood's heap, so this is
+ * roughly a 400 MB ceiling, which a laptop can spare for a moment. */
 constexpr std::size_t BIG_BOX_VOXELS = 60'000'000;
 // apply_knossos_skeleton_splits.py's BOX_PAD: its box is the object's grown by this
 constexpr int OFFLINE_BOX_PAD = 32;
@@ -1011,7 +1011,14 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         }
         std::atomic<bool> stop{false};
         skelws::Result result;
-        auto future = QtConcurrent::run([&result, &grid, &trees, params, &stop](){ result = skelws::split(grid, trees, params, &stop); });
+        // the split takes the grid over: from here on result.labels, of the same shape, is all there is of it
+        const auto cell = [&dims](const int x, const int y, const int z){
+            return (static_cast<std::size_t>(z) * dims[1] + y) * dims[0] + x;
+        };
+        const auto inGrid = [&dims](const skelws::Voxel & v){
+            return v[0] >= 0 && v[1] >= 0 && v[2] >= 0 && v[0] < dims[0] && v[1] < dims[1] && v[2] < dims[2];
+        };
+        auto future = QtConcurrent::run([&result, &grid, &trees, params, &stop](){ result = skelws::split(std::move(grid), trees, params, &stop); });
         while (!future.isFinished()) {
             QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 30);
             if (progress.wasCanceled()) {
@@ -1052,13 +1059,12 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
             if (f[0] < 0 || f[1] < 0 || f[2] < 0 || f[0] >= fullDims[0] || f[1] >= fullDims[1] || f[2] >= fullDims[2]) {
                 return std::nullopt;
             }
-            const auto i = grid.at(f[0] / scale, f[1] / scale, f[2] / scale);
-            if (binned ? !fullMask[fullIndex(f)] : grid.state[i] != skelws::Object) {
+            if (binned && !fullMask[fullIndex(f)]) {
                 return std::nullopt;
             }
-            const auto label = result.labels[i];
+            const auto label = result.labels[cell(f[0] / scale, f[1] / scale, f[2] / scale)];
             if (label == 0) {
-                return std::nullopt;// a part no seed reached keeps its id
+                return std::nullopt;// not the object, or a part no seed reached: it keeps its id
             }
             if (label == skelws::CUT) {
                 return vol.background;
@@ -1129,7 +1135,7 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
                 if (t->labels[i] && g.ids.count(*t->labels[i]) != 0) {
                     const int w[3]{t->pos[i].x / vol.step[0], t->pos[i].y / vol.step[1], t->pos[i].z / vol.step[2]};
                     const auto v = place(w);
-                    if (grid.inside(v[0], v[1], v[2]) && result.labels[grid.at(v[0], v[1], v[2])] == k) {
+                    if (inGrid(v) && result.labels[cell(v[0], v[1], v[2])] == k) {
                         r.rep[0] = t->pos[i].x;
                         r.rep[1] = t->pos[i].y;
                         r.rep[2] = t->pos[i].z;

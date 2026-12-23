@@ -42,7 +42,7 @@ QColor TreeListDecorator::color(treeListElement *self) {
     return self->color;
 }
 
-QList<nodeListElement *> *TreeListDecorator::nodes(treeListElement *self) {
+QList<nodeListElement *> TreeListDecorator::nodes(treeListElement *self) {
     return self->getNodes();
 }
 

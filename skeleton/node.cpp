@@ -32,10 +32,11 @@ bool nodeListElement::operator==(const nodeListElement & other) const {
     return nodeID == other.nodeID;
 }
 
-QList<segmentListElement *> *nodeListElement::getSegments() {
-    QList<segmentListElement *> * segmentList = new QList<segmentListElement *>();
+QList<segmentListElement *> nodeListElement::getSegments() {
+    QList<segmentListElement *> list;
+    list.reserve(static_cast<int>(segments.size()));
     for (auto & segment : segments) {
-        segmentList->append(&segment);
+        list.append(&segment);
     }
-    return segmentList;
+    return list;
 }

@@ -35,8 +35,11 @@ class DatasetBrowser : public DialogVisibilityNotify {
     QTreeView treeview;
     QListView listview;
     QHBoxLayout layout;
-    QFileSystemModel dirModel;
+    // made when the browser is first shown: each QFileSystemModel starts a thread of its own
+    std::unique_ptr<QFileSystemModel> dirModel;
     std::unique_ptr<QFileSystemModel> fileModel;
+protected:
+    void showEvent(QShowEvent * event) override;
 public:
     DatasetBrowser(class QWidget * parent);
 };
