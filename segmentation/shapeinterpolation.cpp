@@ -577,7 +577,23 @@ std::size_t ShapeInterpolation::cacheBytes() const {
 }
 
 ShapeInterpolation::State ShapeInterpolation::saveState() const {
-    return {started, wasEdited, view, axis, uAxisIdx, vAxisIdx, step, magIndex, layerId, soid, slices};
+    State state{started, wasEdited, view, axis, uAxisIdx, vAxisIdx, step, magIndex, layerId, soid, {}};
+    std::map<int, std::weak_ptr<const SISlice>> saved;
+    for (const auto & [depth, slice] : slices) {
+        std::shared_ptr<const SISlice> shared;
+        if (const auto it = savedSlices.find(depth); it != std::end(savedSlices)) {
+            if (auto previous = it->second.lock(); previous && siSameSlice(*previous, slice)) {
+                shared = std::move(previous);
+            }
+        }
+        if (!shared) {
+            shared = std::make_shared<const SISlice>(slice);
+        }
+        saved.emplace(depth, shared);
+        state.slices.emplace(depth, std::move(shared));
+    }
+    savedSlices = std::move(saved);
+    return state;
 }
 
 void ShapeInterpolation::restoreState(const State & state) {
@@ -591,7 +607,12 @@ void ShapeInterpolation::restoreState(const State & state) {
     magIndex = state.magIndex;
     layerId = state.layerId;
     soid = state.soid;
-    slices = state.slices;
+    slices.clear();
+    savedSlices.clear();
+    for (const auto & [depth, shared] : state.slices) {
+        slices.emplace(depth, *shared);
+        savedSlices.emplace(depth, shared);// the live slice is now this one again
+    }
     interpolants.clear();
     previewValid = false;
     invalidateCrossSections();

@@ -95,6 +95,9 @@ struct UndoEntry {
     std::vector<std::shared_ptr<const UndoSide>> sides;
     // nonzero while a run is folding its steps into this one; see foldIntoBatch()
     std::uint64_t batch{0};
+    std::size_t ownBytes{0};// cube snapshots, graph and sides: what this step holds alone
+    /* What dropping this step frees: ownBytes, plus the key slices of shapeInterpolation
+     * that no step dropped after it shares. Kept current by UndoStack::enforceBudget(). */
     std::size_t bytes{0};
 };
 
@@ -115,8 +118,8 @@ public:
 
     /* How many steps are kept, undo and redo each. Set from the History window and
      * remembered across launches. The step count is the limit you normally meet; under it
-     * there is also a ceiling on memory (MAX_BYTES in undostack.cpp), which evicts the
-     * oldest steps whatever the count when a few very large ones fill it. Lowering the
+     * there is also a ceiling on memory (MAX_TOTAL_BYTES in undostack.cpp), which evicts
+     * the oldest steps whatever the count when a few very large ones fill it. Lowering the
      * count drops the oldest steps straight away. */
     static constexpr std::size_t DEFAULT_MAX_STEPS = 30;
     static constexpr std::size_t MAX_STEPS_LIMIT = 500;
@@ -148,8 +151,8 @@ public:
      * snapshotted keep their older snapshot, which is the state before the run. So the run
      * is one step, and it can never push the user's own history out by itself.
      *
-     * A fold that would take the step over the size ceiling (MAX_BYTES) is not done: a
-     * step over it is dropped outright, history and all. The new step starts a second
+     * A fold that would take the step over the size ceiling (MAX_STEP_BYTES) is not done:
+     * a step over it is dropped outright, history and all. The new step starts a second
      * batch instead, and the id returned is that batch's. Pass 0 to start the first. */
     std::uint64_t foldIntoBatch(std::uint64_t batch, const QString & description);
     // how many steps endScope() has pushed, to tell whether a scope left one
@@ -174,6 +177,8 @@ private:
     // Charge an entry for everything it retains, not only its compressed cubes.
     static void accountForEntry(UndoEntry &);
     void enforceBudget();
+    // sets every entry's `bytes`, charging each shared key slice to one entry only
+    void chargeSharedSlices();
 
     std::deque<UndoEntry> past, future;
     UndoEntry pending;

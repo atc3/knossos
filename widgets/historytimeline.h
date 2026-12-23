@@ -29,6 +29,8 @@
  * as "the wrong edit got undone", which is not a thing to discover by hand. */
 
 #include <cstddef>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 /* The history list runs newest-first: the redo entries (furthest-ahead first), then the
@@ -61,4 +63,27 @@ inline std::size_t entriesToEvict(const std::vector<std::size_t> & entryBytes, c
         --remaining;
     }
     return evicted;
+}
+
+/* What dropping each holder frees, when holders share items and are dropped in order.
+ *
+ * `holdings[i]` lists holder i's items as (identity, bytes); holders are given in the
+ * order they are dropped, first dropped first. An item is freed only with the last holder
+ * that has it, so that holder is charged for it and the earlier ones are not. The charges
+ * add up to the bytes of the distinct items, which is what the holders retain together.
+ *
+ * Undo steps share their unchanged shape-interpolation key slices this way. Charging each
+ * step for every slice it can see counted a slice once per step that shares it. */
+template<typename Id>
+std::vector<std::size_t> chargeToLastHolder(const std::vector<std::vector<std::pair<Id, std::size_t>>> & holdings) {
+    std::vector<std::size_t> charged(holdings.size(), 0);
+    std::unordered_set<Id> seen;
+    for (std::size_t i = holdings.size(); i-- > 0;) {
+        for (const auto & [id, bytes] : holdings[i]) {
+            if (seen.insert(id).second) {
+                charged[i] += bytes;
+            }
+        }
+    }
+    return charged;
 }
