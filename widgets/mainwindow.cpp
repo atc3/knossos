@@ -740,7 +740,7 @@ void MainWindow::createMenus() {
         QSettings{}.setValue(DATASET_WIDGET + '/' + DATASET_FRESH_SINCE, now);
         state->viewer->updateDatasetMag(0);// unloads every block and loads them again
         statusBar()->showMessage(tr("Reloading the dataset from the server. Blocks you painted keep your edits; "
-                                    "rescan the object inventory if objects changed."), 10000);
+                                    "scan the object inventory again if objects changed."), 10000);
     })->setToolTip(tr("Drop the blocks in memory and fetch them again, bypassing Google Cloud Storage's edge cache. "
                       "For when the files on the server changed. Painted blocks keep your edits."));
     {

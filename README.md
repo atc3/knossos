@@ -38,7 +38,9 @@ A new **Segmentation Shape Interpolation** mode, natively and on the scale of wh
 
 ### Object inventory
 An **Inventory** tab in the annotation window lists every object in the segmentation layer with a position, so existing annotations can be found rather than hunted for.
-- Built by a slow background scan at a coarse magnification, on its own thread, yielding to normal block loading. Progress and an ETA show in the tab and the status bar. Scans are cached on disk and resume where they stopped.
+- Built by a slow background scan at a coarse magnification, on its own thread, yielding to normal block loading. Progress and an ETA show in the tab and the status bar.
+- One **Scan** button lists the objects as this annotation has them: blocks the annotation has painted, unsaved painting included, are read from the annotation in place of the stored ones. Where the dataset stores no segmentation that can be swept, it lists what the annotation painted. Each Scan starts from scratch.
+- The same button pauses and resumes a scan. Scans are cached on disk, and one that stopped partway resumes in a later session too, unless the painting changed since: painting, undo, or opening or clearing an annotation marks the list out of date, and Scan then starts over. To start an unchanged scan over, pick another detail level.
 - **. / ,** jump to the next / previous object from any mode. The list is in scan order and only ever grows, so repeated presses walk it once. Filter by size, hide objects already annotated or visited.
 - **Route** column: sort by it to walk the list loading as few blocks as possible — nearest-first, or a sweep along a Hilbert curve when the dataset is bigger than the memory cache, whichever is cheaper. While you look at one object the next two are downloaded in the background. **Re-route** plans it again over the objects shown now, from where you are — after narrowing the filter, or with “hide visited” on to pick up where you left off.
 - **ID range** filter: the two boxes after “hide visited” show only ids from A to B, inclusive; leave one empty for no bound on that side.
