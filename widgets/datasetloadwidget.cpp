@@ -759,7 +759,7 @@ bool DatasetLoadWidget::loadDataset(QString data, const boost::optional<bool> lo
         state->viewer->setPosition({Dataset::current().boundary / 2});
     }
     state->viewer->applyTextureFilterSetting(state->viewerState->textureFilter);// set filter for all layers
-    state->viewer->datasetColorAdjustmentsChanged();// set range delta and bias for all layers
+    state->viewer->datasetColorAdjustmentsChanged();// each image layer gets its saved window, or the default
     state->viewer->updateDatasetMag();// clear vps and notify loader
     Annotation::singleton().authenticatedByConf = path.url().endsWith(".auth.conf");
     if (Annotation::singleton().embeddedDataset && QUrl{Annotation::singleton().embeddedDataset.value()} != path) {

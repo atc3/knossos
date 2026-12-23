@@ -64,6 +64,11 @@ struct viewportTexture {
     //Handles for OpenGl
     std::vector<GLTexture2D> texHandle;
     std::vector<std::vector<std::uint8_t>> texData;
+    /* The data values behind texData, one per texel and in the same layout, before the
+     * layer's brightness/contrast window is applied; intensitywindow::NO_DATA where no cube
+     * was loaded or beyond the dataset's edge. Only image (non-segmentation) layers. The Layers
+     * panel's histogram reads it. */
+    std::vector<std::vector<std::uint16_t>> rawData;
     //The absPx coordinate of the upper left corner of the texture actually stored in *texture
     floatCoordinate leftUpperPxInAbsPx;
     GLsizei size;

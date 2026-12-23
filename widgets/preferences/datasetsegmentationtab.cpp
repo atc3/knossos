@@ -36,13 +36,8 @@
 DatasetAndSegmentationTab::DatasetAndSegmentationTab(QWidget *parent) : QWidget(parent) {
     datasetLinearFilteringCheckBox.setToolTip("Sets linear filtering for all non overlay layers \nand resets to nearest filtering for all overlay layers.");
 
-    biasSpinBox.setRange(0, 255);
-    biasSlider.setRange(0, 255);
-
-    rangeDeltaSlider.setRange(-255, 255);
-    rangeDeltaSlider.setTickInterval(255);
-    rangeDeltaSlider.setTickPosition(QSlider::TicksBothSides);
-    rangeDeltaSpinBox.setRange(-255, 255);
+    defaultContrastNote.setWordWrap(true);
+    defaultContrastNote.setEnabled(false);// greyed, as a hint
 
     createPaintObjectCheck.setToolTip(tr("If there is no Object selected, \nautomatically create a fresh Object \nwhose Subobject ID is used for painting."));
     overlayGroup.setCheckable(true);
@@ -64,8 +59,8 @@ DatasetAndSegmentationTab::DatasetAndSegmentationTab(QWidget *parent) : QWidget(
     int row = 0;
     datasetLayout.addWidget(&datasetLinearFilteringCheckBox, row++, 0, 1, 2);
     datasetLayout.addWidget(&useOwnDatasetColorsCheckBox, row, 0); datasetLayout.addWidget(&useOwnDatasetColorsButton, row++, 1, Qt::AlignLeft);
-    datasetLayout.addWidget(&biasLabel, row, 0); datasetLayout.addWidget(&biasSlider, row, 1); datasetLayout.addWidget(&biasSpinBox, row++, 2);
-    datasetLayout.addWidget(&rangeDeltaLabel, row, 0); datasetLayout.addWidget(&rangeDeltaSlider, row, 1); datasetLayout.addWidget(&rangeDeltaSpinBox, row++, 2);
+    datasetLayout.addWidget(&defaultContrastLabel, row, 0, Qt::AlignTop); datasetLayout.addWidget(&defaultContrastWidget, row++, 1, 1, 2);
+    datasetLayout.addWidget(&defaultContrastNote, row++, 1, 1, 2);
     datasetLayout.setAlignment(Qt::AlignTop);
     datasetGroup.setLayout(&datasetLayout);
     // segmentation
@@ -102,25 +97,26 @@ DatasetAndSegmentationTab::DatasetAndSegmentationTab(QWidget *parent) : QWidget(
         }
     });
     QObject::connect(&useOwnDatasetColorsButton, &QPushButton::clicked, [this](){ useOwnDatasetColorsButtonClicked(); });
-    QObject::connect(&biasSlider, &QSlider::valueChanged, [this](const int value) {
-        state->viewerState->luminanceBias = static_cast<double>(value) / biasSpinBox.maximum();
-        biasSpinBox.setValue(value);
-        state->viewer->datasetColorAdjustmentsChanged();
+    // its histogram, for the auto buttons: the first image layer of the dataset on screen
+    defaultContrastWidget.setHistogramSource([]{
+        for (std::size_t layer{0}; layer < Dataset::datasets.size(); ++layer) {
+            if (!Dataset::datasets[layer].isOverlay()) {
+                return state->viewer->visibleHistogram(layer);
+            }
+        }
+        return intensitywindow::Histogram{};
     });
-    QObject::connect(&biasSpinBox, static_cast<void(QSpinBox::*)(int)>(&QSpinBox::valueChanged), [this](const int value) {
-        state->viewerState->luminanceBias = static_cast<double>(value) / biasSlider.maximum();
-        biasSlider.setValue(value);
-        state->viewer->datasetColorAdjustmentsChanged();
+    QObject::connect(&defaultContrastWidget, &IntensityWindowWidget::windowChanged, [](const double black, const double white) {
+        state->viewer->setDefaultWindow({black, white});
+        QSettings settings;// right away, as a layer's own window is
+        settings.beginGroup(PREFERENCES_WIDGET);
+        settings.setValue(DEFAULT_CONTRAST_BLACK, black);
+        settings.setValue(DEFAULT_CONTRAST_WHITE, white);
     });
-    QObject::connect(&rangeDeltaSlider, &QSlider::valueChanged, [this](const int value) {
-        state->viewerState->luminanceRangeDelta = static_cast<double>(value) / rangeDeltaSpinBox.maximum();
-        rangeDeltaSpinBox.setValue(value);
-        state->viewer->datasetColorAdjustmentsChanged();
-    });
-    QObject::connect(&rangeDeltaSpinBox, static_cast<void(QSpinBox::*)(int)>(&QSpinBox::valueChanged), [this](const int value) {
-        state->viewerState->luminanceRangeDelta = static_cast<double>(value) / rangeDeltaSlider.maximum();
-        rangeDeltaSlider.setValue(value);
-        state->viewer->datasetColorAdjustmentsChanged();
+    QObject::connect(state->viewer, &Viewer::layerRenderSettingsChanged, this, [this]{
+        const bool lookupTable = state->viewerState->datasetColortableOn;
+        defaultContrastWidget.setEnabled(!lookupTable);
+        defaultContrastWidget.setToolTip(lookupTable ? tr("The dataset colors loaded above replace the contrast window") : QString{});
     });
 
     QObject::connect(&createPaintObjectCheck, &QCheckBox::toggled, [](bool state){
@@ -214,8 +210,11 @@ void DatasetAndSegmentationTab::saveSettings() const {
     QSettings settings;
     settings.beginGroup(PREFERENCES_WIDGET);
     settings.setValue(DATASET_LINEAR_FILTERING, datasetLinearFilteringCheckBox.isChecked());
-    settings.setValue(BIAS, biasSpinBox.value());
-    settings.setValue(RANGE_DELTA, rangeDeltaSpinBox.value());
+    const auto defaultWindow = defaultContrastWidget.window();
+    settings.setValue(DEFAULT_CONTRAST_BLACK, defaultWindow.black);
+    settings.setValue(DEFAULT_CONTRAST_WHITE, defaultWindow.white);
+    settings.remove(BIAS);// carried over into the default contrast by loadSettings
+    settings.remove(RANGE_DELTA);
     settings.setValue(SEGMENTATION_CREATE_PAINT_OBJECT, createPaintObjectCheck.isChecked());
     settings.setValue(SEGMENTATION_OVERLAY_ALPHA, segmentationOverlaySlider.value());
     settings.setValue(SEGMENTATITION_HIGHLIGHT_BORDER, segmentationBorderHighlight.isChecked());
@@ -235,10 +234,12 @@ void DatasetAndSegmentationTab::loadSettings() {
     // again, load the path-string first, before populating the checkbox
     useOwnDatasetColorsCheckBox.setChecked(settings.value(DATASET_LUT_FILE_USED, false).toBool());
     useOwnDatasetColorsCheckBox.clicked(useOwnDatasetColorsCheckBox.isChecked());
-    biasSpinBox.setValue(settings.value(BIAS, 0).toInt());
-    biasSpinBox.valueChanged(biasSpinBox.value());
-    rangeDeltaSpinBox.setValue(settings.value(RANGE_DELTA, 255).toInt());
-    rangeDeltaSpinBox.valueChanged(rangeDeltaSpinBox.value());
+    // the old bias and range delta sliders (0…255, -255…255) carry over as the first default
+    const auto defaultWindow = settings.contains(DEFAULT_CONTRAST_BLACK) && settings.contains(DEFAULT_CONTRAST_WHITE)
+            ? intensitywindow::Window{settings.value(DEFAULT_CONTRAST_BLACK).toDouble(), settings.value(DEFAULT_CONTRAST_WHITE).toDouble()}
+            : intensitywindow::fromRenderSettings(settings.value(BIAS, 0).toInt() / 255.0, settings.value(RANGE_DELTA, 255).toInt() / 255.0);
+    defaultContrastWidget.setWindow(defaultWindow);
+    state->viewer->setDefaultWindow(defaultWindow);
     createPaintObjectCheck.setChecked(settings.value(SEGMENTATION_CREATE_PAINT_OBJECT, Segmentation::singleton().createPaintObject).toBool());
     segmentationOverlaySlider.setValue(settings.value(SEGMENTATION_OVERLAY_ALPHA, 37).toInt());
     segmentationOverlaySlider.valueChanged(segmentationOverlaySlider.value());

@@ -407,6 +407,26 @@ lines key slices up with.
 c++ -std=c++17 -O2 -I .. -o /tmp/slicealign_test slicealign_test.cpp && /tmp/slicealign_test
 ```
 
+## intensitywindow_test
+
+Exercises `widgets/intensitywindow.h`, the brightness/contrast window of the Layers panel.
+- **Render settings:** a window converts to the renderer's bias and range delta and back
+  exactly. Fed to a copy of the renderer's own formula (`datasetAdjustment` in `viewer.cpp`),
+  every window, inverted or not, shows its black point black and its white point white,
+  clips outside, and is monotonic in between. A zero-width window does not divide by zero.
+- **Percentiles:** min–max, 1–99% and 5–95% agree with a sort over 2000 random histograms.
+  Empty histograms give nothing, a flat image widens to one value, and the auto buttons keep
+  an inverted window inverted.
+- **Histogram of the screen:** counting a rectangle of a viewport's raw-value buffer, which is
+  laid out in cube-sized blocks like the texture, agrees with counting the same rectangle of
+  a plain image. This covers rectangles reaching past the texture, and skips no-data texels.
+
+```bash
+c++ -std=c++17 -O2 -I .. -o /tmp/intensitywindow_test intensitywindow_test.cpp && /tmp/intensitywindow_test
+```
+
+Exits non-zero on failure.
+
 ## objectcolor_test
 
 Exercises `segmentation/objectcolor.h`, which decides the palette color of an object or a bare
@@ -418,7 +438,8 @@ fragment.
   it was selected; the key survives while its fragment is present and falls back to the
   smallest when it is split off; the binary search agrees with a set lookup on random objects.
 - **Splitting the key off:** an object keeps a key whose fragment has left it (merge tracing's
-  first node deleted), and the piece taken away always gets a different, deterministic color.
+  first node deleted), and `distinctKey`, used when the piece taken away should look different
+  (a manual unmerge), always gives it a different, deterministic color.
 - **Merging:** the merge origin keeps its color when a lower-numbered fragment joins it.
 - **Save and reload:** writing the key first and loading the way `mergelistLoad` does gives back
   the same fragments and the same key over 500 random objects; old sorted mergelists load keyed
@@ -429,3 +450,19 @@ c++ -std=c++17 -O2 -I .. -o /tmp/objectcolor_test objectcolor_test.cpp && /tmp/o
 ```
 
 Exits non-zero on failure.
+
+## segmentation palette
+
+Not a C++ test. `resources/color_palette/segmentation.json`, the segmentation overlay
+palette, is generated from `default.json` by `resources/color_palette/segmentation_palette.py`.
+That script replaces each color within CIEDE2000 25 of white, at its own index, with a
+saturated mid-lightness color. `--check` fails if any of these hold:
+- A committed color is within that distance of white.
+- An index other than the near-white ones changed.
+- The file differs from what the script produces.
+
+```bash
+python3 ../resources/color_palette/segmentation_palette.py --check
+```
+
+Needs numpy.

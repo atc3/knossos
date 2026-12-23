@@ -72,19 +72,22 @@ void Skeletonizer::updateSubobjectCountFromProperty(nodeListElement & node) {
     });
 }
 
-void decrementSubobjectCount(nodeListElement & node, const Coordinate & oldPos, const uint64_t oldSubobjectId) {
+void decrementSubobjectCount(nodeListElement & node, const Coordinate & oldPos, const uint64_t oldSubobjectId, const SplitOffColor splitOffColor = SplitOffColor::Distinct) {
     if (--node.correspondingTree->subobjectCount[oldSubobjectId] == 0) {
         node.correspondingTree->subobjectCount.remove(oldSubobjectId);
 
         Segmentation::singleton().selectObjectFromSubObject(oldSubobjectId, oldPos);
-        Segmentation::singleton().unmergeSelectedObjects(oldPos);
+        Segmentation::singleton().unmergeSelectedObjects(oldPos, splitOffColor);
     }
 }
 
 void Skeletonizer::unsetSubobjectOfHybridNode(nodeListElement & node) {
     ifsoproperty(node, [&](const uint64_t oldSubobjectId){
         selectObjectForNode(node);
-        decrementSubobjectCount(node, node.position, oldSubobjectId);
+        /* The fragment of a deleted node keeps the traced object's colour, so deleting a node
+         * changes nothing on screen. Deleting the whole tree undoes the trace instead: its
+         * fragments go back to their own colours. */
+        decrementSubobjectCount(node, node.position, oldSubobjectId, deletingTree ? SplitOffColor::Own : SplitOffColor::Kept);
     });
 }
 
