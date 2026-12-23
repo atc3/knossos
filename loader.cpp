@@ -775,8 +775,9 @@ QNetworkReply * Loader::Worker::takePrefetch(const std::size_t layerId, const Co
  * Only the server payloads are fetched and only into the payload cache, which is bounded
  * by its budget, so prefetching cannot grow memory past what the user set. The blocks are
  * the same window a move to each centre makes resident (DcoiFromPos), at the magnification
- * loaded now. Anything resident, held, being loaded or edited is skipped; so are layers
- * read from disk or through a POST API, whose requests do not fit this path. */
+ * loaded now. Anything resident, held, being loaded or edited is skipped; so are hidden
+ * layers, and layers read from disk or through a POST API, whose requests do not fit this
+ * path. */
 void Loader::Worker::prefetch(const std::vector<Coordinate> centres) {
     prefetchCentres = centres;
     startPrefetches();
@@ -804,7 +805,9 @@ void Loader::Worker::startPrefetches() {
             for (int y = lo.y; y <= hi.y; ++y) {
                 for (int z = lo.z; z <= hi.z; ++z) {
                     for (std::size_t layerId = 0; layerId < datasets.size(); ++layerId) {
-                        wanted.insert({layerId, loaderMagnification, {x, y, z}});
+                        if (datasets[layerId].loadingEnabled) {// a hidden layer is not loaded, so not fetched ahead either
+                            wanted.insert({layerId, loaderMagnification, {x, y, z}});
+                        }
                     }
                 }
             }

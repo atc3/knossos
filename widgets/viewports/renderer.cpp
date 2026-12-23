@@ -813,7 +813,10 @@ void ViewportOrtho::renderViewport(const RenderOptions &options) {
             setStateAndRenderMesh([this, &fbo, &maskfbo, &tree](){
                 maskfbo.bind();
                 glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-                emptyMask.bind();
+                /* The mask shader samples nothing. This bound a viewport-sized texture of zeros,
+                 * rebuilt on every resize: ~2.7 MB of GPU memory per viewport on a Retina display,
+                 * and a zero-filled CPU copy of it each time the window was resized. */
+                glBindTexture(GL_TEXTURE_2D, 0);
                 renderMeshBuffer(*(tree.mesh), meshSlicingCreateMaskShader);
                 fbo.bind();
                 glEnable(GL_CULL_FACE);

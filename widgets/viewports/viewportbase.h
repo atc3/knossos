@@ -146,7 +146,6 @@ protected:
     QToolButton menuButton;
 
     QAction *zoomEndSeparator;
-    QOpenGLTexture emptyMask{QOpenGLTexture::Target2D};
     QOpenGLBuffer screenVertexBuf{QOpenGLBuffer::VertexBuffer};
 private:
     QOpenGLDebugLogger oglLogger;
