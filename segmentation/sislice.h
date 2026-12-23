@@ -82,6 +82,16 @@ private:
 };
 
 
+/* Whether two slices hold the same mask at the same place.
+ *
+ * Undo keeps the chain's key slices with every step, and a step usually changes one of
+ * them at most. Comparing is how a step can share the others with the one before it rather
+ * than copying them: a memcmp of the mask, where a copy is an allocation and a memcpy. */
+inline bool siSameSlice(const SISlice & a, const SISlice & b) {
+    return a.depth == b.depth && a.uMin == b.uMin && a.vMin == b.vMin && a.uStep == b.uStep && a.vStep == b.vStep
+            && a.uSize == b.uSize && a.vSize == b.vSize && a.count() == b.count() && a.mask == b.mask;
+}
+
 namespace {
 // grow the mask bounding box in blocks so a drag doesn’t reallocate on every stamp
 constexpr int GROW_BLOCK = 64;

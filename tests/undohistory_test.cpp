@@ -68,6 +68,22 @@ int main() {
         check(entriesToEvict(sizes, 4, 10) == 2, "count eviction is applied before size");
     }
 
+    std::printf("7. shared items are charged to their last holder\n");
+    {
+        using H = std::vector<std::pair<int, std::size_t>>;
+        // holders 0..3 dropped in that order; item 1 is held by 0-2, item 2 by 1-3, item 3 by 0 only
+        const std::vector<H> holdings{{{1, 10}, {3, 5}}, {{1, 10}, {2, 7}}, {{1, 10}, {2, 7}}, {{2, 7}}};
+        const auto charged = chargeToLastHolder(holdings);
+        check(charged == std::vector<std::size_t>{5, 0, 10, 7}, "each item is charged once, to the last holder that has it");
+        std::size_t sum{0};
+        for (const auto c : charged) { sum += c; }
+        check(sum == 22, "the charges add up to the distinct items");
+        // what eviction frees, oldest first, matches the charges
+        check(entriesToEvict(charged, 10, 17) == 1, "dropping the first holder frees only what nobody later holds");
+        check(chargeToLastHolder(std::vector<H>{}).empty(), "no holders, no charges");
+        check(chargeToLastHolder(std::vector<H>{{}, {}}) == std::vector<std::size_t>{0, 0}, "holders without items cost nothing here");
+    }
+
     std::printf("\n%s\n", failures == 0 ? "ALL PASSED" : "THERE WERE FAILURES");
     return failures != 0;
 }

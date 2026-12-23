@@ -262,6 +262,24 @@ int main() {
         check(got.empty(), "an empty block grid yields an empty answer");
     }
 
+    std::printf("sharing: siSameSlice\n");
+    {
+        SISlice a; a.depth = 5; a.uMin = 10; a.vMin = 20; a.uStep = 2; a.vStep = 2;
+        for (int i = 0; i < 50; ++i) { paint(a, 10 + 2 * i, 20 + 2 * (i % 7)); }
+        SISlice b = a;
+        check(siSameSlice(a, b), "a copy is the same slice");
+        paint(b, 10, 20, 0);
+        check(!siSameSlice(a, b), "erasing one voxel makes it differ");
+        paint(b, 10, 20, 1);
+        check(siSameSlice(a, b), "painting it back makes it the same again");
+        SISlice c = a; c.depth = 6;
+        check(!siSameSlice(a, c), "the same mask at another depth differs");
+        SISlice d = a; d.reserveIndex(-1, -1);
+        check(!siSameSlice(a, d), "the same content in a grown box differs: it is laid out differently");
+        SISlice e, f;
+        check(siSameSlice(e, f), "two empty slices are the same");
+    }
+
     std::printf("\n%s\n", failures == 0 ? "ALL PASSED" : "THERE WERE FAILURES");
     return failures != 0;
 }

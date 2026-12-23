@@ -44,9 +44,10 @@
 #include <algorithm>
 
 namespace {
-/* Ceiling on everything the stack retains, past and future together.
+/* Ceiling on a single step: one over it drops the whole history (see endScope()).
  *
- * Was 2 GiB, on the reasoning that label data is mostly runs of one id so a 16 MiB cube
+ * Until December 2026 this was also the ceiling on everything the stack retained. Was
+ * 2 GiB, on the reasoning that label data is mostly runs of one id so a 16 MiB cube
  * compresses to well under 1 MiB and 2 GiB is therefore an enormous amount of history.
  * Both halves of that were true and the conclusion still wrong: the figure being compared
  * against only counted the compressed cubes, so the real retention was larger by however
@@ -59,7 +60,37 @@ namespace {
  * about it costs something real — an entry over the ceiling drops the whole history, and
  * the operation most likely to be that large is accepting a long interpolation chain, which
  * is exactly when undo is worth having. */
-constexpr std::size_t MAX_BYTES = 1024ull * 1024 * 1024;
+constexpr std::size_t MAX_STEP_BYTES = 1024ull * 1024 * 1024;
+
+/* Ceiling on everything the stack retains, past and future together. Going over it evicts
+ * the oldest steps, never the newest, so it shortens history rather than dropping it.
+ *
+ * Separate from the single-step ceiling since snapshots are compressed twice (see pack())
+ * and key slices are shared between steps: a session that held 15-51 MiB of history now
+ * holds a few, and a gigabyte of retained history is no longer something a run of ordinary
+ * steps can reach. Only a run of very large ones meets this. */
+constexpr std::size_t MAX_TOTAL_BYTES = 256ull * 1024 * 1024;
+
+/* Undo's snapshot of a cube: snappy, compressed again with snappy.
+ *
+ * Snappy alone cannot go below about 1/21 of its input (one copy op covers at most 64
+ * bytes), so a 16 MiB cube was never under ~770 KiB, even one holding a single id, and an
+ * edited cube is rarely far above that. On label data snappy's output is itself long runs
+ * of identical copy ops, which a second pass shrinks another 10-20x for ~0.2 ms a cube
+ * (measured on three datasets, December 2026). The loader's cache of edited cubes keeps
+ * plain snappy, so the evicted path converts where the two meet. */
+std::string pack(const std::string & snappyCube) {
+    return Loader::compressCube(snappyCube.data(), snappyCube.size());
+}
+
+bool unpack(const std::string & packed, std::string & snappyCube) {
+    return snappy::Uncompress(packed.data(), packed.size(), &snappyCube);
+}
+
+// what one step would hold were nothing shared with its neighbours, for MAX_STEP_BYTES
+std::size_t stepBytes(const UndoEntry & entry) {
+    return entry.ownBytes + entry.shapeInterpolation.bytes();
+}
 
 QByteArray serializeMergelist() {
     QByteArray out;
@@ -211,29 +242,32 @@ bool UndoStack::recordCube(const std::size_t layerId, const CoordOfCube & cubeCo
      * left each snapshot holding snappy's worst-case buffer, ~19.6 MB for a 16 MiB cube,
      * while the budget below counted only the compressed length. */
     auto & compressed = pending.cubes[cubeCoord];
-    compressed = Loader::compressCube(rawCube, overlayCubeBytes(layerId));
-    pending.bytes += compressed.capacity();// what it really holds, not just its length
+    compressed = pack(Loader::compressCube(rawCube, overlayCubeBytes(layerId)));
+    pending.ownBytes += compressed.capacity();// what it really holds, not just its length
     return true;
 }
 
 
 /* Everything an entry retains, not just the part that was easy to measure.
  *
- * `bytes` accumulates compressed cube snapshots as they are recorded, which for a long
- * time was taken to be the whole cost. It is not: an entry also carries a full copy of
- * every shape-interpolation key slice and, when the object graph moved, the serialised
- * mergelist. On a long chain over a large object the masks alone run to tens of megabytes
- * per entry, so the stack could sit several times over its own ceiling while every number
- * the budget looked at said it was well inside. */
+ * `ownBytes` accumulates compressed cube snapshots as they are recorded, which for a long
+ * time was taken to be the whole cost. It is not: an entry also carries the shape-
+ * interpolation key slices and, when the object graph moved, the serialised mergelist. On
+ * a long chain over a large object the masks alone run to tens of megabytes per entry, so
+ * the stack could sit several times over its own ceiling while every number the budget
+ * looked at said it was well inside.
+ *
+ * The key slices are not added here: steps share the ones they have in common, so they are
+ * charged across the whole stack at once, by chargeSharedSlices(). */
 void UndoStack::accountForEntry(UndoEntry & entry) {
-    entry.bytes += entry.shapeInterpolation.bytes();
     // implicitly shared between entries taken between two graph changes, so this
     // over-counts a run of them — deliberately, since the budget should err high
-    entry.bytes += static_cast<std::size_t>(entry.mergelist.size());
-    entry.bytes += entry.selectedObjectIds.capacity() * sizeof(std::uint64_t);
+    entry.ownBytes += static_cast<std::size_t>(entry.mergelist.size());
+    entry.ownBytes += entry.selectedObjectIds.capacity() * sizeof(std::uint64_t);
     for (const auto & side : entry.sides) {
-        entry.bytes += side->bytes();
+        entry.ownBytes += side->bytes();
     }
+    entry.bytes = entry.ownBytes;// until chargeSharedSlices() adds its key slices
 }
 
 std::uint64_t UndoStack::foldIntoBatch(const std::uint64_t batch, const QString & description) {
@@ -263,7 +297,7 @@ std::uint64_t UndoStack::foldIntoBatch(const std::uint64_t batch, const QString 
     for (const auto & side : newest.sides) {
         added += side->bytes();
     }
-    if (into.bytes + added > MAX_BYTES) {
+    if (stepBytes(into) + added > MAX_STEP_BYTES) {
         return startBatch();
     }
     for (auto & [cube, before] : newest.cubes) {
@@ -272,7 +306,7 @@ std::uint64_t UndoStack::foldIntoBatch(const std::uint64_t batch, const QString 
     for (auto & side : newest.sides) {
         into.sides.push_back(std::move(side));
     }
-    into.bytes += added;
+    into.ownBytes += added;
     into.description = description;
     past.pop_back();
     enforceBudget();
@@ -284,6 +318,7 @@ void UndoStack::addSide(std::shared_ptr<const UndoSide> side) {
     if (past.empty() || !side) {
         return;
     }
+    past.back().ownBytes += side->bytes();
     past.back().bytes += side->bytes();
     past.back().sides.push_back(std::move(side));
     emit changed();
@@ -312,7 +347,7 @@ void UndoStack::endScope() {
         return;
     }
     accountForEntry(pending);
-    if (pending.bytes > MAX_BYTES) {
+    if (stepBytes(pending) > MAX_STEP_BYTES) {
         // Being honest beats pretending: one operation too big to hold means the history
         // is gone, and the History window says so rather than showing stale entries.
         past.clear();
@@ -337,24 +372,54 @@ void UndoStack::endScope() {
  * empty redo tail and measuring `past` alone was equivalent. That stopped being true once
  * undo() and redo() started calling it: a run of undos moves entries into `future`, where
  * nothing but the step-count limit applied to them. Charging them against the same
- * allowance keeps the total bounded however the entries are distributed between the two. */
+ * allowance keeps the total bounded however the entries are distributed between the two.
+ *
+ * Shared key slices are charged once, to the entry dropped last of those holding one (see
+ * chargeSharedSlices()), so what eviction frees is what the budget expects it to free.
+ * Dropping the oldest past entries frees exactly what they were charged and changes no
+ * other entry's charge, which is why charging once before eviction is enough. */
 void UndoStack::enforceBudget() {
+    while (future.size() > maxSteps) {
+        future.pop_front();
+    }
+    chargeSharedSlices();
     std::size_t futureBytes{0};
     for (const auto & entry : future) {
         futureBytes += entry.bytes;
-    }
-    while (future.size() > maxSteps) {
-        futureBytes -= future.front().bytes;
-        future.pop_front();
     }
     std::vector<std::size_t> sizes;
     sizes.reserve(past.size());
     for (const auto & entry : past) {
         sizes.push_back(entry.bytes);
     }
-    const auto allowance = futureBytes < MAX_BYTES ? MAX_BYTES - futureBytes : 0;
+    const auto allowance = futureBytes < MAX_TOTAL_BYTES ? MAX_TOTAL_BYTES - futureBytes : 0;
     for (auto evict = entriesToEvict(sizes, maxSteps, allowance); evict != 0; --evict) {
         past.pop_front();
+    }
+}
+
+/* Each entry pays for its own snapshots and for the key slices it is the last to hold.
+ *
+ * Entries are taken in the order they are dropped: past oldest first, then future from
+ * the step furthest ahead. A slice shared by a past and a future entry is charged to the
+ * future one, which is what keeps it alive while past entries are evicted. */
+void UndoStack::chargeSharedSlices() {
+    std::vector<std::vector<std::pair<const SISlice *, std::size_t>>> holdings;
+    holdings.reserve(past.size() + future.size());
+    for (const auto * stack : {&past, &future}) {
+        for (const auto & entry : *stack) {
+            auto & held = holdings.emplace_back();
+            for (const auto & [depth, slice] : entry.shapeInterpolation.slices) {
+                held.emplace_back(slice.get(), slice->bytes() + sizeof(SISlice));
+            }
+        }
+    }
+    const auto charged = chargeToLastHolder(holdings);
+    std::size_t i{0};
+    for (auto * stack : {&past, &future}) {
+        for (auto & entry : *stack) {
+            entry.bytes = entry.ownBytes + charged[i++];
+        }
     }
 }
 
@@ -401,16 +466,21 @@ void UndoStack::applyEntry(UndoEntry & entry, std::deque<UndoEntry> & opposite, 
      * mag-2 data as the redo, which a redo then wrote into the mag-1 blocks. At any other
      * magnification every block goes through the snappy cache of its own. */
     const bool atEntryMag = entry.magIndex == Dataset::datasets[layerId].magIndex;
-    for (auto & [cubeCoord, before] : entry.cubes) {
+    for (const auto & [cubeCoord, packed] : entry.cubes) {
+        std::string before;
+        if (!unpack(packed, before)) {
+            qWarning() << "undo: the snapshot of block" << cubeCoord << "did not decompress; the block is left as it is";
+            continue;
+        }
         auto * slot = atEntryMag ? residentCubePointer(layerId, cubeCoord) : nullptr;
         if (slot != nullptr) {
             auto & now = inverse.cubes[cubeCoord];
-            now = Loader::compressCube(slot, cubeBytes);
-            inverse.bytes += now.size();
+            now = pack(Loader::compressCube(slot, cubeBytes));
+            inverse.ownBytes += now.size();
             snappy::RawUncompress(before.c_str(), before.size(), reinterpret_cast<char *>(slot));
             restoredResident.insert(cubeCoord);
         } else {
-            evicted[cubeCoord] = before;
+            evicted[cubeCoord] = std::move(before);
         }
     }
 
@@ -422,8 +492,9 @@ void UndoStack::applyEntry(UndoEntry & entry, std::deque<UndoEntry> & opposite, 
             const auto & cached = guard.cubes[entry.magIndex];
             for (const auto & [cubeCoord, before] : evicted) {
                 if (const auto it = cached.find(cubeCoord); it != std::end(cached)) {
-                    inverse.bytes += it->second.size();
-                    inverse.cubes[cubeCoord] = it->second;
+                    auto & now = inverse.cubes[cubeCoord];
+                    now = pack(it->second);
+                    inverse.ownBytes += now.size();
                 }
             }
         }
@@ -496,6 +567,7 @@ void UndoStack::undoDiscarding(QWidget * const parent) {
     undo(parent);
     if (!future.empty()) {
         future.pop_back();
+        chargeSharedSlices();// the slices it was charged for may be held by others
         emit changed();
     }
 }

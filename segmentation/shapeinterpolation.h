@@ -37,6 +37,7 @@ class QProgressDialog;
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <unordered_set>
 #include <vector>
@@ -232,14 +233,17 @@ public:
         Coordinate step{1, 1, 1};
         std::size_t magIndex{0}, layerId{0};
         std::uint64_t soid{0};
-        std::map<int, SISlice> slices;
-        /* Heap this state holds. Undo keeps one of these per entry, and on a long chain
-         * over a large object the masks dwarf the compressed cube snapshots beside them —
-         * so a history budget that does not count them is not a budget. */
+        /* Shared, read only. Undo keeps one State per step, and a step usually changes one
+         * key slice at most, so a slice that is the same as in the previous save is that
+         * save's slice rather than another copy. On a long chain over a large object each
+         * copy was megabytes, kept once per step. */
+        std::map<int, std::shared_ptr<const SISlice>> slices;
+        /* Heap the slices hold, as if none were shared: what this state would cost alone.
+         * The undo budget counts shared slices once; see UndoStack::enforceBudget(). */
         std::size_t bytes() const {
             std::size_t total{0};
             for (const auto & [depth, slice] : slices) {
-                total += slice.bytes() + sizeof(SISlice);
+                total += slice->bytes() + sizeof(SISlice);
             }
             return total;
         }
@@ -277,6 +281,10 @@ private:
     std::size_t layerId{0};
     std::uint64_t soid{0};
     std::map<int, SISlice> slices;
+    /* The slices the last saveState() or restoreState() handed out, to be shared again by
+     * the next save where the live slice has not changed. Weak, so that a slice is kept by
+     * the undo steps holding it and by nothing here. */
+    mutable std::map<int, std::weak_ptr<const SISlice>> savedSlices;
 
     // Cached signed distance transforms for one adjacent slice pair, on a common padded
     // grid. Recomputing these is the expensive part; stepping through depths is not.

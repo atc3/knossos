@@ -28,7 +28,8 @@ Exercises `segmentation/sislice.h`, the 2D key-slice mask. Mostly index arithmet
 coordinate ↔ mask index round-trips at magnification 1 and 4, that growing the bounding box
 downward shifts the origin so painted voxels keep reading back at the same global
 coordinate, that the origin stays on the magnification lattice, erase accounting, and
-`shrinkToFit`.
+`shrinkToFit`, and `siSameSlice`, which undo uses to share unchanged key slices between
+steps.
 
 It also covers `siReachedBlocks`, which decides which blocks of the volume a mask actually
 reaches into so the write walk can skip the rest. That matters for speed — a block nothing
@@ -62,7 +63,9 @@ Exercises `widgets/historytimeline.h`, the arithmetic behind the History window 
 undo budget: that a row in the history list maps to the right number of undo/redo steps
 (with and without redoable states above the current one), that clicking a row lands on
 that row, and that budget eviction respects both the entry-count and total-size caps while
-never dropping the last remaining entry. This caught a sign error in the redo mapping that
+never dropping the last remaining entry. Also `chargeToLastHolder`, which charges a key
+slice shared by several undo steps to one of them only, so the sizes add up to what the
+steps actually hold. This caught a sign error in the redo mapping that
 would have jumped to the wrong state whenever more than one redo was available.
 
 ```bash
