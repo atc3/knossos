@@ -210,6 +210,7 @@ class SkeletonView : public QWidget {
     void exportSWC(const bool pixelSpace);
     void runWatershed(bool all);
     void jumpToSelectedTree();
+    void goToTree(treeListElement * tree);
     void selectGoToObject();
     bool eventFilter(QObject * watched, QEvent * event) override;
 public:
@@ -219,6 +220,6 @@ public:
     QCheckBox showSkeletonsCheck{tr("Show skeletons")};
     explicit SkeletonView(QWidget * const parent = nullptr);
     void jumpToNextNode(const bool forward) const;
-    void jumpToNextTree(const bool forward) const;
+    void jumpToNextTree(const bool forward);// Z / Shift+Z: Go to on the next / previous row
     void reverseSynapseDirection();
 };

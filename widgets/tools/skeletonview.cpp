@@ -419,12 +419,13 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
     treeWatershedFilterCombo.addItems({tr("All trees"), tr("Split"), tr("Not split"), tr("Changed since split")});
     treeWatershedFilterCombo.setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     treeWatershedFilterCombo.setMinimumContentsLength(6);
-    treeWatershedFilterCombo.setToolTip(tr("List trees by what the skeleton watershed did with them. Z and Shift+Z step through the listed trees;\n"
-                                           "with Split or Changed since split they also select the tree's piece."));
+    treeWatershedFilterCombo.setToolTip(tr("List trees by what the skeleton watershed did with them. Z and Shift+Z go to the next and previous listed tree,\n"
+                                           "as Go to does, so a split tree's piece is selected."));
 
     goToButton.setToolTip(tr("Center the view on the selected tree's first node, and select the object it lies on.\n"
                              "The tree is marked \"visited: yes\" in its Properties.\n"
-                             "Enter in the tree table does the same, as does double-clicking a tree's ID."));
+                             "Enter in the tree table does the same, as does double-clicking a tree's ID.\n"
+                             "Z and Shift+Z go to the next and previous tree in the table."));
     goToButton.setEnabled(false);
     watershedButton.setToolTip(tr("Split the objects the selected trees lie on, one piece per tree on the object.\n"
                                   "The cut runs through the narrowest neck between two trees; the trees themselves are not changed."));
@@ -1110,15 +1111,19 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
 }
 
 void SkeletonView::jumpToSelectedTree() {
+    const auto & trees = state->skeletonState->selectedTrees;
+    goToTree(trees.empty() ? nullptr : trees.front());
+}
+
+void SkeletonView::goToTree(treeListElement * const tree) {
     // the last watershed's report is about that run; going to a tree moves on from it
     watershedStatusLabel.clear();
     watershedStatusLabel.hide();
-    const auto & trees = state->skeletonState->selectedTrees;
-    if (trees.empty() || trees.front()->nodes.empty()) {
+    if (tree == nullptr || tree->nodes.empty()) {
         return;
     }
-    Skeletonizer::singleton().jumpToNode(trees.front()->nodes.front());
-    goToTreeId = trees.front()->treeID;
+    Skeletonizer::singleton().jumpToNode(tree->nodes.front());
+    goToTreeId = tree->treeID;
     goToPosition = state->viewerState->currentPosition;
     goToObjectWaited.start();
     Segmentation::singleton().clearObjectSelection();// not the last object's outline while this one loads
@@ -1210,22 +1215,14 @@ void SkeletonView::jumpToNextNode(const bool forward) const {
     });
 }
 
-void SkeletonView::jumpToNextTree(const bool forward) const {
-    const bool selectPiece = treeModel.watershedFilter == TreeModel::WatershedFilter::Split
-            || treeModel.watershedFilter == TreeModel::WatershedFilter::ChangedSince;
-    jumoTo(treeView, treeModel, treeSortAndCommentFilterProxy, forward, [selectPiece](auto && elem){
+void SkeletonView::jumpToNextTree(const bool forward) {
+    jumoTo(treeView, treeModel, treeSortAndCommentFilterProxy, forward, [this](auto && elem){
         if (elem.nodes.size() > 0) {
             Skeletonizer::singleton().setActive(elem.nodes.front());
-            Skeletonizer::singleton().jumpToNode(elem.nodes.front());
         }
-        /* Walking the split trees is for checking each split, so the piece is selected too —
-         * coloured, and the brush on it. As the inventory does it: an id with no object yet
-         * gets one, which is what clicking the voxel would do. */
-        bool ok = false;
-        const auto piece = elem.properties.value(skelwsprop::Piece).toString().toULongLong(&ok);
-        if (selectPiece && ok && watershedStatusOf(elem) == skelwsprop::Done && !elem.nodes.empty()) {
-            selectObjectOfId(piece, elem.nodes.front().position);
-        }
+        /* As Go to does: the tree's object is selected, so its voxels are outlined (a split
+         * tree's piece, when it has one), and the tree is marked visited. */
+        goToTree(&elem);
     });
 }
 
