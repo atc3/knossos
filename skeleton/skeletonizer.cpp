@@ -1941,6 +1941,25 @@ void Skeletonizer::inferTreeSelectionFromNodeSelection() {
     select(treeSet);
 }
 
+/* Merge tracing's click on a node in a viewport. The watershed splits by the selected trees,
+ * so clicks select trees: a plain click the clicked node's tree alone — even when it is the
+ * active tree already, which ends a pair New Tree left selected — and Ctrl+click adds the
+ * tree to the selection or takes it out, as Ctrl+click in the tree table does, so trees can
+ * be gathered from both. */
+void Skeletonizer::clickTree(nodeListElement & node, const bool toggle) {
+    auto * tree = node.correspondingTree;
+    if (!toggle) {
+        select(QSet<nodeListElement*>{&node});// the node becomes active, as any click makes it
+        select(QSet<treeListElement*>{tree});
+        return;
+    }
+    QSet<treeListElement*> trees{std::begin(skeletonState.selectedTrees), std::end(skeletonState.selectedTrees)};
+    if (!trees.remove(tree)) {
+        trees.insert(tree);
+    }
+    select(trees);
+}
+
 void Skeletonizer::deleteSelectedTrees() {
     // make a copy because the selected objects can change
     const auto treesToDelete = skeletonState.selectedTrees;

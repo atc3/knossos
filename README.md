@@ -54,7 +54,7 @@ An **Inventory** tab in the annotation window lists every object in the segmenta
 
 ### Skeleton watershed
 Split an object by placing one skeleton tree inside each piece it should become, then fix any wrong cut straight away. This is the neck cut of 3dem's `san/skeleton_watershed.py` (`--landscape distance --line-width 1 --line-connectivity 1`), run inside KNOSSOS. Voxel for voxel, it gives the same result as the offline function.
-- **Watershed** (Skeletons tab, or the tree context menu) splits the objects the selected trees lie on. **Watershed all** splits every object with two or more trees on it, skipping objects already split whose trees have not changed since.
+- **Watershed** (Skeletons tab, the tree context menu, or **Shift+W** from anywhere) splits the objects the selected trees lie on. **Watershed all** splits every object with two or more trees on it, skipping objects already split whose trees have not changed since.
 - A tree's object is the most common id under its nodes; a merged object counts as one. Every tree on the object becomes one piece.
 - The cut lies at the object's narrowest neck between two trees: the watershed runs on the mask's own distance transform, and the image is never read. The cut is one voxel thick and is taken from the larger piece. Parts of the object no tree reaches keep their id.
 - New pieces get ids above every id in the region and in the inventory. They appear in the **Inventory** with the tag in the **Tag** field (default `skelws`), so the tag filter, and **.** / **,**, can walk just them. **Seed dilation** (default 1) is the offline `--marker-iters`.
@@ -62,6 +62,7 @@ Split an object by placing one skeleton tree inside each piece it should become,
 - The table can be filtered by that status; **Z** / **Shift+Z** then step through the listed trees. With *Split* or *Changed since split*, each step also selects the tree's piece.
 - A run is one undo step. If it outgrows the undo size limit it is split into more steps, and the report says so. Undo also restores the tree statuses, tags and inventory rows.
 - Trees are never moved or deleted. Their status is saved with the annotation, as `skelws*` attributes of the tree.
+- **Selecting trees in Merge Tracing:** **C** keeps the previous tree selected along with the new one, so once the new tree has its nodes, Shift+W splits the object between the two. After a split the selection goes back to the active tree alone, as it does when you click a node. **Ctrl+click** a node to add its tree to the selection or take it out; Ctrl+click in the tree table does the same, so trees can be gathered from both.
 - It works in any mode, Merge Tracing included. A node placed in Merge Tracing records the fragment it sits on; a split moves that record to the node's own piece, so selecting a split tree's node selects its piece and extending the tree merges into that piece, never back into the object it was cut from. Undo puts the old record back.
 - An object whose bounding box exceeds 6×10⁷ voxels is split at half resolution, and its cut is two voxels wide; above eight times that it is refused. The offline script switches to half resolution only above 3×10⁸ voxels, so between the two thresholds the result differs from offline.
 

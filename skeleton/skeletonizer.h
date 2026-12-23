@@ -259,6 +259,8 @@ public:
     boost::optional<nodeListElement &> addNode(boost::optional<decltype(nodeListElement::nodeID)> nodeID, const float radius, const decltype(treeListElement::treeID) treeID, const Coordinate & position, const ViewportType VPtype, const int inMag, boost::optional<uint64_t> time, const bool respectLocks, const QHash<QString, QVariant> & properties = {});
 
     void inferTreeSelectionFromNodeSelection();
+    // merge tracing's click on a node, which selects trees; see the definition
+    void clickTree(nodeListElement & node, bool toggle);
     void deleteSelectedTrees();
     void deleteSelectedNodes();
 

@@ -716,16 +716,20 @@ void ViewportBase::handleMouseReleaseLeft(const QMouseEvent *event) {
         int diffY = std::abs(state->viewerState->nodeSelectionSquare.first.y - event->pos().y());
         const auto boundedX = std::max(0, std::min(width(), event->pos().x()));
         const auto boundedY = std::max(0, std::min(height(), event->pos().y()));
+        bool clicked = false;
         if ((diffX < 5 && diffY < 5) || (event->pos() - mouseDown).manhattanLength() < 5) { // interpreted as click instead of drag
             // mouse released on same spot on which it was pressed down: single node selection
             auto selectedNode = pickNode(boundedX, boundedY, 10);
             if (selectedNode) {
                 selectedNodes = {&selectedNode.get()};
+                clicked = true;
             }
         } else if (state->viewerState->nodeSelectSquareData.first != -1) {
             selectedNodes = nodeSelection(boundedX, boundedY);
         }
-        if (state->viewerState->nodeSelectSquareData.first != -1 || !selectedNodes.empty()) {//only select no nodes if we drew a selection rectangle
+        if (clicked && Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_MergeTracing)) {
+            Skeletonizer::singleton().clickTree(**std::begin(selectedNodes), state->viewerState->nodeSelectSquareData.second == Qt::ControlModifier);
+        } else if (state->viewerState->nodeSelectSquareData.first != -1 || !selectedNodes.empty()) {//only select no nodes if we drew a selection rectangle
             if (state->viewerState->nodeSelectSquareData.second == Qt::ControlModifier) {
                 Skeletonizer::singleton().toggleSelection(selectedNodes);
             } else {

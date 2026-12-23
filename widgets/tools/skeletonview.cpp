@@ -1247,7 +1247,7 @@ void SkeletonView::jumpToNextTree(const bool forward) {
     });
 }
 
-void SkeletonView::runWatershed(const bool all) {
+QString SkeletonView::runWatershed(const bool all) {
     SkelwsRequest request;
     request.all = all;
     for (const auto * tree : state->skeletonState->selectedTrees) {
@@ -1266,6 +1266,16 @@ void SkeletonView::runWatershed(const bool all) {
     watershedAllButton.setEnabled(true);
     watershedStatusLabel.setText(report.message);
     watershedStatusLabel.setVisible(!report.message.isEmpty());
+    /* The trees were selected to be split, and now they are: let them go, so the next New
+     * Tree pairs afresh and a second Shift+W cannot run on them by accident. The active tree
+     * stays selected, since one always is. A run that split nothing keeps the selection, to
+     * be fixed and run again. */
+    if (!all && report.changed) {
+        if (auto * active = state->skeletonState->activeTree) {
+            Skeletonizer::singleton().select(QSet<treeListElement*>{active});
+        }
+    }
+    return report.message;
 }
 
 void SkeletonView::reverseSynapseDirection() {
