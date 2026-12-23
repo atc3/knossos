@@ -64,7 +64,7 @@ void ViewportArb::updateOverlayTexture() {
     const int width = (state->M - 1) * std::max({dset.cubeShape.x, dset.cubeShape.y, dset.cubeShape.z}) / std::sqrt(2);
     const int height = width;
     const auto begin = leftUpperPxInAbsPx_float;
-    auto & texData = texture.texData[Segmentation::singleton().layerId];
+    static std::vector<std::uint8_t> texData;// the one arbitrary viewport's; the ortho viewports share Viewer::sliceStaging
     texData.resize(4 * width * height, 0);
     boost::multi_array_ref<uint8_t, 3> viewportView(texData.data(), boost::extents[width][height][4]);
     // cache

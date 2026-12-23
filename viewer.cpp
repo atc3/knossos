@@ -526,11 +526,13 @@ void Viewer::ocSliceExtract(std::uint64_t * datacube, Coordinate cubePosInAbsPx,
 void Viewer::vpGenerateTexture(ViewportOrtho & vp, const std::size_t layerId) {
     // Load the texture for a viewport by going through all relevant datacubes and copying slices
     // from those cubes into the texture.
-    vp.texture.texData[layerId].resize(4 * std::pow(vp.texture.size, 2));
     if (vp.viewportType == VIEWPORT_ARBITRARY) {
         vpGenerateTexture(static_cast<ViewportArb&>(vp), layerId);
         return;
     }
+    const std::size_t texels = std::pow(vp.texture.size, 2);
+    auto & texData = sliceStaging;
+    texData.resize(4 * texels);
     const int multiSliceiMax = Dataset::datasets[layerId].renderSettings.combineSlicesEnabled
             * Dataset::datasets[layerId].renderSettings.combineSlices
             * ((vp.viewportType == VIEWPORT_XY) || !Dataset::datasets[layerId].renderSettings.combineSlicesXyOnly);
@@ -538,10 +540,10 @@ void Viewer::vpGenerateTexture(ViewportOrtho & vp, const std::size_t layerId) {
     const auto cubeShape = Dataset::datasets[layerId].cubeShape;
     const bool isImage = !Dataset::datasets[layerId].isOverlay();
     if (isImage) {
-        if (vp.texture.rawData.size() < vp.texture.texData.size()) {
-            vp.texture.rawData.resize(vp.texture.texData.size());
+        if (vp.texture.rawData.size() < vp.texture.texHandle.size()) {
+            vp.texture.rawData.resize(vp.texture.texHandle.size());
         }
-        vp.texture.rawData[layerId].resize(vp.texture.texData[layerId].size() / 4, intensitywindow::NO_DATA);
+        vp.texture.rawData[layerId].resize(texels, intensitywindow::NO_DATA);
     }
     auto for_each_resliced_cube_do = [this, layerId, cubeShape, &vp](const CoordOfCube upperLeftDc, auto func){
         for (int x_dc = 0; x_dc < state->M; ++x_dc) {
@@ -576,7 +578,7 @@ void Viewer::vpGenerateTexture(ViewportOrtho & vp, const std::size_t layerId) {
         }
         const CoordOfCube upperLeftDc = Dataset::datasets[layerId].global2cube(vp.texture.leftUpperPxInAbsPx) + offsetCube;
         QFutureSynchronizer<void> sync;
-        for_each_resliced_cube_do(upperLeftDc, [this, cubeShape, layerId, &vp, &sync, currentPosition_inside_dc, first, isImage](auto, auto, auto currentDc, auto index){
+        for_each_resliced_cube_do(upperLeftDc, [this, cubeShape, layerId, &vp, &sync, &texData, currentPosition_inside_dc, first, isImage](auto, auto, auto currentDc, auto index){
             int slicePositionWithinCube = vp.n.componentMul(currentPosition_inside_dc.componentMul(Coordinate{1, cubeShape.x, cubeShape.y * cubeShape.x})).length();
             Coordinate offsetCubeGlobal = vp.n.componentMul(vp.n.componentMul(currentPosition_inside_dc));// ensure n is positive by multiplying with itself
 
@@ -588,16 +590,16 @@ void Viewer::vpGenerateTexture(ViewportOrtho & vp, const std::size_t layerId) {
             Coordinate slicePosInAbsPx = Dataset::datasets[layerId].cube2global(currentDc) + Dataset::datasets[layerId].scaleFactor.componentMul(offsetCubeGlobal);
             // This is used to index into the texture. overlayData[index] is the first
             // byte of the datacube slice at position (x_dc, y_dc) in the texture.
-            sync.addFuture(QtConcurrent::run([this, &vp, cube, first, slicePositionWithinCube, slicePosInAbsPx, index, layerId, cubeShape, isImage]()  {
+            sync.addFuture(QtConcurrent::run([this, &vp, &texData, cube, first, slicePositionWithinCube, slicePosInAbsPx, index, layerId, cubeShape, isImage]()  {
                 if (cube != nullptr) {
                     if (!isImage) {
-                        ocSliceExtract(reinterpret_cast<std::uint64_t *>(cube) + slicePositionWithinCube, slicePosInAbsPx, vp.texture.texData[layerId].data() + index, vp, layerId);
+                        ocSliceExtract(reinterpret_cast<std::uint64_t *>(cube) + slicePositionWithinCube, slicePosInAbsPx, texData.data() + index, vp, layerId);
                     } else {
                         const auto combine = boost::make_optional(!first, Dataset::datasets[layerId].renderSettings.combineSlicesType);
-                        dcSliceExtract(reinterpret_cast<std::uint8_t  *>(cube) + slicePositionWithinCube, slicePosInAbsPx, vp.texture.texData[layerId].data() + index, vp.texture.rawData[layerId].data() + index / 4, vp, layerId, combine);
+                        dcSliceExtract(reinterpret_cast<std::uint8_t  *>(cube) + slicePositionWithinCube, slicePosInAbsPx, texData.data() + index, vp.texture.rawData[layerId].data() + index / 4, vp, layerId, combine);
                     }
                 } else {
-                    std::fill(vp.texture.texData[layerId].data() + index, vp.texture.texData[layerId].data() + index + 4 * cubeShape.y * cubeShape.x, 0);
+                    std::fill(texData.data() + index, texData.data() + index + 4 * cubeShape.y * cubeShape.x, 0);
                     if (isImage) {// mirrors the texture, which goes black here
                         std::fill(vp.texture.rawData[layerId].data() + index / 4, vp.texture.rawData[layerId].data() + index / 4 + cubeShape.y * cubeShape.x, intensitywindow::NO_DATA);
                     }
@@ -609,8 +611,8 @@ void Viewer::vpGenerateTexture(ViewportOrtho & vp, const std::size_t layerId) {
     }
     vp.texture.texHandle[layerId].bind();
     const CoordOfCube upperLeftDc = Dataset::datasets[layerId].global2cube(vp.texture.leftUpperPxInAbsPx);
-    for_each_resliced_cube_do(upperLeftDc, [cubeShape, layerId, &vp](auto x_dc, auto y_dc, auto, auto index){
-        glTexSubImage2D(GL_TEXTURE_2D, 0, x_dc * cubeShape.componentMul(vp.v1).length(), y_dc * cubeShape.componentMul(vp.v2).length(), cubeShape.x, cubeShape.y, GL_RGBA, GL_UNSIGNED_BYTE, vp.texture.texData[layerId].data() + index);
+    for_each_resliced_cube_do(upperLeftDc, [cubeShape, &vp, &texData](auto x_dc, auto y_dc, auto, auto index){
+        glTexSubImage2D(GL_TEXTURE_2D, 0, x_dc * cubeShape.componentMul(vp.v1).length(), y_dc * cubeShape.componentMul(vp.v2).length(), cubeShape.x, cubeShape.y, GL_RGBA, GL_UNSIGNED_BYTE, texData.data() + index);
     });
     vp.texture.texHandle[layerId].release();
     glBindTexture(GL_TEXTURE_2D, 0);

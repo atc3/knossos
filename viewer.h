@@ -198,6 +198,12 @@ private:
 
     Remote remote;
 public:
+    /* CPU staging for the slice textures, shared by every viewport and layer. Each texture
+     * update extracts the blocks that changed into it and uploads those same blocks, and
+     * nothing reads it afterwards, so one buffer serves them all. Each viewport used to keep
+     * a 4 MiB copy of its whole texture per layer. GUI thread only, like the rendering.
+     * The arbitrary viewport builds its smaller textures in buffers of its own. */
+    std::vector<std::uint8_t> sliceStaging;
     // the data values of an image layer in the visible part of the visible ortho viewports, before its window is applied
     intensitywindow::Histogram visibleHistogram(const std::size_t layerId) const;
     // brightness/contrast windows of image layers: their own, saved per dataset, or the default
