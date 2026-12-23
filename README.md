@@ -32,6 +32,7 @@ A new **Segmentation Shape Interpolation** mode, natively and on the scale of wh
 
 ### Undo
 - **Undo / redo for segmentation edits** (Ctrl+Z / Ctrl+Shift+Z) with a **History** window. Each stroke, fill, interpolation or morphology run is one step; edits to blocks that have since been evicted still undo. The last 30 steps are kept by default; change it with **Keep the last N steps** in the History window (1–500, remembered across launches).
+- Undo and redo after a magnification change (zooming out far enough switches it) restore the blocks of the magnification you painted at. They used to write those blocks over the ones on screen at the new magnification, and redo then wrote those back into yours.
 - **Merges are undoable** — in Segmentation Merge mode, from the Segmentation tab's Merge, and in Merge Tracing mode (where undo removes the node that caused the merge).
 
 ### Object inventory
