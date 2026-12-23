@@ -261,6 +261,8 @@ public:
     void inferTreeSelectionFromNodeSelection();
     // merge tracing's click on a node, which selects trees; see the definition
     void clickTree(nodeListElement & node, bool toggle);
+    // makes the tree the one a right-click extends, leaving the tree selection as it is
+    void activateKeepingSelection(treeListElement & tree, nodeListElement * node = nullptr);
     void deleteSelectedTrees();
     void deleteSelectedNodes();
 

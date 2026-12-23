@@ -1954,10 +1954,35 @@ void Skeletonizer::clickTree(nodeListElement & node, const bool toggle) {
         return;
     }
     QSet<treeListElement*> trees{std::begin(skeletonState.selectedTrees), std::end(skeletonState.selectedTrees)};
-    if (!trees.remove(tree)) {
+    const bool adding = !trees.remove(tree);
+    if (adding) {
         trees.insert(tree);
     }
     select(trees);
+    /* The tree just added is the one a right-click extends now — the most recent, as the
+     * new tree is after New Tree — and the others stay selected for the watershed. Taking
+     * out the active tree hands that role to the most recently selected one left. */
+    if (adding && skeletonState.selectedTrees.size() > 1) {
+        activateKeepingSelection(*tree, &node);
+    } else if (!adding && skeletonState.activeTree == tree && !skeletonState.selectedTrees.empty() && skeletonState.selectedTrees.back() != tree) {
+        activateKeepingSelection(*skeletonState.selectedTrees.back());
+    }
+}
+
+/* Makes `tree` the active tree without touching which trees are selected, so several can stay
+ * selected for the watershed while nodes go into one of them. A node of it becomes active too
+ * — the given one, else the nearest — because a placed node links to the active node and
+ * must not link across trees. An empty tree leaves the active node where it is, as New Tree
+ * does, and its first node then starts the tree unlinked. */
+void Skeletonizer::activateKeepingSelection(treeListElement & tree, nodeListElement * node) {
+    if (node == nullptr && !tree.nodes.empty()) {
+        node = findNearbyNode(&tree, skeletonState.activeNode != nullptr ? skeletonState.activeNode->position : tree.nodes.front().position);
+    }
+    skeletonState.activeTree = &tree;// first: making its node active then does not reselect the tree alone
+    if (node != nullptr && node->correspondingTree == &tree) {
+        setActiveNode(node);
+    }
+    notifySelection<treeListElement>();// the tree table marks the active tree
 }
 
 void Skeletonizer::deleteSelectedTrees() {
