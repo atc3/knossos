@@ -50,7 +50,9 @@ jobs:
 
   build:
     name: Build, unit tests and smoke test (macOS)
-    runs-on: macos-15
+    # macOS 26, GitHub's current standard Apple Silicon image. The older images get less
+    # capacity: pinned to macos-15, five of seven jobs were never picked up (December 2026).
+    runs-on: macos-26
     timeout-minutes: 60  # a cold run, dependencies included, takes about 5
     steps:
       - uses: actions/checkout@v7
@@ -62,7 +64,8 @@ jobs:
 
       - name: Dependency cache key
         id: deps
-        run: echo "key=deps-${{ runner.os }}-${{ runner.arch }}-qt$(brew list --versions qt@5 | awk '{print $2}')-${{ hashFiles('ci/build_macos_deps.sh') }}" >> "$GITHUB_OUTPUT"
+        # ImageOS (e.g. macos26): dependencies built against one macOS release stay with it
+        run: echo "key=deps-${ImageOS:-macos}-${{ runner.arch }}-qt$(brew list --versions qt@5 | awk '{print $2}')-${{ hashFiles('ci/build_macos_deps.sh') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore PythonQt, QtKeychain and QuaZip
         id: cache
