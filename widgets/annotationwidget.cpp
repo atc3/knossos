@@ -69,6 +69,7 @@ void AnnotationWidget::loadSettings() {
 
     skeletonTab.treeCommentFilter.setText(settings.value(SEARCH_FOR_TREE, "").toString());
     skeletonTab.nodeCommentFilter.setText(settings.value(SEARCH_FOR_NODE, "").toString());
+    skeletonTab.hideEmptyTreesCheck.setChecked(settings.value(HIDE_EMPTY_TREES, true).toBool());
     settings.endGroup();
 
     commentsTab.loadSettings();
@@ -82,6 +83,7 @@ void AnnotationWidget::saveSettings() {
 
     settings.setValue(SEARCH_FOR_TREE, skeletonTab.treeCommentFilter.text());
     settings.setValue(SEARCH_FOR_NODE, skeletonTab.nodeCommentFilter.text());
+    settings.setValue(HIDE_EMPTY_TREES, skeletonTab.hideEmptyTreesCheck.isChecked());
     settings.endGroup();
 
     commentsTab.saveSettings();
