@@ -23,9 +23,11 @@
 #include "skeletonview.h"
 
 #include "annotation/annotation.h"
+#include "dataset.h"
 #include "action_helper.h"
 #include "gui_wrapper.h"
 #include "model_helper.h"
+#include "segmentation/cubeloader.h"
 #include "segmentation/segmentation.h"
 #include "segmentation/skeletonwatershedrun.h"
 #include "skeleton/node.h"
@@ -41,6 +43,7 @@
 #include <QFormLayout>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QKeyEvent>
 #include <QKeySequence>
 #include <QMessageBox>
 #include <QRegExpValidator>
@@ -48,6 +51,7 @@
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <map>
 
 template<typename Func>
 void question(Func func, const QString & acceptButtonText, const QString & text, const QString & extraText = "") {
@@ -95,6 +99,17 @@ QString propertyStringWithoutComment(const QVariantHash & properties) {
 }
 
 namespace {
+// selects the object of a segmentation id, alone: its object if it has one, else a new one for it, as clicking the voxel does
+void selectObjectOfId(const std::uint64_t id, const Coordinate & position) {
+    auto & seg = Segmentation::singleton();
+    seg.clearObjectSelection();
+    if (const auto objectIndex = seg.objectIndexOfSubobject(id)) {
+        seg.selectObject(*objectIndex);
+    } else {
+        seg.selectMergedObjectFromSubObject(id, position);
+    }
+}
+
 bool isWatershedProperty(const QString & key) {
     return key.startsWith(skelwsprop::Prefix);
 }
@@ -407,9 +422,14 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
     treeWatershedFilterCombo.addItems({tr("All trees"), tr("Split"), tr("Not split"), tr("Changed since split")});
     treeWatershedFilterCombo.setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     treeWatershedFilterCombo.setMinimumContentsLength(6);
-    treeWatershedFilterCombo.setToolTip(tr("List trees by what the skeleton watershed did with them. Z and Shift+Z step through the listed trees;\n"
-                                           "with Split or Changed since split they also select the tree's piece."));
+    treeWatershedFilterCombo.setToolTip(tr("List trees by what the skeleton watershed did with them. Z and Shift+Z go to the next and previous listed tree,\n"
+                                           "as Go to does, so a split tree's piece is selected."));
 
+    goToButton.setToolTip(tr("Center the view on the selected tree's first node, and select the object it lies on.\n"
+                             "The tree is marked \"visited: yes\" in its Properties.\n"
+                             "Enter in the tree table does the same, as does double-clicking a tree's ID.\n"
+                             "Z and Shift+Z go to the next and previous tree in the table."));
+    goToButton.setEnabled(false);
     watershedButton.setToolTip(tr("Split the objects the selected trees lie on, one piece per tree on the object.\n"
                                   "The cut runs through the narrowest neck between two trees; the trees themselves are not changed."));
     watershedAllButton.setToolTip(tr("Split every object with two or more trees on it, except those already split and not changed since."));
@@ -420,7 +440,7 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
     watershedDilationSpin.setRange(0, 5);
     watershedDilationSpin.setValue(1);
     watershedDilationSpin.setToolTip(tr("How many voxels each tree's line is grown by to make its seed (the offline --marker-iters)."));
-    for (auto * button : {&watershedButton, &watershedAllButton}) {
+    for (auto * button : {&goToButton, &watershedButton, &watershedAllButton}) {
         button->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         button->setMinimumWidth(20);
     }
@@ -485,6 +505,7 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
     treeTopLayout.addStretch();
     treeTopLayout.addWidget(&showSkeletonsCheck);
     treeLayout.addLayout(&treeTopLayout);
+    watershedLayout.addWidget(&goToButton);
     watershedLayout.addWidget(&watershedButton);
     watershedLayout.addWidget(&watershedAllButton);
     watershedLayout.addWidget(&watershedTagLabel);
@@ -610,6 +631,14 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
         treeModel.watershedFilter = static_cast<TreeModel::WatershedFilter>(index);
         treeRecreate();
     });
+    QObject::connect(&goToButton, &QPushButton::clicked, [this](){ jumpToSelectedTree(); });
+    goToObjectTimer.setSingleShot(true);
+    QObject::connect(&goToObjectTimer, &QTimer::timeout, this, &SkeletonView::selectGoToObject);
+    // a tree stays selected while there is one, so this goes off only with the last tree deleted or the skeleton cleared
+    const auto updateGoTo = [this](){ goToButton.setEnabled(!state->skeletonState->selectedTrees.empty()); };
+    QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::treeSelectionChangedSignal, this, updateGoTo);
+    QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::treeRemovedSignal, this, updateGoTo);
+    QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::resetData, this, updateGoTo);
     QObject::connect(&watershedButton, &QPushButton::clicked, [this](){ runWatershed(false); });
     QObject::connect(&watershedAllButton, &QPushButton::clicked, [this](){ runWatershed(true); });
 
@@ -833,12 +862,7 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
         nodeContextMenu.actions().at(deleteActionIndex)->setEnabled(true);
     });
 
-    QObject::connect(treeContextMenu.addAction("&Jump to first node"), &QAction::triggered, [](){
-        const auto * tree = state->skeletonState->selectedTrees.front();
-        if (!tree->nodes.empty()) {
-            Skeletonizer::singleton().jumpToNode(tree->nodes.front());
-        }
-    });
+    QObject::connect(treeContextMenu.addAction("&Jump to first node"), &QAction::triggered, [this](){ jumpToSelectedTree(); });
     addDisabledSeparator(treeContextMenu);
     QObject::connect(treeContextMenu.addAction("Jump to preSynapse"), &QAction::triggered, [](){
         const auto * tree = state->skeletonState->selectedTrees.front();
@@ -1092,12 +1116,105 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
             treeContextMenu.defaultAction()->trigger();
         }
     });
+    // Enter in the tree table presses Go to (eventFilter). The window is a dialog, so making Go to its
+    // default button for good would also fire it on Enter in this tab's filter and tag fields; it is
+    // drawn as the default only while the table has the focus, which is when Enter does press it.
+    treeView.installEventFilter(this);
+    QObject::connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget * now){
+        goToButton.setDefault(now == &treeView);
+    });
     nodeContextMenu.setDefaultAction(nodeContextMenu.actions().front());
     QObject::connect(&nodeView, &QAbstractItemView::doubleClicked, [this](const QModelIndex & index){
         if (index.column() == 0) {
             nodeContextMenu.defaultAction()->trigger();
         }
     });
+}
+
+void SkeletonView::jumpToSelectedTree() {
+    const auto & trees = state->skeletonState->selectedTrees;
+    goToTree(trees.empty() ? nullptr : trees.front());
+}
+
+void SkeletonView::goToTree(treeListElement * const tree) {
+    // the last watershed's report is about that run; going to a tree moves on from it
+    watershedStatusLabel.clear();
+    watershedStatusLabel.hide();
+    if (tree == nullptr || tree->nodes.empty()) {
+        return;
+    }
+    Skeletonizer::singleton().jumpToNode(tree->nodes.front());
+    goToTreeId = tree->treeID;
+    goToPosition = state->viewerState->currentPosition;
+    goToObjectWaited.start();
+    Segmentation::singleton().clearObjectSelection();// not the last object's outline while this one loads
+    selectGoToObject();
+    // a mark of which trees you have been to, shown in Properties and saved with the annotation
+    const auto visited = QStringLiteral("visited");
+    if (auto * tree = Skeletonizer::singleton().findTreeByTreeID(goToTreeId); tree != nullptr && !tree->properties.contains(visited)) {
+        Skeletonizer::singleton().setTreeProperties(*tree, {{visited, QStringLiteral("yes")}});
+    }
+}
+
+/* Selects the object Go to's tree lies on, so its voxels are outlined: a split tree's piece, else
+ * the id under its first node, else (that node on background, say a cut line) the most common id
+ * under its other nodes that are loaded. The first node's block is usually not in memory straight
+ * after the jump, so this tries again until it is, and gives up if you move on first. */
+void SkeletonView::selectGoToObject() {
+    goToObjectTimer.stop();
+    auto & seg = Segmentation::singleton();
+    const auto * tree = Skeletonizer::singleton().findTreeByTreeID(goToTreeId);
+    if (tree == nullptr || tree->nodes.empty() || !seg.enabled || seg.layerId >= Dataset::datasets.size()
+            || state->viewerState->currentPosition != goToPosition) {
+        return;
+    }
+    const auto & first = tree->nodes.front().position;
+    bool ok = false;
+    const auto piece = tree->properties.value(skelwsprop::Piece).toString().toULongLong(&ok);
+    if (ok && watershedStatusOf(*tree) == skelwsprop::Done) {
+        selectObjectOfId(piece, first);
+        return;
+    }
+    const auto background = seg.getBackgroundId();
+    const auto underFirst = readLayerVoxel(first, seg.layerId);
+    if (!underFirst) {
+        if (goToObjectWaited.elapsed() < 20000) {
+            goToObjectTimer.start(100);
+        }
+        return;
+    }
+    if (*underFirst != background) {
+        selectObjectOfId(*underFirst, first);
+        return;
+    }
+    std::map<std::uint64_t, std::pair<std::size_t, Coordinate>> under;
+    for (const auto & node : tree->nodes) {
+        const auto id = readLayerVoxel(node.position, seg.layerId);
+        if (id && *id != background) {
+            auto & entry = under.emplace(*id, std::pair<std::size_t, Coordinate>{0, node.position}).first->second;
+            ++entry.first;
+        }
+    }
+    if (!under.empty()) {
+        const auto best = std::max_element(std::begin(under), std::end(under), [](const auto & a, const auto & b){ return a.second.first < b.second.first; });
+        selectObjectOfId(best->first, best->second.second);
+    }
+}
+
+bool SkeletonView::eventFilter(QObject * watched, QEvent * event) {
+    if (watched == &treeView && (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress)) {
+        const auto & key = *static_cast<QKeyEvent *>(event);
+        if ((key.key() == Qt::Key_Return || key.key() == Qt::Key_Enter) && (key.modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier) {
+            // claim the key first: Return is also the application shortcut that accepts an interpolated
+            // shape, and the view itself would open a comment for editing with it on macOS
+            event->accept();
+            if (event->type() == QEvent::KeyPress) {
+                jumpToSelectedTree();
+            }
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 auto jumoTo = [](const auto & view, const auto & model, const auto & proxy, const bool forward, auto func) {
@@ -1119,28 +1236,14 @@ void SkeletonView::jumpToNextNode(const bool forward) const {
     });
 }
 
-void SkeletonView::jumpToNextTree(const bool forward) const {
-    const bool selectPiece = treeModel.watershedFilter == TreeModel::WatershedFilter::Split
-            || treeModel.watershedFilter == TreeModel::WatershedFilter::ChangedSince;
-    jumoTo(treeView, treeModel, treeSortAndCommentFilterProxy, forward, [selectPiece](auto && elem){
+void SkeletonView::jumpToNextTree(const bool forward) {
+    jumoTo(treeView, treeModel, treeSortAndCommentFilterProxy, forward, [this](auto && elem){
         if (elem.nodes.size() > 0) {
             Skeletonizer::singleton().setActive(elem.nodes.front());
-            Skeletonizer::singleton().jumpToNode(elem.nodes.front());
         }
-        /* Walking the split trees is for checking each split, so the piece is selected too —
-         * coloured, and the brush on it. As the inventory does it: an id with no object yet
-         * gets one, which is what clicking the voxel would do. */
-        bool ok = false;
-        const auto piece = elem.properties.value(skelwsprop::Piece).toString().toULongLong(&ok);
-        if (selectPiece && ok && watershedStatusOf(elem) == skelwsprop::Done && !elem.nodes.empty()) {
-            auto & seg = Segmentation::singleton();
-            seg.clearObjectSelection();
-            if (const auto objectIndex = seg.objectIndexOfSubobject(piece)) {
-                seg.selectObject(*objectIndex);
-            } else {
-                seg.selectMergedObjectFromSubObject(piece, elem.nodes.front().position);
-            }
-        }
+        /* As Go to does: the tree's object is selected, so its voxels are outlined (a split
+         * tree's piece, when it has one), and the tree is marked visited. */
+        goToTree(&elem);
     });
 }
 
