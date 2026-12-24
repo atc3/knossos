@@ -44,6 +44,10 @@ public:
     void setSegmentationVisibility(const bool visible);
     // the window is on screen with the Inventory tab in front, so Z / Shift+Z walk its objects
     bool showsInventory() const;
-    void saveSettings();
-    void loadSettings();
+    void saveSettings() override;
+    void loadSettings() override;
+protected:
+    bool event(QEvent * event) override;
+private:
+    void keepSelectionVisible();
 };
