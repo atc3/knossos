@@ -146,7 +146,7 @@ void segmentation_brush_work(const QMouseEvent *event, ViewportOrtho & vp) {
 
     if (Annotation::singleton().annotationMode.testFlag(AnnotationMode::ObjectMerge)) {
         merging(event, vp);
-    } else if (Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_Paint) || Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_OverPaint)) {//paint and erase
+    } else if (Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_Paint)) {//paint and erase
         if (event->modifiers().testFlag(Qt::AltModifier)) {
             merging(event, vp);
         } else {
@@ -717,6 +717,7 @@ void ViewportBase::handleMouseReleaseLeft(const QMouseEvent *event) {
         const auto boundedX = std::max(0, std::min(width(), event->pos().x()));
         const auto boundedY = std::max(0, std::min(height(), event->pos().y()));
         bool clicked = false;
+        bool boxed = false;
         if ((diffX < 5 && diffY < 5) || (event->pos() - mouseDown).manhattanLength() < 5) { // interpreted as click instead of drag
             // mouse released on same spot on which it was pressed down: single node selection
             auto selectedNode = pickNode(boundedX, boundedY, 10);
@@ -726,14 +727,29 @@ void ViewportBase::handleMouseReleaseLeft(const QMouseEvent *event) {
             }
         } else if (state->viewerState->nodeSelectSquareData.first != -1) {
             selectedNodes = nodeSelection(boundedX, boundedY);
+            boxed = true;
         }
+        const bool toggle = state->viewerState->nodeSelectSquareData.second == Qt::ControlModifier;
         if (clicked && Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_MergeTracing)) {
-            Skeletonizer::singleton().clickTree(**std::begin(selectedNodes), state->viewerState->nodeSelectSquareData.second == Qt::ControlModifier);
+            Skeletonizer::singleton().clickTree(**std::begin(selectedNodes), toggle);
         } else if (state->viewerState->nodeSelectSquareData.first != -1 || !selectedNodes.empty()) {//only select no nodes if we drew a selection rectangle
-            if (state->viewerState->nodeSelectSquareData.second == Qt::ControlModifier) {
+            if (toggle) {
                 Skeletonizer::singleton().toggleSelection(selectedNodes);
             } else {
                 Skeletonizer::singleton().select(selectedNodes);
+            }
+            // merge tracing works on trees — the watershed splits by the selected ones — so a
+            // box picks up the trees its nodes belong to as well
+            if (boxed && !selectedNodes.empty() && Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_MergeTracing)) {
+                QSet<treeListElement*> trees;
+                for (auto * node : selectedNodes) {
+                    trees.insert(node->correspondingTree);
+                }
+                if (toggle) {
+                    Skeletonizer::singleton().toggleSelection(trees);
+                } else {
+                    Skeletonizer::singleton().select(trees);
+                }
             }
         }
         state->viewerState->nodeSelectSquareData = std::make_pair(-1, Qt::NoModifier);//disable node selection square
@@ -817,7 +833,7 @@ void ViewportOrtho::handleMouseReleaseMiddle(const QMouseEvent *event) {
     if (!Annotation::singleton().outsideMovementArea(clickedCoordinate)) {
         EmitOnCtorDtor eocd(&SignalRelay::Signal_EventModel_handleMouseReleaseMiddle, state->signalRelay, clickedCoordinate, viewportType, event);
         const auto & mode = Annotation::singleton().annotationMode;
-        if (mode.testFlag(AnnotationMode::Mode_Paint) || mode.testFlag(AnnotationMode::Mode_OverPaint)) {
+        if (mode.testFlag(AnnotationMode::Mode_Paint)) {
             // Shift picks the 3D fill; plain middle click is the 2D one
             segmentation_flood_fill(clickedCoordinate, *this, event->modifiers().testFlag(Qt::ShiftModifier));
         }
@@ -1105,9 +1121,13 @@ void Viewport3D::focusOutEvent(QFocusEvent * event) {
     ViewportBase::focusOutEvent(event);
 }
 
-Coordinate getCoordinateFromOrthogonalClick(const QPointF pos, ViewportOrtho & vp) {
+floatCoordinate getFloatCoordinateFromOrthogonalClick(const QPointF pos, ViewportOrtho & vp) {
     const auto leftUpper = floatCoordinate{state->viewerState->currentPosition} - (vp.v1 * vp.edgeLength / vp.screenPxXPerMag1Px - vp.v2 * vp.edgeLength / vp.screenPxYPerMag1Px) * 0.5;
     return leftUpper + vp.v1 * (pos.x() / vp.screenPxXPerMag1Px - 0.5) - vp.v2 * (pos.y() / vp.screenPxYPerMag1Px - 0.5);
+}
+
+Coordinate getCoordinateFromOrthogonalClick(const QPointF pos, ViewportOrtho & vp) {
+    return getFloatCoordinateFromOrthogonalClick(pos, vp);
 }
 
 QSet<nodeListElement*> ViewportBase::nodeSelection(int x, int y) {
@@ -1132,6 +1152,50 @@ QSet<nodeListElement*> ViewportBase::nodeSelection(int x, int y) {
         selectedSet.insert(elem);
     }
     return selectedSet;
+}
+
+std::pair<bool, bool> darkenOrHideTree(treeListElement & currentTree, const ViewportType vpType);// renderer.cpp
+
+/* By position rather than by what the picking pass drew, which is only what lies within the
+ * depth cutoff, drawn as small as a node far from the plane is. A node counts when its centre
+ * is inside the rectangle in the plane and within ±boxSelectDepth slices of it, counted at
+ * the magnification on screen as the depth cutoff is — so a skeleton crossing the plane a few
+ * slices away is caught whole. Trees the viewport hides are skipped: what cannot be seen is
+ * not selected by sweeping over it. */
+QSet<nodeListElement*> ViewportOrtho::nodeSelection(int x, int y) {
+    auto & square = state->viewerState->nodeSelectionSquare;
+    square.second.x = x;
+    square.second.y = y;
+    QSet<nodeListElement*> found;
+    if (!state->viewerState->skeletonDisplayVPOrtho.testFlag(TreeDisplay::ShowInOrthoVPs)) {
+        return found;
+    }
+    const auto a = getFloatCoordinateFromOrthogonalClick(QPointF(square.first.x, square.first.y), *this);
+    const auto b = getFloatCoordinateFromOrthogonalClick(QPointF(square.second.x, square.second.y), *this);
+    const auto extent1 = (b - a).dot(v1);
+    const auto extent2 = (b - a).dot(v2);
+    const std::pair<float, float> span1{std::min(0.f, extent1), std::max(0.f, extent1)};
+    const std::pair<float, float> span2{std::min(0.f, extent2), std::max(0.f, extent2)};
+    // a slice on screen is this many mag-1 voxels thick along the normal
+    const auto & dataset = Dataset::current();
+    const auto sliceVoxels = dataset.scale.componentMul(n).length() / dataset.scales[0].componentMul(n).length();
+    const auto reach = (state->viewerState->boxSelectDepth + 0.5f) * sliceVoxels;
+    const floatCoordinate plane{state->viewerState->currentPosition};
+    for (auto & tree : state->skeletonState->trees) {
+        if (darkenOrHideTree(tree, viewportType).second) {
+            continue;
+        }
+        for (auto & node : tree.nodes) {
+            const floatCoordinate position{node.position};
+            const auto along1 = (position - a).dot(v1);
+            const auto along2 = (position - a).dot(v2);
+            if (along1 >= span1.first && along1 <= span1.second && along2 >= span2.first && along2 <= span2.second
+                    && std::abs((position - plane).dot(n)) < reach) {
+                found.insert(&node);
+            }
+        }
+    }
+    return found;
 }
 
 Coordinate ViewportOrtho::getMouseCoordinate() {

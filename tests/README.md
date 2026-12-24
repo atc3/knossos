@@ -5,6 +5,15 @@ KNOSSOS has no test harness, and CMake does not compile anything in this directo
 tinyply/ widgets/` only). These are standalone programs for the parts that are pure
 computation and worth pinning down.
 
+`ci/run_tests.sh` builds and runs all of them, the way each section below describes, and
+fails if any does. CI runs it on every push and pull request
+(`.github/workflows/ci.yml`), along with the segmentation palette's `--check`. A new `*_test.cpp` is picked up by its name; one that needs a
+library also needs a line in the script's case statement.
+
+```bash
+ci/run_tests.sh --toml11 <build>/_deps/toml11-src/single_include [--fixtures /tmp/skelws_fixtures]
+```
+
 ## distancetransform_test
 
 Exercises `segmentation/distancetransform.h`, the signed Euclidean distance transform and
@@ -152,6 +161,10 @@ silent wrap is indistinguishable from the key having done nothing.
 The tag filter is covered too: one tag shows only the ids carrying it, "any tag" every tagged
 id and nothing untagged, a tag nobody carries shows nothing, it combines with the size
 filter, and appending batch by batch under a tag filter gives what a rebuild gives.
+
+So are the three hide boxes, alone and together. "Hide erased" keeps visited and annotated
+objects, is off by default, treats nothing as erased for a caller that passes no erased
+predicate, and appending with it on gives what a rebuild gives.
 
 ```bash
 c++ -std=c++17 -O2 -I .. -o /tmp/invfilter_test inventoryfilter_test.cpp && /tmp/invfilter_test
@@ -462,7 +475,9 @@ Exercises `segmentation/objectcolor.h`, which decides the palette color of an ob
 fragment.
 - **Palette index:** seed 0 is exactly the old `key % palette size`; a seeded index is in range
   and deterministic; one seed step recolors ~99% of ids, separates ~99.8% of the pairs that
-  collide at seed 0, and uses the palette evenly.
+  collide at seed 0, and uses the palette evenly. At every seed, consecutive ids take
+  consecutive palette entries, except across a run boundary (one pair in 256), so the
+  palette's ordering for neighboring entries holds whatever the seed.
 - **Color key:** a one-fragment object is keyed on that fragment, so it looks the same as before
   it was selected; the key survives while its fragment is present and falls back to the
   smallest when it is split off; the binary search agrees with a set lookup on random objects.
@@ -484,11 +499,19 @@ Exits non-zero on failure.
 
 Not a C++ test. `resources/color_palette/segmentation.json`, the segmentation overlay
 palette, is generated from `default.json` by `resources/color_palette/segmentation_palette.py`.
-That script replaces each color within CIEDE2000 25 of white, at its own index, with a
-saturated mid-lightness color. `--check` fails if any of these hold:
-- A committed color is within that distance of white.
-- An index other than the near-white ones changed.
-- The file differs from what the script produces.
+That script does two things:
+- It replaces each color within CIEDE2000 25 of white, and each one within 2 of an earlier
+  color, with a saturated mid-lightness color.
+- It reorders the colors so that entries 1, 2 or 3 apart, counting around the end, are far
+  apart, because a watershed numbers touching pieces consecutively.
+
+The order comes from a seeded search, so `--check` tests properties rather than bytes. It
+fails if any of these hold:
+- The file is not a reordering of the colors the script picks.
+- A color is within 25 of white.
+- Two colors are within 2 of each other.
+- Two entries 1, 2 or 3 apart are within 30 of each other. The committed file has at least
+  35.
 
 ```bash
 python3 ../resources/color_palette/segmentation_palette.py --check

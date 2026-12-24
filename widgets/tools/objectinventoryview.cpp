@@ -110,8 +110,9 @@ QVariant ObjectInventoryModel::headerData(const int section, const Qt::Orientati
                             "cuts with the name in its tag field. Pick a tag in the filter to list only those.\n"
                             "Saved with the annotation.");
         case Sphericity: return tr("How compact the object is: 1 for a perfect ball, lower for flat, thin or ragged shapes.\n"
-                                   "From its voxel faces, so a voxelised ball scores about 0.66 — compare objects with each\n"
-                                   "other rather than with 1. Blank for objects scanned before this was measured: rescan.");
+                                   "From its voxel faces, so a voxelized ball scores about 0.66 — compare objects with each\n"
+                                   "other rather than with 1. Blank for objects scanned, or cut by the skeleton watershed, before\n"
+                                   "KNOSSOS measured this: rescan.");
         case Mag1Voxels: return tr("Approximate size at magnification 1: the scanned voxel count times how many\n"
                                    "magnification-1 voxels one scanned voxel covers (8 per halving). An estimate —\n"
                                    "nothing at magnification 1 is read. The same as Voxels for a 1× scan.");
@@ -163,7 +164,10 @@ bool ObjectInventoryModel::accepts(const std::size_t recordIndex) const {
                                return i < recs.size()
                                        && (objinv::Inventory::singleton().flagsFor(recs[i].id) & objinv::Flag::Visited) != 0;
                            },
-                           [&records](const std::size_t i) { return objinv::Inventory::singleton().tagIdFor(records[i].id); });
+                           [&records](const std::size_t i) { return objinv::Inventory::singleton().tagIdFor(records[i].id); },
+                           [&records](const std::size_t i) {
+                               return (objinv::Inventory::singleton().flagsFor(records[i].id) & objinv::Flag::Erased) != 0;
+                           });
 }
 
 void ObjectInventoryModel::rebuild() {
@@ -180,7 +184,10 @@ void ObjectInventoryModel::rebuild() {
                                  return i < r.size()
                                          && (objinv::Inventory::singleton().flagsFor(r[i].id) & objinv::Flag::Visited) != 0;
                              },
-                             [&records](const std::size_t i) { return objinv::Inventory::singleton().tagIdFor(records[i].id); });
+                             [&records](const std::size_t i) { return objinv::Inventory::singleton().tagIdFor(records[i].id); },
+                             [&records](const std::size_t i) {
+                                 return (objinv::Inventory::singleton().flagsFor(records[i].id) & objinv::Flag::Erased) != 0;
+                             });
     sortRows();
     staleUnderOrder = false;
     endResetModel();
@@ -543,21 +550,27 @@ QVariant ObjectInventoryModel::data(const QModelIndex & modelIndex, const int ro
 ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     auto & inv = objinv::Inventory::singleton();
 
-    scanButton.setToolTip(tr("Read the segmentation layer in the background and list every object it finds."));
-    rescanButton.setToolTip(tr("Throw the list away and read the layer again."));
+    scanButton.setToolTip(tr("List every object in the segmentation as this annotation has it, from scratch.\n"
+                             "Reads the dataset's blocks in the background, and the ones this annotation\n"
+                             "has painted from the annotation instead, unsaved painting included. Where the\n"
+                             "dataset stores no segmentation, lists what the annotation painted.\n"
+                             "While a scan runs this pauses it, and then resumes it — unless the annotation\n"
+                             "changed in between, which would leave the blocks already read out of date,\n"
+                             "so it starts over instead. To start an unchanged stopped scan over, pick\n"
+                             "another detail level."));
     deleteButton.setToolTip(tr("Set every voxel of the selected object to background, for removing a\n"
                                "false positive outright. Walks the object's own bounding box and is\n"
                                "one undo step. Delete or Backspace does it while this list has focus, and\n"
                                "%1 from anywhere, on the object . and , last moved to.").arg(QKeySequence(Qt::CTRL + Qt::Key_Backspace).toString(QKeySequence::NativeText)));
-    annotationButton.setToolTip(tr("List what this annotation has painted, rather than what the dataset stores.\n"
-                                   "Reads the blocks you have edited — no network, and it sees unsaved work,\n"
-                                   "but nothing that was already baked into the volume."));
     magCombo.setToolTip(tr("How much detail to read. Coarser is much faster but misses small objects."));
     minVoxelsSpin.setRange(0, 1000000000);
     minVoxelsSpin.setSingleStep(50);
     minVoxelsSpin.setToolTip(tr("Hide anything smaller than this, so the walk is not mostly specks."));
     hideKnownCheck.setToolTip(tr("Hide objects the annotation already has, so the list drains as you work."));
     hideVisitedCheck.setToolTip(tr("Hide objects you have already stepped to."));
+    hideErasedCheck.setToolTip(tr("Hide objects whose State says erased: erased from this list, or painted over, even in part.\n"
+                                  "Applies when ticked. One erased after that stays listed until the list is filtered or\n"
+                                  "rerouted again, so the . and , walk never skips an object."));
     for (auto * edit : {&minIdEdit, &maxIdEdit}) {
         // ids are 64-bit, past what a spin box holds; empty means no bound on that side
         edit->setValidator(new QRegularExpressionValidator(QRegularExpression("\\d{0,20}"), edit));
@@ -568,16 +581,14 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     minIdEdit.setToolTip(tr("Show only ids from this one up, inclusive. Empty for no lower bound."));
     maxIdEdit.setToolTip(tr("Show only ids up to this one, inclusive. Empty for no upper bound."));
     rerouteButton.setToolTip(tr("Plan the Route again over the objects shown now, starting from where you are.\n"
-                                "Objects marked visited since the list was last rebuilt drop out first when\n"
-                                "“hide visited” is on, so this picks up where you left off."));
+                                "Objects visited or erased since the list was last rebuilt drop out first when\n"
+                                "“hide visited” or “hide erased” is on, so this picks up where you left off."));
     progressBar.setTextVisible(false);
     progressBar.setMaximumWidth(140);
     progressBar.hide();
     statusLabel.setWordWrap(true);
 
     controlLayout.addWidget(&scanButton);
-    controlLayout.addWidget(&rescanButton);
-    controlLayout.addWidget(&annotationButton);
     controlLayout.addWidget(&deleteButton);
     controlLayout.addWidget(&magLabel);
     controlLayout.addWidget(&magCombo);
@@ -588,6 +599,7 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     filterLayout.addWidget(&minVoxelsSpin);
     filterLayout.addWidget(&hideKnownCheck);
     filterLayout.addWidget(&hideVisitedCheck);
+    filterLayout.addWidget(&hideErasedCheck);
     filterLayout.addWidget(&idRangeLabel);
     filterLayout.addWidget(&minIdEdit);
     filterLayout.addWidget(&idRangeDash);
@@ -642,6 +654,11 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     QObject::connect(&table, &QTreeView::doubleClicked, this, [this](const QModelIndex & i) { jumpToRow(i.row()); });
     QObject::connect(table.selectionModel(), &QItemSelectionModel::currentRowChanged, this, [this]() { refreshControls(); });
     QObject::connect(&inv, &objinv::Inventory::flagsChanged, this, [this]() { repaintTimer.start(); });
+    // Resume turns into Scan, and the status line says the list is out of date
+    QObject::connect(&inv, &objinv::Inventory::staleChanged, this, [this]() {
+        refreshControls();
+        refreshStatus();
+    });
     tagCombo.setToolTip(tr("List only objects carrying a tag — the skeleton watershed tags the pieces it cuts — "
                            "or any tag at all. The walk keys then step through just those."));
     tagCombo.setSizeAdjustPolicy(QComboBox::AdjustToContents);
@@ -677,15 +694,14 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     });
 
     QObject::connect(&scanButton, &QPushButton::clicked, this, [this, &inv]() {
-        switch (inv.state()) {
-        case objinv::State::Scanning: inv.pause(); break;
-        case objinv::State::Paused:
-        case objinv::State::Stalled: inv.resume(); break;
-        default: inv.startScan(magCombo.currentData().toInt()); break;
+        if (inv.state() == objinv::State::Scanning) {
+            inv.pause();
+        } else if (continuesScan()) {
+            inv.resume();
+        } else {
+            inv.scan(magCombo.currentData().toInt(), this);
         }
     });
-    QObject::connect(&rescanButton, &QPushButton::clicked, this, [&inv]() { inv.rescan(); });
-    QObject::connect(&annotationButton, &QPushButton::clicked, this, [this, &inv]() { inv.scanAnnotation(this); });
     QObject::connect(&deleteButton, &QPushButton::clicked, this, &ObjectInventoryView::eraseCurrentEntry);
     /* Delete and Backspace erase the highlighted object while the list has focus.
      *
@@ -698,11 +714,15 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
         shortcut->setAutoRepeat(false);
         QObject::connect(shortcut, &QShortcut::activated, this, &ObjectInventoryView::eraseCurrentEntry);
     }
-    QObject::connect(&magCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() { refreshStatus(); });
+    QObject::connect(&magCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
+        refreshControls();// Resume becomes Scan at another level
+        refreshStatus();
+    });
 
     QObject::connect(&minVoxelsSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this]() { applyFilterFromControls(); });
     QObject::connect(&hideKnownCheck, &QCheckBox::toggled, this, [this]() { applyFilterFromControls(); });
     QObject::connect(&hideVisitedCheck, &QCheckBox::toggled, this, [this]() { applyFilterFromControls(); });
+    QObject::connect(&hideErasedCheck, &QCheckBox::toggled, this, [this]() { applyFilterFromControls(); });
     QObject::connect(table.header(), &QHeaderView::sortIndicatorChanged, this, [this](const int column) {
         refreshStatus();
         if (column == ObjectInventoryModel::Route && !model.routeNote.isEmpty()) {
@@ -800,6 +820,7 @@ void ObjectInventoryView::applyFilterFromControls() {
     f.minVoxels = static_cast<std::uint64_t>(minVoxelsSpin.value());
     f.hideKnown = hideKnownCheck.isChecked();
     f.hideVisited = hideVisitedCheck.isChecked();
+    f.hideErased = hideErasedCheck.isChecked();
     bool ok = false;
     if (const auto lo = minIdEdit.text().toULongLong(&ok); ok) {
         f.minId = lo;
@@ -903,16 +924,23 @@ void ObjectInventoryView::rebuildMagCombo() {
     magCombo.view()->setMinimumWidth(magCombo.view()->sizeHintForColumn(0) + 2 * magCombo.view()->frameWidth() + 8);
 }
 
+bool ObjectInventoryView::continuesScan() const {
+    const auto & inv = objinv::Inventory::singleton();
+    if (!inv.resumable()) {
+        return false;
+    }
+    const auto wanted = magCombo.currentData().toInt();
+    return (wanted != 0 ? wanted : inv.autoMag()) == inv.scanMag();
+}
+
 void ObjectInventoryView::refreshControls() {
     const auto & inv = objinv::Inventory::singleton();
     const auto scanning = inv.state() == objinv::State::Scanning;
     const auto probing = inv.state() == objinv::State::Probing;
-    const auto resumable = inv.state() == objinv::State::Paused || inv.state() == objinv::State::Stalled;
     const auto usable = inv.state() != objinv::State::Unsupported;
-    scanButton.setText(scanning ? tr("Pause") : probing ? tr("Checking…") : resumable ? tr("Resume") : tr("Scan"));
-    scanButton.setEnabled(usable && !probing);
-    rescanButton.setEnabled(usable && inv.scanRecordCount() != 0);
-    annotationButton.setEnabled(!scanning);
+    // unsweepable is no reason to disable it: Scan then lists what the annotation painted
+    scanButton.setText(scanning ? tr("Pause") : probing ? tr("Checking…") : continuesScan() ? tr("Resume") : tr("Scan"));
+    scanButton.setEnabled(!probing);
     deleteButton.setEnabled(!scanning && table.currentIndex().isValid());
     magCombo.setEnabled(usable && !scanning);
     progressBar.setVisible(scanning);
@@ -1107,6 +1135,7 @@ void ObjectInventoryView::loadSettings() {
     minVoxelsSpin.setValue(settings.value(INVENTORY_MIN_VOXELS, 0).toInt());
     hideKnownCheck.setChecked(settings.value(INVENTORY_HIDE_KNOWN, false).toBool());
     hideVisitedCheck.setChecked(settings.value(INVENTORY_HIDE_VISITED, false).toBool());
+    hideErasedCheck.setChecked(settings.value(INVENTORY_HIDE_ERASED, false).toBool());
     // the header state carries the sort column and direction; keyed afresh whenever a column
     // is added, since a saved state describes the table as it was
     const auto header = settings.value(INVENTORY_HEADER_V5).toByteArray();
@@ -1123,6 +1152,7 @@ void ObjectInventoryView::saveSettings() {
     settings.setValue(INVENTORY_MIN_VOXELS, minVoxelsSpin.value());
     settings.setValue(INVENTORY_HIDE_KNOWN, hideKnownCheck.isChecked());
     settings.setValue(INVENTORY_HIDE_VISITED, hideVisitedCheck.isChecked());
+    settings.setValue(INVENTORY_HIDE_ERASED, hideErasedCheck.isChecked());
     settings.setValue(INVENTORY_HEADER_V5, table.header()->saveState());
     settings.endGroup();
 }

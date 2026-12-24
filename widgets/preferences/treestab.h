@@ -78,6 +78,7 @@ class TreesTab : public QWidget
     QString lutFilePath;
     QPushButton loadTreeLUTButton{tr("Load …")};
     QDoubleSpinBox depthCutoffSpin;
+    QSpinBox boxSelectDepthSpin;
     QComboBox renderQualityCombo;
     // tree visibility
     QGroupBox visibilityGroup{tr("Tree Visibility")};

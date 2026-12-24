@@ -114,10 +114,7 @@ class MainWindow : public QMainWindow {
     std::map<AnnotationMode, QString> workModes{ {AnnotationMode::Mode_MergeTracing, tr("Merge Tracing")},
                                                  {AnnotationMode::Mode_Tracing, tr("Tracing")},
                                                  {AnnotationMode::Mode_TracingAdvanced, tr("Tracing Advanced")},
-                                                 {AnnotationMode::Mode_Merge, tr("Segmentation Merge")},
                                                  {AnnotationMode::Mode_Paint, tr("Segmentation Paint")},
-                                                 {AnnotationMode::Mode_OverPaint, tr("Segmentation Overpaint")},
-                                                 {AnnotationMode::Mode_CellSegmentation, tr("Segmentation Cell Painting")},
                                                  {AnnotationMode::Mode_ShapeInterpolation, tr("Segmentation Shape Interpolation")},
                                                  {AnnotationMode::Mode_Selection, tr("Review")},
                                                };
@@ -186,10 +183,6 @@ class MainWindow : public QMainWindow {
     void refreshMagLockAction();
     QAction *undoAction{};
     QAction *redoAction{};
-    // cell mode
-    QAction *cytoAction{};
-    QAction *plusNucAction{};
-    QAction *nucAction{};
 
     virtual void resizeEvent(QResizeEvent *event) override;
     virtual void dragEnterEvent(QDragEnterEvent *event) override;

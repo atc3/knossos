@@ -69,6 +69,7 @@
 #include <QThread>
 #include <QVector>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -123,8 +124,19 @@ struct MagOption {
     bool sampled{false};
 };
 
+/* The blocks the annotation has painted, as they stood when a scan started: which ones, and
+ * each level's step. Coordinates only — the scan copies a block's voxels out of the loader
+ * when it reaches it, so it never holds a second copy of the whole annotation. Immutable once
+ * made, which is what lets the worker share it. */
+struct PaintedBlocks {
+    std::size_t layerId{0};
+    std::vector<std::unordered_set<CoordOfCube>> byMag;// index: log2 of the magnification
+    std::vector<std::array<std::int32_t, 3>> step;     // per level, in magnification-1 voxels
+    std::size_t count() const;
+};
+
 /* Everything the worker needs, handed over by value. There is deliberately no pointer back
- * to anything on the GUI thread. */
+ * to anything on the GUI thread; painted blocks are read from the loader, under its lock. */
 struct ScanSpec {
     Dataset layer;            // a private copy, magnification fields already overridden
     std::size_t magIndex{0};
@@ -134,6 +146,9 @@ struct ScanSpec {
     std::size_t idCap{500000};
     int maxInFlight{4};
     QString cachePath;
+    /* Read in place of the stored blocks, or over them: what is listed is the segmentation as
+     * this annotation has it, unsaved painting included. Null for a dataset-only sweep. */
+    std::shared_ptr<const PaintedBlocks> painted;
 };
 
 class Scanner : public QObject {
@@ -181,6 +196,17 @@ private:
     void abortInFlight();
     Fetch decode(const CoordOfCube & cube, const QByteArray & payload, std::vector<std::uint64_t> & out) const;
     void ingest(const CoordOfCube &, const std::vector<std::uint64_t> &);
+    /* The annotation's paint, which wins over what the dataset stores.
+     *
+     * readPainted: the block as painted at the scan's own level, read instead of fetching the
+     * stored one, which it replaces whole. overlayPainted: blocks painted at other levels,
+     * laid over the stored voxels — or over background, where nothing is stored — voxel by
+     * voxel at the same place; true when any covers this block. deliver: counts what the
+     * stored block read as, lays the paint over it and folds in whatever there is. */
+    bool readPainted(const CoordOfCube &, std::vector<std::uint64_t> & out);
+    bool overlayPainted(const CoordOfCube &, std::vector<std::uint64_t> & voxels, bool stored);
+    void deliver(const CoordOfCube &, Fetch fetched);
+    bool decodePainted(std::size_t magIndex, const CoordOfCube &, std::vector<std::uint64_t> & out) const;
     void flushDeltas(bool force);
     void maybeCheckpoint(bool force);
     void writeCache(bool complete);
@@ -199,11 +225,13 @@ private:
      * completion in turn, so they never overlap. 16 MiB once per sweep instead of per
      * request, and given back when the sweep ends (releaseDecodeBuffer). */
     std::vector<std::uint64_t> decodeBuffer;
+    std::vector<std::uint64_t> paintBuffer;// a block painted at another level; only made when one is
     void releaseDecodeBuffer();
 
     SweepCursor sweep;            // how far the walk has got, in a form a resume can trust
     std::uint32_t grid[3]{1, 1, 1};
-    quint64 cubesTotal{0}, cubesDone{0}, cubesAbsent{0}, cubesEmpty{0}, cubesCorrupt{0};
+    quint64 cubesTotal{0}, cubesDone{0}, cubesAbsent{0}, cubesEmpty{0}, cubesCorrupt{0}, cubesPainted{0};
+    bool readPainting{false};     // the records include painting, this run's or the cache's
     std::unordered_map<std::uint64_t, QNetworkReply *> inFlight;
     std::unordered_map<std::uint64_t, int> attempts;
     int consecutiveGiveUps{0};
@@ -251,8 +279,11 @@ public:
      * worth knowing, and a progress bar alone does not say it. */
     std::optional<int> etaSeconds() const;
     QString progressLine() const;
-    // Whether the annotation has been edited since the sweep, i.e. whether the list may lag.
+    // Whether the annotation was painted, or another one opened, since the scan read it.
     bool mayBeStale() const;
+    // Whether the scan button continues a scan rather than starting one: paused, stalled, or
+    // left partway by an earlier session.
+    bool resumable() const;
     quint8 flagsFor(std::uint64_t soid) const;
     void setFlag(std::uint64_t soid, Flag, bool on);
     std::size_t countWith(Flag) const;
@@ -313,16 +344,14 @@ public:
     std::size_t cubeBudget() const;
 
 public slots:
-    void startScan(int mag = 0);// 0 = auto
-    /* Tallies the annotation's own cubes rather than the dataset's.
+    /* Lists every object in the segmentation as this annotation has it, from scratch.
      *
-     * The dataset sweep reads what the server stores, which on a volume whose segmentation
-     * was never baked out is nothing at all — there the annotation *is* the segmentation,
-     * and it is also the only part that is ever out of date in the other direction. Runs
-     * on this thread against the loader's cache of modified cubes: bounded by what has
-     * been painted, no network, and no magnification to choose, since those cubes are held
-     * at whatever magnification they were painted at. */
-    void scanAnnotation(QWidget * parent = nullptr);
+     * One sweep over the dataset's blocks at `mag` (0: the budget picks), in the background,
+     * in which every block the annotation has painted is read from the annotation instead —
+     * so unsaved painting counts, a watershed's pieces are found, and what was painted over is
+     * gone. Where the dataset stores no segmentation, or cannot be swept, the annotation is
+     * all there is, and only its painted blocks are read. Any earlier list is thrown away. */
+    void scan(int mag = 0, QWidget * parent = nullptr);
     /* Sets every voxel of one object to background.
      *
      * For removing a false positive outright rather than painting over it. Walks the
@@ -331,9 +360,9 @@ public slots:
      * to a block that is not loaded is dropped without a word. Undoable as one step. */
     bool eraseObject(quint64 soid, QWidget * parent = nullptr);
     void pause();
+    // a paused, stalled or partial scan, from where it stopped, unless the painting changed since
     void resume();
     void cancel();
-    void rescan();
     void onDatasetChanged();
     void onLoaderProgress(int count);
 
@@ -353,9 +382,21 @@ signals:
     void recordsRevised(quint64 first, quint64 last);
     void magOptionsChanged();
     void warning(QString);
+    void staleChanged();
 
 private:
+    // starts the sweep, or continues it from the cache when one is there; see scan()
+    void startScan(int mag);
+    /* Tallies only the annotation's painted blocks, for a dataset with nothing to sweep. Runs
+     * on this thread against the loader's cache of modified cubes: bounded by what has been
+     * painted, no network, and no magnification to choose, since those cubes are held at
+     * whatever magnification they were painted at. */
+    void scanAnnotation(QWidget * parent, const QString & why);// why there is nothing to sweep
+    // the annotation's painted blocks as of now; see PaintedBlocks
+    std::shared_ptr<const PaintedBlocks> paintedBlocks();
     void setState(State, const QString & detail = {});
+    // the painting changed after the list read it; see mayBeStale()
+    void markStale();
     bool layerUsable(QString & why) const;
     void loadCache();
     QString cachePathFor(int mag) const;
@@ -389,7 +430,11 @@ private:
     quint64 done{0}, total{0};
     QDateTime timestamp;
     bool probedThisDataset{false};
-    bool fromAnnotation{false};// the list came from the annotation, not from the dataset
+    bool fromAnnotation{false};// the list came from the annotation alone: the dataset stores none
+    bool partial{false};       // the list is a scan an earlier session left partway
+    bool paintedSince{false};  // painted, or another annotation opened, after the scan read it
+    bool listPainted{false};   // the list includes an annotation's painting
+    QString annotationOnlyWhy; // why the list is the annotation alone, when it is
     bool warnedTruncated{false};
     /* A scan asked for before the magnifications were known. Probing has to happen first —
      * it is what decides which levels exist — so the request waits here for it. -1 is no

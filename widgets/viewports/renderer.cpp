@@ -1862,16 +1862,6 @@ void ViewportOrtho::renderBrush(const Coordinate coord) {
         } else {
             outline(r, g, b);
         }
-        if (Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_Paint) && Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_OverPaint)) { // fill brush with object color
-            glBegin(GL_TRIANGLE_FAN);
-            glColor4f(r, g, b, .25);
-            glVertex3f(center.x, center.y, center.z);
-            for (const auto & point : vertices) {
-                glVertex3f(point.x, point.y, point.z);
-            }
-            glVertex3f(vertices.front().x, vertices.front().y, vertices.front().z); // close triangle fan
-            glEnd();
-        }
 
     };
     const auto objColor = seg.colorOfSelectedObject();

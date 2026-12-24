@@ -1,0 +1,226 @@
+# Build KNOSSOS, run the unit tests in tests/, and smoke-test the app.
+#
+# Every push and pull request gets the two Linux jobs, which GitHub picks up within seconds:
+# the unit tests, and a full build of the app with an offscreen smoke test. The macOS build,
+# the platform releases are made for, runs on pushes to master and when started by hand
+# (Actions > CI > Run workflow, on any branch). It is kept off pull requests because GitHub
+# is short of Apple Silicon runners: in December 2026 most macOS jobs here waited the full
+# 15 minutes and were cancelled as "not acquired", and GitHub's own note on them read "Due to
+# capacity constraints, jobs targeting macOS arm64 runners may experience longer queue
+# times." Intel macOS runners are no way round it: Homebrew no longer has bottles for them.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+# a newer push to the same branch or PR cancels the run it replaces
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash  # with -eo pipefail, so a failing command in a pipe fails the step
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+
+jobs:
+  tests:
+    name: Unit tests (Linux, GCC)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install snappy and numpy
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libsnappy-dev python3-numpy
+
+      - name: Fetch toml11
+        # the same branch the app's build fetches (CMakeLists.txt, FetchContent_Declare)
+        run: git clone --quiet --depth 1 --branch main https://github.com/ToruNiina/toml11.git "$RUNNER_TEMP/toml11"
+
+      - name: Run every tests/*_test.cpp
+        # skeletonwatershed_test runs without its fixtures, which come from the 3dem repository
+        run: ci/run_tests.sh --toml11 "$RUNNER_TEMP/toml11/single_include"
+
+      - name: Check the segmentation palette
+        # segmentation.json against the script that generates it; see tests/README.md
+        run: python3 resources/color_palette/segmentation_palette.py --check
+
+  linux:
+    name: Build and smoke test (Linux, GCC)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the build stamps `git describe` into the app
+
+      - name: Install dependencies
+        # Ubuntu's Qt 5.15, Python 3.12, Boost and snappy. PythonQt's QtAll wraps every Qt
+        # module in its list (extensions/PythonQt_QtAll/CMakeLists.txt), so all of those too.
+        # QtKeychain and QuaZip are built below; libsecret, zlib and bzip2 are for them.
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends ninja-build pkg-config \
+              qtbase5-dev libqt5opengl5-dev qtdeclarative5-dev libqt5svg5-dev qttools5-dev \
+              qtmultimedia5-dev libqt5xmlpatterns5-dev libglu1-mesa-dev python3-dev \
+              libboost-dev libsnappy-dev libsecret-1-dev zlib1g-dev libbz2-dev \
+              libxcb1-dev libxxf86vm-dev  # CMakeLists.txt links xcb and Xxf86vm on Ubuntu
+
+      - name: Dependency cache key
+        id: deps
+        run: echo "key=deps-${ImageOS:-linux}-${{ runner.arch }}-qt$(qmake -query QT_VERSION)-${{ hashFiles('ci/build_deps.sh') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore PythonQt, QtKeychain and QuaZip
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: ~/knossos-deps
+          key: ${{ steps.deps.outputs.key }}
+
+      - name: Build PythonQt, QtKeychain and QuaZip
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: QT_PREFIX=/usr PYTHON_ROOT=/usr ci/build_deps.sh ~/knossos-deps && rm -rf ~/knossos-deps/src
+
+      - name: Configure
+        run: |
+          # BUILD_SHARED_LIBS=ON: left unset, CMakeLists.txt searches for static libraries
+          # first, and links Ubuntu's libpython3.12.a, which is not position-independent
+          cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+                -DCMAKE_CXX_FLAGS=-Wno-deprecated-declarations \
+                -DCMAKE_PREFIX_PATH="$HOME/knossos-deps" \
+                -DPython_FIND_STRATEGY=LOCATION -DPython_ROOT_DIR=/usr
+
+      - name: Build
+        # -k 0: keep going past a failed file, so one run reports every error
+        run: cmake --build build -- -k 0 2>&1 | tee build.log
+
+      - name: List compiler warnings
+        if: always()
+        run: |
+          touch build.log
+          grep -E "warning:" build.log | sed "s|$GITHUB_WORKSPACE/||" | sort -u > warnings.txt || true
+          n=$(wc -l < warnings.txt | tr -d ' ')
+          echo "$n distinct compiler warnings"
+          cat warnings.txt
+          {
+            echo "### Linux: $n distinct compiler warnings"
+            if [ "$n" -gt 0 ]; then echo '```'; cat warnings.txt; echo '```'; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test (knossos exit)
+        # As on macOS below: start, import from Python through PythonQt, quit after 5 s. The
+        # app's rpath is only $ORIGIN, so it is told where QtKeychain and QuaZip are.
+        run: |
+          mkdir -p "$RUNNER_TEMP/home"
+          deps="$HOME/knossos-deps/lib"  # before HOME changes below
+          LD_LIBRARY_PATH="$deps" HOME="$RUNNER_TEMP/home" QT_QPA_PLATFORM=offscreen \
+              timeout 120 build/knossos exit 2>&1 | tee smoke.log
+          if grep -q "Traceback" smoke.log; then echo "::error::Python raised during the smoke test"; exit 1; fi
+          grep -q "testing from PythonQt.QtGui import QPushButton" smoke.log || { echo "::error::the smoke test never reached its Python imports"; exit 1; }
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-logs
+          path: |
+            build.log
+            smoke.log
+          if-no-files-found: ignore
+
+  build:
+    name: Build, unit tests and smoke test (macOS)
+    if: github.event_name != 'pull_request'  # see the top of this file
+    # macOS 26, GitHub's current standard Apple Silicon image
+    runs-on: macos-26
+    timeout-minutes: 60  # a cold run, dependencies included, takes about 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the build stamps `git describe` into the app
+
+      - name: Install Homebrew dependencies
+        run: brew install qt@5 python@3.12 boost snappy ninja
+
+      - name: Dependency cache key
+        id: deps
+        # ImageOS (e.g. macos26): dependencies built against one macOS release stay with it
+        run: echo "key=deps-${ImageOS:-macos}-${{ runner.arch }}-qt$(brew list --versions qt@5 | awk '{print $2}')-${{ hashFiles('ci/build_deps.sh') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore PythonQt, QtKeychain and QuaZip
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: ~/knossos-deps
+          key: ${{ steps.deps.outputs.key }}
+
+      - name: Build PythonQt, QtKeychain and QuaZip
+        if: steps.cache.outputs.cache-hit != 'true'
+        # sources and build trees are not worth caching, only the installed prefix
+        run: ci/build_deps.sh ~/knossos-deps && rm -rf ~/knossos-deps/src
+
+      - name: Configure
+        run: |
+          cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_CXX_FLAGS=-Wno-deprecated-declarations \
+                -DCMAKE_PREFIX_PATH="$(brew --prefix qt@5);$HOME/knossos-deps" \
+                -DPython_FIND_STRATEGY=LOCATION -DPython_ROOT_DIR="$(brew --prefix python@3.12)"
+
+      - name: Build
+        run: cmake --build build -- -k 0 2>&1 | tee build.log
+
+      - name: Run every tests/*_test.cpp
+        run: ci/run_tests.sh --toml11 build/_deps/toml11-src/single_include
+
+      - name: List compiler warnings
+        if: always()
+        run: |
+          touch build.log
+          grep -E "warning:" build.log | sed "s|$GITHUB_WORKSPACE/||" | sort -u > warnings.txt || true
+          n=$(wc -l < warnings.txt | tr -d ' ')
+          echo "$n distinct compiler warnings"
+          cat warnings.txt
+          {
+            echo "### macOS: $n distinct compiler warnings"
+            if [ "$n" -gt 0 ]; then echo '```'; cat warnings.txt; echo '```'; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Link the dependency libraries into the app
+        # The app's rpath is its own Frameworks folder. A local build tree gets these links by
+        # hand; ci/package_macos_dmg.sh copies the real files instead.
+        run: |
+          mkdir -p build/knossos.app/Contents/Frameworks
+          ln -sf "$HOME"/knossos-deps/lib/*.dylib build/knossos.app/Contents/Frameworks/
+
+      - name: Smoke test (knossos exit)
+        # `exit` starts the app, imports from Python through PythonQt and quits after 5 s.
+        # Offscreen: a CI runner has no display to put a window on.
+        run: |
+          mkdir -p "$RUNNER_TEMP/home"
+          HOME="$RUNNER_TEMP/home" QT_QPA_PLATFORM=offscreen \
+              perl -e 'alarm 120; exec @ARGV' build/knossos.app/Contents/MacOS/knossos exit 2>&1 | tee smoke.log
+          if grep -q "Traceback" smoke.log; then echo "::error::Python raised during the smoke test"; exit 1; fi
+          grep -q "testing from PythonQt.QtGui import QPushButton" smoke.log || { echo "::error::the smoke test never reached its Python imports"; exit 1; }
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-logs
+          path: |
+            build.log
+            smoke.log
+          if-no-files-found: ignore

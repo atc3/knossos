@@ -125,9 +125,7 @@ class ObjectInventoryView : public QWidget {
     FlowLayout controlLayout, filterLayout;
     QHBoxLayout bottomLayout;
 
-    QPushButton scanButton{tr("Scan")};
-    QPushButton rescanButton{tr("Rescan")};
-    QPushButton annotationButton{tr("Scan annotation")};
+    QPushButton scanButton{tr("Scan")};// and Pause, and Resume
     QPushButton deleteButton{tr("Erase object")};
     QComboBox magCombo;
     QLabel magLabel{tr("detail")};
@@ -137,6 +135,7 @@ class ObjectInventoryView : public QWidget {
     QSpinBox minVoxelsSpin;
     QCheckBox hideKnownCheck{tr("hide annotated")};
     QCheckBox hideVisitedCheck{tr("hide visited")};
+    QCheckBox hideErasedCheck{tr("hide erased")};
     QLabel idRangeLabel{tr("ids")};
     QLineEdit minIdEdit, maxIdEdit;
     QLabel idRangeDash{tr("–")};
@@ -184,6 +183,10 @@ private:
     void applyFilterFromControls();
     void rerouteShown();
     void refreshControls();
+    /* Whether the scan button continues the scan there is — paused, stalled, or left partway
+     * by an earlier session — rather than starting one. Only at the level that scan reads:
+     * picking another detail level is how a stopped scan is started over. */
+    bool continuesScan() const;
     void refreshTagCombo();
     void refreshStatus();
     void refreshVisibleRows();

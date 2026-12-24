@@ -56,6 +56,7 @@ struct Filter {
     std::uint64_t maxId{std::numeric_limits<std::uint64_t>::max()};
     bool hideKnown{false};  // hide ids the annotation already has an object for
     bool hideVisited{false};// hide ids already stepped through this session
+    bool hideErased{false}; // hide ids erased, or painted over even in part
     /* Only ids carrying this tag. Tags are interned by the caller to small integers, so this
      * stays free of strings: NO_TAG_FILTER shows everything, ANY_TAG every id with some tag,
      * anything else that one tag. */
@@ -69,6 +70,11 @@ struct NoTags {
     std::uint32_t operator()(std::size_t) const { return 0; }
 };
 
+// What `accepts` asks when no erased predicate is passed: nothing is erased.
+struct NoneErased {
+    bool operator()(std::size_t) const { return false; }
+};
+
 inline bool tagMatches(const std::uint32_t wanted, const std::uint32_t has) {
     if (wanted == Filter::NO_TAG_FILTER) {
         return true;
@@ -79,12 +85,12 @@ inline bool tagMatches(const std::uint32_t wanted, const std::uint32_t has) {
     return has == wanted;
 }
 
-/* `known` and `visited` are called with a record index. They are predicates rather than
- * containers so the caller can answer from whatever it has — a bitset for visited, a
+/* `known`, `visited` and `erased` are called with a record index. They are predicates rather
+ * than containers so the caller can answer from whatever it has — a bitset for visited, a
  * lookup into the segmentation for known — without this header knowing about either.
  * `tagOf` likewise answers with the record's interned tag, 0 for none. */
-template<typename Record, typename Known, typename Visited, typename TagOf = NoTags>
-bool accepts(const Record & r, const std::size_t i, const Filter & f, Known known, Visited visited, TagOf tagOf = {}) {
+template<typename Record, typename Known, typename Visited, typename TagOf = NoTags, typename Erased = NoneErased>
+bool accepts(const Record & r, const std::size_t i, const Filter & f, Known known, Visited visited, TagOf tagOf = {}, Erased erased = {}) {
     if (r.voxels < f.minVoxels || r.voxels > f.maxVoxels) {
         return false;
     }
@@ -97,18 +103,21 @@ bool accepts(const Record & r, const std::size_t i, const Filter & f, Known know
     if (f.hideVisited && visited(i)) {
         return false;
     }
+    if (f.hideErased && erased(i)) {
+        return false;
+    }
     if (!tagMatches(f.tag, f.tag == Filter::NO_TAG_FILTER ? 0 : tagOf(i))) {
         return false;
     }
     return true;
 }
 
-template<typename Records, typename Known, typename Visited, typename TagOf = NoTags>
-std::vector<std::uint32_t> buildRows(const Records & records, const Filter & f, Known known, Visited visited, TagOf tagOf = {}) {
+template<typename Records, typename Known, typename Visited, typename TagOf = NoTags, typename Erased = NoneErased>
+std::vector<std::uint32_t> buildRows(const Records & records, const Filter & f, Known known, Visited visited, TagOf tagOf = {}, Erased erased = {}) {
     std::vector<std::uint32_t> rows;
     rows.reserve(records.size());
     for (std::size_t i = 0; i < records.size(); ++i) {
-        if (accepts(records[i], i, f, known, visited, tagOf)) {
+        if (accepts(records[i], i, f, known, visited, tagOf, erased)) {
             rows.push_back(static_cast<std::uint32_t>(i));
         }
     }
@@ -120,12 +129,12 @@ std::vector<std::uint32_t> buildRows(const Records & records, const Filter & f, 
  * Returns how many rows were added, so a caller can skip emitting a row-insertion signal
  * altogether — most batches during a sweep of empty tissue add nothing, and a view does
  * layout work on every signal it gets. */
-template<typename Records, typename Known, typename Visited, typename TagOf = NoTags>
+template<typename Records, typename Known, typename Visited, typename TagOf = NoTags, typename Erased = NoneErased>
 std::size_t appendRows(std::vector<std::uint32_t> & rows, const Records & records,
-                       const std::size_t firstNew, const Filter & f, Known known, Visited visited, TagOf tagOf = {}) {
+                       const std::size_t firstNew, const Filter & f, Known known, Visited visited, TagOf tagOf = {}, Erased erased = {}) {
     const auto before = rows.size();
     for (std::size_t i = firstNew; i < records.size(); ++i) {
-        if (accepts(records[i], i, f, known, visited, tagOf)) {
+        if (accepts(records[i], i, f, known, visited, tagOf, erased)) {
             rows.push_back(static_cast<std::uint32_t>(i));
         }
     }

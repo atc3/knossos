@@ -49,14 +49,14 @@ enum AnnotationMode {
     Mode_TracingAdvanced = (1 << 8) | NodeEditing | SkeletonCycles,
 
     Mode_Paint = (1 << 9) | Brush | ObjectSelection,
-    Mode_OverPaint = (1 << 10) | Brush | ObjectSelection,
-    Mode_Merge = (1 << 11) | Brush | ObjectSelection | ObjectMerge,
-    Mode_MergeSimple = (1 << 12) | Brush | ObjectMerge,
+    /* 1 << 10 and 1 << 11 were Segmentation Overpaint and Segmentation Merge, and 1 << 15
+     * Segmentation Cell Painting. Left unused: the mode is saved in the settings by value,
+     * and MainWindow::loadSettings() maps those old values onto the modes that remain. */
+    Mode_MergeSimple = (1 << 12) | Brush | ObjectMerge,// the scripted job mode; never in the mode list
 
     Mode_MergeTracing = (1 << 13) | NodeEditing | LinkedNodes | SkeletonCycles,
 
     Mode_Selection = (1 << 14) | NodeSelection | ObjectSelection,
-    Mode_CellSegmentation = (1 << 15) | Mode_Paint,
     // shape interpolation composes Mode_Paint so it inherits Brush/ObjectSelection
     // routing and satisfies the paint gate in writeVoxels()
     Mode_ShapeInterpolation = (1 << 16) | Mode_Paint

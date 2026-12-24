@@ -100,6 +100,7 @@ class ViewportOrtho : public ViewportBase {
     // returns true when the click was consumed as a shape-interpolation slice adoption
     bool shapeInterpolationAdopt(const QMouseEvent *event, const Coordinate & clickPos, bool replace);
     virtual void handleMouseReleaseLeft(const QMouseEvent *event) override;
+    virtual QSet<nodeListElement *> nodeSelection(int x, int y) override;
     virtual void handleMouseMotionLeftHold(const QMouseEvent *event) override;
     virtual void handleMouseButtonRight(const QMouseEvent *event) override;
     virtual void handleMouseMotionRightHold(const QMouseEvent *event) override;

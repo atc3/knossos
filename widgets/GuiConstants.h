@@ -49,6 +49,7 @@ const QString OBJECT_INVENTORY_TAB = "object_inventory_tab";
 const QString INVENTORY_MIN_VOXELS = "inventory_min_voxels";
 const QString INVENTORY_HIDE_KNOWN = "inventory_hide_known";
 const QString INVENTORY_HIDE_VISITED = "inventory_hide_visited";
+const QString INVENTORY_HIDE_ERASED = "inventory_hide_erased";
 const QString INVENTORY_ORDER = "inventory_order";
 const QString INVENTORY_HEADER_V5 = "inventory_header_v5";// columns, widths and the sort, since the Tag column
 const QString MORPHOLOGY_WIDGET = "morphology_widget";
@@ -98,6 +99,7 @@ const QString SKELETON_VIEW = "skeleton_view";
 
 // Preferences Tree Tab
 const QString DEPTH_CUTOFF = "depth_cutoff";
+const QString BOX_SELECT_DEPTH = "box_select_depth";
 const QString HIGHLIGHT_ACTIVE_TREE = "hightlight_active_tree";
 const QString HIGHLIGHT_INTERSECTIONS = "highlight_intersections";
 const QString LIGHT_EFFECTS = "light_effects";

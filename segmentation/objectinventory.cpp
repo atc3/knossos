@@ -194,6 +194,10 @@ struct CacheContents {
     quint64 cubesDone{0}, cubesAbsent{0}, cubesEmpty{0}, cubesCorrupt{0};
     qint64 scannedAt{0};
     bool complete{false}, truncated{false};
+    /* The records include an annotation's painting, read in place of the stored blocks.
+     * A spare header byte, so older files read 0 here — right for them, since no cache
+     * before this flag ever read painting. */
+    bool painted{false};
     bool valid{false};
 };
 
@@ -235,9 +239,9 @@ CacheContents readCache(const QString & path, const Dataset & layer, const int m
         return out;
     }
     quint64 recordCount{0};
-    quint8 complete{0}, truncated{0};
+    quint8 complete{0}, truncated{0}, painted{0};
     in >> out.cursor >> out.cubesDone >> out.cubesAbsent >> out.cubesEmpty >> out.cubesCorrupt
-       >> recordCount >> out.scannedAt >> complete >> truncated;
+       >> recordCount >> out.scannedAt >> complete >> truncated >> painted;
 
     const auto expected = static_cast<qint64>(recordCount) * static_cast<qint64>(recordSize);
     const auto blob = file.read(expected);
@@ -290,6 +294,7 @@ CacheContents readCache(const QString & path, const Dataset & layer, const int m
     }
     out.complete = complete != 0;
     out.truncated = truncated != 0;
+    out.painted = painted != 0;
     out.valid = true;
     return out;
 }
@@ -313,7 +318,8 @@ bool writeCacheFile(const QString & path, const Dataset & layer, const int mag, 
         out << static_cast<qint32>(layer.cubeShape.x) << static_cast<qint32>(layer.cubeShape.y) << static_cast<qint32>(layer.cubeShape.z);
         out << c.cursor << c.cubesDone << c.cubesAbsent << c.cubesEmpty << c.cubesCorrupt
             << static_cast<quint64>(c.records.size()) << c.scannedAt
-            << static_cast<quint8>(c.complete ? 1 : 0) << static_cast<quint8>(c.truncated ? 1 : 0);
+            << static_cast<quint8>(c.complete ? 1 : 0) << static_cast<quint8>(c.truncated ? 1 : 0)
+            << static_cast<quint8>(c.painted ? 1 : 0);
     }
     file.write(header);
     const auto bytes = static_cast<qint64>(c.records.size() * sizeof(Record));
@@ -519,7 +525,7 @@ void Scanner::startScan(ScanSpec s) {
 
     acc.clear();
     acc.setIdCap(spec.idCap);
-    cubesDone = cubesAbsent = cubesEmpty = cubesCorrupt = 0;
+    cubesDone = cubesAbsent = cubesEmpty = cubesCorrupt = cubesPainted = 0;
     emitted = 0;
     dirty.clear();
     attempts.clear();
@@ -530,6 +536,7 @@ void Scanner::startScan(ScanSpec s) {
 
     // pick up where a previous run left off, if the cache is still valid
     const auto cached = readCache(spec.cachePath, spec.layer, spec.magnification);
+    readPainting = spec.painted != nullptr || (cached.valid && cached.painted);
     if (cached.valid) {
         auto records = cached.records;
         cubesDone = cached.cubesDone;
@@ -608,6 +615,7 @@ void Scanner::cancel() {
 
 void Scanner::releaseDecodeBuffer() {// startScan() makes it again
     std::vector<std::uint64_t>{}.swap(decodeBuffer);
+    std::vector<std::uint64_t>{}.swap(paintBuffer);
 }
 
 void Scanner::stop(const State outcome, const QString & detail) {
@@ -656,17 +664,15 @@ void Scanner::issue() {
            && static_cast<int>(inFlight.size()) < std::max(1, spec.maxInFlight)
            && sweep.next(code, covers())) {
         const auto cube = cubeAt(code);
+        if (readPainted(cube, decodeBuffer)) {
+            // painted whole at this level: what the server stores there is not wanted at all
+            ++cubesPainted;
+            ingest(cube, decodeBuffer);
+            completeCube(code, true);
+            return;// one block per turn, as below
+        }
         if (local) {
-            switch (readLocal(cube, decodeBuffer)) {
-            case Fetch::Decoded: ingest(cube, decodeBuffer); break;
-            case Fetch::Absent: ++cubesAbsent; break;
-            case Fetch::Corrupt:
-                ++cubesCorrupt;
-                if (cubesCorrupt % 100 == 1) {
-                    qDebug() << "object inventory: block" << cube << "did not decode";
-                }
-                break;
-            }
+            deliver(cube, readLocal(cube, decodeBuffer));
             completeCube(code, true);
             return;// one block per turn, so a local sweep stays as polite as a remote one
         }
@@ -696,9 +702,9 @@ void Scanner::requestRemote(const CoordOfCube & cube, const std::uint64_t code) 
     try {
         request = spec.layer.apiSwitch(cube);
     } catch (const std::exception & e) {
-        ++cubesCorrupt;
-        completeCube(code, false);
         qDebug() << "object inventory: cannot address block" << cube << e.what();
+        deliver(cube, Fetch::Corrupt);
+        completeCube(code, false);
         return;
     }
     if (request.url().isEmpty()) {
@@ -707,7 +713,7 @@ void Scanner::requestRemote(const CoordOfCube & cube, const std::uint64_t code) 
          * two can differ by a block; there is nothing there to fetch. Sending the empty
          * request would fail as a network error and be retried, and enough of those in a
          * row stall the sweep. */
-        ++cubesAbsent;
+        deliver(cube, Fetch::Absent);
         completeCube(code, false);
         return;
     }
@@ -729,28 +735,15 @@ void Scanner::requestRemote(const CoordOfCube & cube, const std::uint64_t code) 
 
         if (error == QNetworkReply::ContentNotFoundError || status == 404) {
             // absent is normal: a sparse volume simply has no file there
-            ++cubesAbsent;
+            deliver(cube, Fetch::Absent);
             consecutiveGiveUps = 0;
             completeCube(code, false);
         } else if (error == QNetworkReply::NoError) {
+            // Absent here is a shard that does not hold this chunk: the precomputed form of a 404
             const auto fetched = decode(cube, payload, decodeBuffer);
-            if (fetched == Fetch::Decoded) {
-                ingest(cube, decodeBuffer);
-                consecutiveGiveUps = 0;
-                completeCube(code, true);
-            } else if (fetched == Fetch::Absent) {
-                // a shard that does not hold this chunk: the precomputed form of a 404
-                ++cubesAbsent;
-                consecutiveGiveUps = 0;
-                completeCube(code, false);
-            } else {
-                ++cubesCorrupt;
-                if (cubesCorrupt % 100 == 1) {
-                    qDebug() << "object inventory: block" << cube << "did not decode";
-                }
-                consecutiveGiveUps = 0;
-                completeCube(code, false);
-            }
+            deliver(cube, fetched);
+            consecutiveGiveUps = 0;
+            completeCube(code, fetched == Fetch::Decoded);
         } else {
             /* Transient. Retried with backoff, and if it keeps failing the sweep stalls
              * rather than recording those blocks as empty — a cached "no objects here" from
@@ -780,7 +773,7 @@ void Scanner::requestRemote(const CoordOfCube & cube, const std::uint64_t code) 
                 stop(State::Stalled, QObject::tr("the network stopped answering — resuming continues from block %1").arg(sweep.position()));
                 return;
             }
-            ++cubesAbsent;
+            deliver(cube, Fetch::Absent);
             completeCube(code, false);
         }
         step();
@@ -837,6 +830,116 @@ Scanner::Fetch Scanner::decode(const CoordOfCube & cube, const QByteArray & payl
     }
     archive.close();
     return ok ? Fetch::Decoded : Fetch::Corrupt;
+}
+
+std::size_t PaintedBlocks::count() const {
+    std::size_t n = 0;
+    for (const auto & level : byMag) {
+        n += level.size();
+    }
+    return n;
+}
+
+bool Scanner::decodePainted(const std::size_t magIndex, const CoordOfCube & cube, std::vector<std::uint64_t> & out) const {
+    if (!spec.painted || magIndex >= spec.painted->byMag.size() || spec.painted->byMag[magIndex].count(cube) == 0) {
+        return false;
+    }
+    // copied out under the loader's lock, then decoded without holding it
+    const auto compressed = Loader::Controller::singleton().paintedCube(spec.painted->layerId, magIndex, cube);
+    const auto voxels = static_cast<std::size_t>(spec.layer.cubeShape.prod());
+    std::size_t uncompressed{0};
+    if (compressed.empty() || !snappy::GetUncompressedLength(compressed.data(), compressed.size(), &uncompressed)
+            || uncompressed != voxels * sizeof(std::uint64_t)) {
+        return false;// gone since the scan started (a new annotation), or not a block of this shape
+    }
+    if (out.size() != voxels) {
+        out.assign(voxels, 0);
+    }
+    return snappy::RawUncompress(compressed.data(), compressed.size(), reinterpret_cast<char *>(out.data()));
+}
+
+bool Scanner::readPainted(const CoordOfCube & cube, std::vector<std::uint64_t> & out) {
+    return decodePainted(spec.magIndex, cube, out);
+}
+
+bool Scanner::overlayPainted(const CoordOfCube & cube, std::vector<std::uint64_t> & voxels, const bool stored) {
+    if (!spec.painted) {
+        return false;
+    }
+    const auto & painted = *spec.painted;
+    const std::int32_t shape[3]{spec.layer.cubeShape.x, spec.layer.cubeShape.y, spec.layer.cubeShape.z};
+    std::int32_t step[3], first[3], last[3];// this block, in magnification-1 voxels
+    const auto origin = spec.layer.cube2global(cube);
+    const std::int32_t o[3]{origin.x, origin.y, origin.z};
+    for (int a = 0; a < 3; ++a) {
+        step[a] = stepAlong(spec.layer, a);
+        first[a] = o[a];
+        last[a] = o[a] + shape[a] * step[a] - 1;
+    }
+    bool any = false;
+    /* Coarsest level first, so that where two levels were both painted the finer one is laid
+     * last and shows. The scan's own level is not here: painted, it replaced the block whole
+     * before anything was fetched (readPainted). */
+    for (std::size_t level = painted.byMag.size(); level-- > 0;) {
+        if (level == spec.magIndex || painted.byMag[level].empty() || level >= painted.step.size()) {
+            continue;
+        }
+        const auto & s = painted.step[level];
+        std::int32_t span[3], lo[3], hi[3];// that level's blocks covering this one
+        for (int a = 0; a < 3; ++a) {
+            span[a] = shape[a] * std::max(1, s[a]);
+            lo[a] = first[a] / span[a];
+            hi[a] = last[a] / span[a];
+        }
+        for (std::int32_t cz = lo[2]; cz <= hi[2]; ++cz)
+        for (std::int32_t cy = lo[1]; cy <= hi[1]; ++cy)
+        for (std::int32_t cx = lo[0]; cx <= hi[0]; ++cx) {
+            const CoordOfCube other{cx, cy, cz};
+            if (!decodePainted(level, other, paintBuffer)) {
+                continue;
+            }
+            if (!any && !stored) {
+                std::fill(std::begin(voxels), std::end(voxels), 0);// nothing stored here: background
+            }
+            any = true;
+            // every voxel of this block inside that one takes the painted voxel at the same place
+            const std::int32_t base[3]{cx * span[0], cy * span[1], cz * span[2]};
+            std::int32_t from[3], to[3];// this block's voxels it covers
+            for (int a = 0; a < 3; ++a) {
+                from[a] = std::max(0, (base[a] - o[a] + step[a] - 1) / step[a]);
+                to[a] = std::min(shape[a] - 1, (base[a] + span[a] - 1 - o[a]) / step[a]);
+            }
+            for (std::int32_t z = from[2]; z <= to[2]; ++z)
+            for (std::int32_t y = from[1]; y <= to[1]; ++y)
+            for (std::int32_t x = from[0]; x <= to[0]; ++x) {
+                const std::int32_t g[3]{o[0] + x * step[0], o[1] + y * step[1], o[2] + z * step[2]};
+                const auto px = (g[0] - base[0]) / s[0], py = (g[1] - base[1]) / s[1], pz = (g[2] - base[2]) / s[2];
+                voxels[(static_cast<std::size_t>(z) * shape[1] + y) * shape[0] + x]
+                        = paintBuffer[(static_cast<std::size_t>(pz) * shape[1] + py) * shape[0] + px];
+            }
+        }
+    }
+    return any;
+}
+
+void Scanner::deliver(const CoordOfCube & cube, const Fetch fetched) {
+    switch (fetched) {
+    case Fetch::Decoded: break;
+    case Fetch::Absent: ++cubesAbsent; break;
+    case Fetch::Corrupt:
+        ++cubesCorrupt;
+        if (cubesCorrupt % 100 == 1) {
+            qDebug() << "object inventory: block" << cube << "did not decode";
+        }
+        break;
+    }
+    const auto stored = fetched == Fetch::Decoded;
+    if (overlayPainted(cube, decodeBuffer, stored)) {
+        ++cubesPainted;
+        ingest(cube, decodeBuffer);
+    } else if (stored) {
+        ingest(cube, decodeBuffer);
+    }
 }
 
 void Scanner::ingest(const CoordOfCube & cube, const std::vector<std::uint64_t> & voxels) {
@@ -952,6 +1055,7 @@ void Scanner::writeCache(const bool complete) {
     c.scannedAt = QDateTime::currentSecsSinceEpoch();
     c.complete = complete;
     c.truncated = acc.truncated();
+    c.painted = readPainting;
     writeCacheFile(spec.cachePath, spec.layer, spec.magnification, c);
 }
 
@@ -1027,7 +1131,22 @@ Inventory::Inventory() {
     /* Recorded whoever did the writing and whatever was selected at the time, which is the
      * point: a false positive removed with the bucket on background never selects anything. */
     // tags and added rows belong to an annotation; a new or reopened one starts without them
+    /* Every change to painted voxels passes through one of these: a stroke, fill or erase
+     * marks its blocks modified, opening an annotation supplies its blocks, and undo puts
+     * evicted blocks back. A list that read the painting before any of them is out of date. */
+    auto & loader = Loader::Controller::singleton();
+    const auto painting = [this](const std::size_t layerId) {
+        if (layerId == Segmentation::singleton().layerId) {
+            markStale();
+        }
+    };
+    QObject::connect(&loader, &Loader::Controller::markCubeAsModifiedSignal, this, painting);
+    QObject::connect(&loader, &Loader::Controller::snappyCacheSupplySnappySignal, this, painting);
+    QObject::connect(&loader, &Loader::Controller::snappyCacheReplaceSignal, this, painting);
     QObject::connect(&Annotation::singleton(), &Annotation::clearedAnnotation, this, [this](){
+        if (listPainted) {
+            markStale();// the painting the list read has just gone
+        }
         const bool had = !tags.empty() || !extras.empty();
         tags.clear();
         extras.clear();
@@ -1241,6 +1360,8 @@ void Inventory::startScan(const int requested) {
     pruneCache();
     mag = chosen;
     fromAnnotation = false;
+    partial = false;
+    paintedSince = false;
     recs.clear();
     index.clear();
     scanCount = 0;// the added rows wait for the scan to stop; see attachExtras()
@@ -1259,6 +1380,8 @@ void Inventory::startScan(const int requested) {
     spec.idCap = settings.value("objectInventoryIdCap", 500000).toULongLong();
     spec.maxInFlight = settings.value("objectInventoryMaxInFlight", 4).toInt();
     spec.cachePath = cachePathFor(chosen);
+    spec.painted = paintedBlocks();
+    listPainted = spec.painted != nullptr;
 
     scanClock.start();
     doneAtStart = 0;// set from the first progress report, which carries the resumed count
@@ -1274,11 +1397,26 @@ void Inventory::pause() {
 }
 
 void Inventory::resume() {
+    if (!resumable()) {
+        return;// the blocks already read would disagree with the painting now; scan() instead
+    }
     if (currentState == State::Paused) {
         setState(State::Scanning);
         QMetaObject::invokeMethod(worker.get(), "setPaused", Qt::QueuedConnection, Q_ARG(bool, false));
-    } else if (currentState == State::Stalled) {
+    } else if (currentState == State::Stalled || (partial && currentState == State::Idle)) {
         startScan(mag);// the cache still holds the cursor, so this continues rather than restarts
+    }
+}
+
+bool Inventory::resumable() const {
+    return !paintedSince
+            && (currentState == State::Paused || currentState == State::Stalled || (partial && currentState == State::Idle));
+}
+
+void Inventory::markStale() {
+    if (!paintedSince) {
+        paintedSince = true;
+        emit staleChanged();
     }
 }
 
@@ -1291,18 +1429,55 @@ void Inventory::cancel() {
     attachExtras();
 }
 
-void Inventory::rescan() {
-    const auto path = cachePathFor(mag != 0 ? mag : autoMag());
+void Inventory::scan(const int requested, QWidget * const parent) {
+    QString why;
+    if (!layerUsable(why)) {
+        scanAnnotation(parent, why);// nothing to sweep: the annotation is all there is
+        return;
+    }
+    if (mags.empty()) {
+        buildMagOptions();
+        emit magOptionsChanged();
+    }
+    const auto chosen = requested != 0 ? requested : autoMag();
+    if (chosen == 0) {
+        scanAnnotation(parent, tr("this dataset declares no magnifications to scan"));
+        return;
+    }
+    // from scratch: left in place, the cache would hand back the last list instead
     QMetaObject::invokeMethod(worker.get(), "cancel", Qt::BlockingQueuedConnection);
-    if (!path.isEmpty()) {
+    if (const auto path = cachePathFor(chosen); !path.isEmpty()) {
         QFile::remove(path);
     }
-    recs.clear();
-    index.clear();
-    scanCount = 0;
-    done = total = 0;
-    setState(State::Idle);
-    startScan(mag);
+    startScan(chosen);
+}
+
+std::shared_ptr<const PaintedBlocks> Inventory::paintedBlocks() {
+    const auto layerId = Segmentation::singleton().layerId;
+    if (layerId >= Dataset::datasets.size()) {
+        return nullptr;
+    }
+    auto painted = std::make_shared<PaintedBlocks>();
+    painted->layerId = layerId;
+    {
+        // flushes the blocks painted while resident into the cache first, so they count too
+        const auto guard = Loader::Controller::singleton().getAllModifiedCubes(layerId);
+        painted->byMag.resize(guard.cubes.size());
+        for (std::size_t level = 0; level < guard.cubes.size(); ++level) {
+            for (const auto & entry : guard.cubes[level]) {
+                painted->byMag[level].insert(entry.first);
+            }
+        }
+    }
+    if (painted->count() == 0) {
+        return nullptr;
+    }
+    const auto & layer = Dataset::datasets[layerId];
+    for (std::size_t level = 0; level < painted->byMag.size(); ++level) {
+        const auto at = atMag(layer, level);
+        painted->step.push_back({stepAlong(at, 0), stepAlong(at, 1), stepAlong(at, 2)});
+    }
+    return painted;
 }
 
 void Inventory::onDatasetChanged() {
@@ -1314,6 +1489,9 @@ void Inventory::onDatasetChanged() {
     probedThisDataset = false;
     pendingScanMag = -1;
     fromAnnotation = false;
+    partial = false;
+    paintedSince = false;
+    listPainted = false;
     mag = 0;
     done = total = 0;
     timestamp = {};
@@ -1335,7 +1513,7 @@ bool Inventory::datasetHasSegmentation() const {
     return std::any_of(std::begin(mags), std::end(mags), [](const MagOption & o){ return o.sampled; });
 }
 
-void Inventory::scanAnnotation(QWidget * const parent) {
+void Inventory::scanAnnotation(QWidget * const parent, const QString & why) {
     const auto layerId = Segmentation::singleton().layerId;
     if (layerId >= Dataset::datasets.size() || !Dataset::datasets[layerId].isOverlay()) {
         emit warning(tr("No segmentation layer is loaded."));
@@ -1355,10 +1533,15 @@ void Inventory::scanAnnotation(QWidget * const parent) {
         total += set.size();
     }
     if (total == 0) {
-        setState(State::Idle, {});
-        emit warning(tr("The annotation has no painted blocks yet."));
+        const auto message = tr("Nothing to list: %1, and this annotation has painted nothing yet.").arg(why);
+        setState(State::Failed, message);
+        emit warning(message);
         return;
     }
+    partial = false;
+    paintedSince = false;
+    listPainted = true;
+    annotationOnlyWhy = why;
 
     QSettings settings;
     Accumulator acc;
@@ -1606,8 +1789,16 @@ void Inventory::loadCache() {
         timestamp = QDateTime::fromSecsSinceEpoch(cached.scannedAt);
         done = cached.cubesDone;
         total = cubesFor(layer, static_cast<std::size_t>(std::lround(std::log2(candidate))));
+        partial = !cached.complete;
+        /* Which annotation's painting an earlier session read cannot be told, so a list that
+         * read any is out of date until scanned again. Painting supplied after this, by an
+         * annotation opened now, marks it as it arrives. */
+        listPainted = cached.painted;
+        paintedSince = cached.painted;
         setState(cached.complete ? State::Complete : State::Idle,
-                 cached.complete ? QString{} : tr("a previous scan stopped partway — resume to finish it"));
+                 cached.complete ? QString{}
+                 : cached.painted ? tr("a previous scan stopped partway, over painting that may have changed — Scan starts it over")
+                                  : tr("a previous scan stopped partway — resume to finish it"));
         emit recordsAppended(0, recs.size());
         attachExtras();
         return;
@@ -1656,6 +1847,7 @@ std::size_t Inventory::countWith(const Flag flag) const {
 }
 
 void Inventory::noteSubobjectPainted(const quint64 soid) {
+    markStale();
     // only ids the list knows about; a brand new object is not part of this inventory
     if (index.count(soid) != 0) {
         setFlag(soid, Flag::Painted, true);
@@ -1663,6 +1855,7 @@ void Inventory::noteSubobjectPainted(const quint64 soid) {
 }
 
 void Inventory::noteSubobjectOverwritten(const quint64 soid) {
+    markStale();
     if (index.count(soid) != 0) {
         setFlag(soid, Flag::Erased, true);
     }
@@ -2030,7 +2223,7 @@ std::uint64_t Inventory::highestId() const {
 }
 
 bool Inventory::mayBeStale() const {
-    return !recs.empty() && Annotation::singleton().unsavedChanges;
+    return !recs.empty() && paintedSince;
 }
 
 std::optional<int> Inventory::etaSeconds() const {
@@ -2066,8 +2259,8 @@ QString Inventory::progressLine() const {
 }
 
 QString Inventory::statusLine() const {
-    if (currentState == State::Unsupported) {
-        return tr("Object inventory unavailable: %1").arg(currentDetail);
+    if (currentState == State::Unsupported && recs.empty()) {
+        return tr("The dataset's segmentation cannot be swept (%1) — Scan lists what this annotation painted").arg(currentDetail);
     }
     if (currentState == State::Failed && recs.empty()) {
         /* A refusal has to stay on screen. This used to be an eight-second message in the
@@ -2090,20 +2283,17 @@ QString Inventory::statusLine() const {
     if (currentState == State::Stalled || currentState == State::Paused) {
         line += tr(" · %1").arg(stateName(currentState));
     }
-    /* Said out loud rather than left to be discovered. The two sources have opposite
-     * blind spots: a dataset sweep sees what the server stores and misses everything
-     * painted since, while an annotation scan sees exactly what has been painted and
-     * nothing that was already baked into the volume. */
+    /* Said out loud rather than left to be discovered: what the list cannot have seen. A
+     * sweep reads the annotation's painted blocks in place of the stored ones, so painting
+     * up to the moment it started is in; what it cannot see is detail below its level, or,
+     * with nothing to sweep, anything the dataset itself stores. */
     if (fromAnnotation) {
-        line += tr(" · everything painted in this annotation, and nothing already in the dataset");
-    } else {
-        line += tr(" · excludes unsaved edits");
-        if (mag > 1) {
-            line += tr(" and objects under about %1 voxels").arg(mag * mag * mag);
-        }
+        line += tr(" · only what this annotation painted: %1").arg(annotationOnlyWhy);
+    } else if (mag > 1) {
+        line += tr(" · misses objects under about %1 voxels").arg(mag * mag * mag);
     }
-    if (mayBeStale() && !fromAnnotation) {
-        line += tr(" · may be out of date");
+    if (mayBeStale()) {
+        line += tr(" · the annotation changed since: scan again to update");
     }
     return line;
 }

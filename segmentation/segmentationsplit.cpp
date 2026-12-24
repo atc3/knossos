@@ -43,7 +43,7 @@ void subobjectBucketFill(const Coordinate & seed, const uint64_t fillsoid, const
     CubeCoordSet cubeCoords;
 
     const auto clickedsoid = readVoxel(seed);
-    if (clickedsoid == fillsoid || (Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_OverPaint) && clickedsoid == Segmentation::singleton().getBackgroundId())) {
+    if (clickedsoid == fillsoid) {
         return;
     }
 
