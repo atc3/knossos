@@ -46,11 +46,15 @@ MorphologyWidget::MorphologyWidget(QWidget * const parent) : DialogVisibilityNot
     radiusSpin.setRange(0.0, 100000.0);
     radiusSpin.setDecimals(1);
     radiusSpin.setSuffix(tr(" nm"));
-    radiusSpin.setToolTip(tr("How far the boundary moves, as a physical distance. A length rather than a voxel "
+    radiusSpin.setToolTip(tr("How far Smooth, and Dilate and Erode when set to, move the boundary, as a physical distance. A length rather than a voxel "
                              "count because the voxels are not cubes: the same radius reaches further along a "
                              "finely sampled axis than along z, which is what you want and is how Paintera does "
                              "it too."));
     reachLabel.setToolTip(radiusSpin.toolTip());
+    byRadiusCheck.setToolTip(tr("Off: Dilate and Erode move the boundary one voxel along each axis, whatever the radius and "
+                                "the voxel size, so each press is the smallest change there is. On: they move it by the "
+                                "radius, a distance, so on anisotropic data further in plane than through it. Smooth "
+                                "always uses the radius."));
 
     directionCombo.addItem(tr("Both — round the shape off"));
     directionCombo.addItem(tr("In — only shave spurs off"));
@@ -87,6 +91,7 @@ MorphologyWidget::MorphologyWidget(QWidget * const parent) : DialogVisibilityNot
 
     form.addRow(tr("Radius"), &radiusSpin);
     form.addRow(QString(), &reachLabel);
+    form.addRow(QString(), &byRadiusCheck);
     form.addRow(tr("Smooth direction"), &directionCombo);
     form.addRow(tr("Give-up infill"), &infillCombo);
     form.addRow(tr("Infill id"), &replacementSpin);
@@ -114,6 +119,7 @@ MorphologyWidget::MorphologyWidget(QWidget * const parent) : DialogVisibilityNot
     replacementSpin.setValue(settings.value(MORPH_REPLACEMENT, 0).toInt());
     thresholdSpin.setValue(settings.value(MORPH_THRESHOLD, 0.5).toDouble());
     fragmentsCheck.setChecked(settings.value(MORPH_FRAGMENTS_ONLY, false).toBool());
+    byRadiusCheck.setChecked(settings.value(MORPH_BY_RADIUS, false).toBool());
     extentSpin.setValue(settings.value(MORPH_EXTENT, 128).toInt());
     settings.endGroup();
 
@@ -128,6 +134,7 @@ MorphologyWidget::MorphologyWidget(QWidget * const parent) : DialogVisibilityNot
     QObject::connect(&replacementSpin, QOverload<int>::of(&QSpinBox::valueChanged), [onChange](int){ onChange(); });
     QObject::connect(&thresholdSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), [onChange](double){ onChange(); });
     QObject::connect(&fragmentsCheck, &QCheckBox::toggled, [onChange](bool){ onChange(); });
+    QObject::connect(&byRadiusCheck, &QCheckBox::toggled, [onChange](bool){ onChange(); });
     QObject::connect(&extentSpin, QOverload<int>::of(&QSpinBox::valueChanged), [onChange](int){ onChange(); });
 
     QObject::connect(&dilateButton, &QPushButton::clicked, [this](){ apply(morphology::Operation::Dilate); });
@@ -147,6 +154,7 @@ void MorphologyWidget::persist() const {
     settings.setValue(MORPH_REPLACEMENT, replacementSpin.value());
     settings.setValue(MORPH_THRESHOLD, thresholdSpin.value());
     settings.setValue(MORPH_FRAGMENTS_ONLY, fragmentsCheck.isChecked());
+    settings.setValue(MORPH_BY_RADIUS, byRadiusCheck.isChecked());
     settings.setValue(MORPH_EXTENT, extentSpin.value());
     settings.endGroup();
 }
@@ -178,14 +186,39 @@ void MorphologyWidget::updateReach() {
     for (int a = 0; a < 3; ++a) {
         reach[a] = per[a] > 0 ? static_cast<int>(std::floor(radiusSpin.value() / per[a])) : 0;
     }
-    reachLabel.setText(tr("Reach: %1 × %2 × %3 voxels at %4 × %5 × %6 nm")
+    // without the box the radius is smoothing's alone, and the label says so
+    reachLabel.setText((byRadiusCheck.isChecked() ? tr("Reach: %1 × %2 × %3 voxels at %4 × %5 × %6 nm")
+                                                  : tr("Smooth: %1 × %2 × %3 voxels at %4 × %5 × %6 nm"))
                        .arg(reach[0]).arg(reach[1]).arg(reach[2])
                        .arg(per[0]).arg(per[1]).arg(per[2]));
+}
+
+/* The hint and the status line wrap, and Qt counts a wrapped label as one line when it works
+ * out a window's minimum: 366 px tall here, against the 426 the rows need at the narrowest
+ * width. Below that the layout squeezed the fixed-height rows instead, and the dropdowns came
+ * out 18 px tall with their text clipped; a dialog saved that short came back that way. So
+ * the minimum height is what the layout needs at the current width. */
+void MorphologyWidget::fitHeight() {
+    if (const auto needed = mainLayout.totalHeightForWidth(width()); needed > 0 && needed != minimumHeight()) {
+        setMinimumHeight(needed);
+    }
+}
+
+void MorphologyWidget::showEvent(QShowEvent * const event) {
+    DialogVisibilityNotify::showEvent(event);
+    updateReach();// set before a dataset was open, it would still say there is none
+    fitHeight();
+}
+
+void MorphologyWidget::resizeEvent(QResizeEvent * const event) {
+    DialogVisibilityNotify::resizeEvent(event);
+    fitHeight();
 }
 
 MorphologyWidget::Settings MorphologyWidget::settings() const {
     Settings s;
     s.radius = radiusSpin.value();
+    s.byRadius = byRadiusCheck.isChecked();
     s.direction = directionCombo.currentIndex() == 1 ? morphology::Direction::Shrink
                 : directionCombo.currentIndex() == 2 ? morphology::Direction::Expand
                 : morphology::Direction::Both;
@@ -204,6 +237,7 @@ QString MorphologyWidget::apply(const morphology::Operation op) {
     MorphRequest request;
     request.op = op;
     request.radius = s.radius;
+    request.oneVoxel = !s.byRadius;
     request.direction = s.direction;
     request.infill = s.infill;
     request.replacement = s.replacement;
@@ -217,6 +251,7 @@ QString MorphologyWidget::apply(const morphology::Operation op) {
 
 void MorphologyWidget::showReport(const QString & message) {
     statusLabel.setText(message);
+    fitHeight();// a longer report wraps onto more lines
 }
 
 void MorphologyWidget::loadSettings() {
