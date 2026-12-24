@@ -141,6 +141,8 @@ struct ViewerState {
     bool datasetColortableOn{false};
     // skeleton rendering options
     float depthCutOff{5.f};
+    // how far in front of and behind the slice a selection box reaches, in slices on screen
+    int boxSelectDepth{5};
     QFlags<TreeDisplay> skeletonDisplayVP3D{TreeDisplay::ShowIn3DVP};
     QFlags<TreeDisplay> skeletonDisplayVPOrtho{TreeDisplay::ShowInOrthoVPs};
     QFlags<TreeDisplay> meshDisplay{TreeDisplay::ShowIn3DVP, TreeDisplay::ShowInOrthoVPs};

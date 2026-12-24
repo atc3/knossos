@@ -56,6 +56,7 @@ An **Inventory** tab in the annotation window lists every object in the segmenta
 
 ### Skeleton watershed
 Split an object by placing one skeleton tree inside each piece it should become, then fix any wrong cut straight away. This is the neck cut of 3dem's `san/skeleton_watershed.py` (`--landscape distance --line-width 1 --line-connectivity 1`), run inside KNOSSOS. Voxel for voxel, it gives the same result as the offline function.
+- **Selecting trees in a box:** Shift+drag in a slice viewport selects the nodes in the box, and Ctrl+drag toggles them. The box reaches ± **Box selection depth** slices (Preferences ▸ Trees, default 5) in front of and behind the slice, counted at the magnification on screen, whether or not the depth cutoff draws them; hidden trees are skipped. In Merge Tracing it selects the nodes' trees too, ready for the watershed.
 - **Watershed** (Skeletons tab, or the tree context menu) splits the objects the selected trees lie on. **Watershed all** splits every object with two or more trees on it, skipping objects already split whose trees have not changed since.
 - A tree's object is the most common id under its nodes; a merged object counts as one. Every tree on the object becomes one piece.
 - The cut lies at the object's narrowest neck between two trees: the watershed runs on the mask's own distance transform, and the image is never read. The cut is one voxel thick and is taken from the larger piece. Parts of the object no tree reaches keep their id.
