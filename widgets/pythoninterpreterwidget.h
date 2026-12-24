@@ -35,7 +35,7 @@ class PythonInterpreterWidget : public DialogVisibilityNotify {
 public:
     explicit PythonInterpreterWidget(QWidget * parent = nullptr);
     void showEvent(QShowEvent * event) override;
-    void loadSettings();
-    void saveSettings();
+    void loadSettings() override;
+    void saveSettings() override;
     void startConsole();
 };
