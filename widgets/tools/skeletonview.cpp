@@ -52,6 +52,7 @@
 
 #include <algorithm>
 #include <map>
+#include <type_traits>
 
 template<typename Func>
 void question(Func func, const QString & acceptButtonText, const QString & text, const QString & extraText = "") {
@@ -369,6 +370,21 @@ auto selectElems(View & view, Model & model, Proxy & proxy) {
                 auto indices = proxySelected.indexes();
                 indices.append(proxyDeselected.indexes());
                 Skeletonizer::singleton().toggleSelection(collectElems(indices));
+                if constexpr (std::is_same_v<T, treeListElement>) {
+                    /* Merge tracing: a tree Ctrl+clicked into the selection becomes the one a
+                     * right-click extends, as in the viewer. After this handler, since that
+                     * rebuilds the table this selection change came from. */
+                    const auto added = collectElems(proxySelected.indexes());
+                    if (added.size() == 1 && proxyDeselected.isEmpty() && state->skeletonState->selectedTrees.size() > 1
+                            && Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_MergeTracing)) {
+                        const auto treeId = (*std::begin(added))->treeID;
+                        QTimer::singleShot(0, &Skeletonizer::singleton(), [treeId]() {
+                            if (auto * tree = Skeletonizer::singleton().findTreeByTreeID(treeId); tree != nullptr && tree->selected) {
+                                Skeletonizer::singleton().activateKeepingSelection(*tree);
+                            }
+                        });
+                    }
+                }
             }
         }
     };
@@ -1255,7 +1271,7 @@ void SkeletonView::jumpToNextTree(const bool forward) {
     });
 }
 
-void SkeletonView::runWatershed(const bool all) {
+QString SkeletonView::runWatershed(const bool all) {
     SkelwsRequest request;
     request.all = all;
     for (const auto * tree : state->skeletonState->selectedTrees) {
@@ -1274,6 +1290,16 @@ void SkeletonView::runWatershed(const bool all) {
     watershedAllButton.setEnabled(true);
     watershedStatusLabel.setText(report.message);
     watershedStatusLabel.setVisible(!report.message.isEmpty());
+    /* The trees were selected to be split, and now they are: let them go, so the next New
+     * Tree pairs afresh and a second Shift+W cannot run on them by accident. The active tree
+     * stays selected, since one always is. A run that split nothing keeps the selection, to
+     * be fixed and run again. */
+    if (!all && report.changed) {
+        if (auto * active = state->skeletonState->activeTree) {
+            Skeletonizer::singleton().select(QSet<treeListElement*>{active});
+        }
+    }
+    return report.message;
 }
 
 void SkeletonView::reverseSynapseDirection() {

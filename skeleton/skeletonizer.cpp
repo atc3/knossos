@@ -1941,6 +1941,50 @@ void Skeletonizer::inferTreeSelectionFromNodeSelection() {
     select(treeSet);
 }
 
+/* Merge tracing's click on a node in a viewport. The watershed splits by the selected trees,
+ * so clicks select trees: a plain click the clicked node's tree alone — even when it is the
+ * active tree already, which ends a pair New Tree left selected — and Ctrl+click adds the
+ * tree to the selection or takes it out, as Ctrl+click in the tree table does, so trees can
+ * be gathered from both. */
+void Skeletonizer::clickTree(nodeListElement & node, const bool toggle) {
+    auto * tree = node.correspondingTree;
+    if (!toggle) {
+        select(QSet<nodeListElement*>{&node});// the node becomes active, as any click makes it
+        select(QSet<treeListElement*>{tree});
+        return;
+    }
+    QSet<treeListElement*> trees{std::begin(skeletonState.selectedTrees), std::end(skeletonState.selectedTrees)};
+    const bool adding = !trees.remove(tree);
+    if (adding) {
+        trees.insert(tree);
+    }
+    select(trees);
+    /* The tree just added is the one a right-click extends now — the most recent, as the
+     * new tree is after New Tree — and the others stay selected for the watershed. Taking
+     * out the active tree hands that role to the most recently selected one left. */
+    if (adding && skeletonState.selectedTrees.size() > 1) {
+        activateKeepingSelection(*tree, &node);
+    } else if (!adding && skeletonState.activeTree == tree && !skeletonState.selectedTrees.empty() && skeletonState.selectedTrees.back() != tree) {
+        activateKeepingSelection(*skeletonState.selectedTrees.back());
+    }
+}
+
+/* Makes `tree` the active tree without touching which trees are selected, so several can stay
+ * selected for the watershed while nodes go into one of them. A node of it becomes active too
+ * — the given one, else the nearest — because a placed node links to the active node and
+ * must not link across trees. An empty tree leaves the active node where it is, as New Tree
+ * does, and its first node then starts the tree unlinked. */
+void Skeletonizer::activateKeepingSelection(treeListElement & tree, nodeListElement * node) {
+    if (node == nullptr && !tree.nodes.empty()) {
+        node = findNearbyNode(&tree, skeletonState.activeNode != nullptr ? skeletonState.activeNode->position : tree.nodes.front().position);
+    }
+    skeletonState.activeTree = &tree;// first: making its node active then does not reselect the tree alone
+    if (node != nullptr && node->correspondingTree == &tree) {
+        setActiveNode(node);
+    }
+    notifySelection<treeListElement>();// the tree table marks the active tree
+}
+
 void Skeletonizer::deleteSelectedTrees() {
     // make a copy because the selected objects can change
     const auto treesToDelete = skeletonState.selectedTrees;

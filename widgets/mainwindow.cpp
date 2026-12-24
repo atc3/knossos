@@ -795,6 +795,13 @@ void MainWindow::createMenus() {
     const QString segStateString = segmentState == SegmentState::On ? tr("On") : tr("Off");
     toggleSegmentsAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Segments: ") + segStateString, this, &MainWindow::toggleSegments, Qt::Key_A);
     newTreeAction = &addApplicationShortcut(actionMenu, QIcon(), tr("New Tree"), this, &MainWindow::newTreeSlot, Qt::Key_C);
+    // the Skeletons tab's Watershed, from anywhere; its report goes to the status bar as well
+    addApplicationShortcut(actionMenu, QIcon(), tr("Watershed Selected Trees"), this, [this]() {
+        const auto message = widgetContainer.annotationWidget.skeletonTab.runWatershed(false);
+        if (!message.isEmpty()) {
+            statusBar()->showMessage(message, 10000);
+        }
+    }, Qt::SHIFT + Qt::Key_W);
     //skeleton
     pushBranchAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Push Branch Node"), this, &MainWindow::pushBranchNodeSlot, Qt::Key_B);
     popBranchAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Pop Branch Node"), this, &checkedPopBranchNode, Qt::Key_J);
@@ -2511,7 +2518,14 @@ void MainWindow::newTreeSlot() {
         Skeletonizer::singleton().continueSynapse(); //finish synaptic cleft
         state->viewer->window->toggleSynapseState(); //update statusbar
     }
-    Skeletonizer::singleton().addTree();
+    auto * previous = state->skeletonState->activeTree;
+    auto & tree = Skeletonizer::singleton().addTree();
+    /* In merge tracing the tree before stays selected along with the new one, so the
+     * watershed can split the object between them straight away (Shift+W). Running it, or
+     * clicking a node, selects one tree again. */
+    if (Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_MergeTracing) && previous != nullptr && previous != &tree) {
+        Skeletonizer::singleton().select(QSet<treeListElement*>{previous, &tree});
+    }
 }
 
 void MainWindow::pushBranchNodeSlot() {

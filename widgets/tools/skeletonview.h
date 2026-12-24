@@ -209,7 +209,6 @@ class SkeletonView : public QWidget {
     QPushButton disableCurrentLockingButton{tr("Disable current locking")};
 
     void exportSWC(const bool pixelSpace);
-    void runWatershed(bool all);
     void jumpToSelectedTree();
     void goToTree(treeListElement * tree);
     void selectGoToObject();
@@ -221,6 +220,8 @@ public:
     QCheckBox showSkeletonsCheck{tr("Show skeletons")};
     QCheckBox hideEmptyTreesCheck{tr("Hide empty")};
     explicit SkeletonView(QWidget * const parent = nullptr);
+    // the report's message; after a split of the selected trees, the selection is the active tree again
+    QString runWatershed(bool all);
     void jumpToNextNode(const bool forward) const;
     void jumpToNextTree(const bool forward);// Z / Shift+Z: Go to on the next / previous row
     void reverseSynapseDirection();

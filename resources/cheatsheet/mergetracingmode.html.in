@@ -20,7 +20,8 @@
 		<thead>
 			<tr><th align="left">Mouse Shortcut</th><th align="left">Action</th></tr>
 		</thead>
-		<tr><td><span class="sh"><img src=":/resources/cheatsheet/leftclick.png" alt="Left click"/> on node</span></td><td>Select node</td></tr>
+		<tr><td><span class="sh"><img src=":/resources/cheatsheet/leftclick.png" alt="Left click"/> on node</span></td><td>Select node and its tree</td></tr>
+		<tr><td><span class="sh">Ctrl + <img src=":/resources/cheatsheet/leftclick.png" alt="Left click"/> on node</span></td><td>Add its tree to the selection, as the tree right-clicks extend, or take it out (Ctrl+click in the tree table too)</td></tr>
 		<tr><td><span class="sh">Shift + <img src=":/resources/cheatsheet/leftclick.png" alt="Left click"/> drag</span></td><td>Select the trees in a box, reaching ± the box selection depth in slices (Preferences ▸ Trees); Ctrl to toggle</td></tr>
 		<tr><td><span class="sh"><img src=":/resources/cheatsheet/rightclick.png" alt="Right click"/></span></td><td>Place node</td></tr>
 		<tr><td><span class="sh"><img src=":/resources/cheatsheet/middleclick.png" alt="Middle click"/> drag on node</span></td><td>Move node</td></tr>
@@ -29,7 +30,8 @@
 		<thead>
 			<tr><th align="left">Keyboard Shortcut</th><th align="left">Action</th></tr>
 		</thead>
-		<tr><td><span class="sh">C</span></td><td>Create new tree / finish synapse</td></tr>
+		<tr><td><span class="sh">C</span></td><td>Create new tree, keeping the previous tree selected with it / finish synapse</td></tr>
+		<tr><td><span class="sh">Shift + W</span></td><td>Watershed: split the objects of the selected trees, then select one tree again</td></tr>
 		<tr><td><span class="sh">Del</span></td><td>Delete selected nodes</td></tr>
 		<tr><td><span class="sh">S</span></td><td>Jump to active node</td></tr>
 		<tr><td><span class="sh">J</span></td><td>Jump to last branch point and remove marking</td></tr>
