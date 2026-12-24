@@ -46,6 +46,7 @@
 
 #include <boost/stacktrace.hpp>
 #include <boost/leaf.hpp>
+#include <boost/version.hpp>
 
 #include <exception>
 #include <iostream>
@@ -144,6 +145,13 @@ void debugMessageHandler(QtMsgType type, const QMessageLogContext &
 }
 
 Q_DECLARE_METATYPE(std::string)
+
+// what the last-resort handler below is given: Boost 1.87 renamed it
+#if BOOST_VERSION >= 108700
+using CrashDetails = boost::leaf::diagnostic_details;
+#else
+using CrashDetails = boost::leaf::verbose_diagnostic_info;// e.g. Ubuntu 24.04's Boost 1.83
+#endif
 
 int main(int argc, char * argv[]) { boost::leaf::try_handle_all([argc, &argv]() mutable -> boost::leaf::result<int> {
 #ifdef _GLIBCXX_DEBUG
@@ -270,7 +278,7 @@ int main(int argc, char * argv[]) { boost::leaf::try_handle_all([argc, &argv]() 
     std::unique_ptr<Network> network_deleter{&Network::singleton()};
     return app.exec();
 },
-    [argc, &argv](const boost::leaf::diagnostic_details & info) -> int {
+    [argc, &argv](const CrashDetails & info) -> int {
         const auto text = QObject::tr("KNOSSOS will terminate due to a problem.    ");// a little padding to increase the mbox width
         const auto details = (std::ostringstream{} << boost::stacktrace::stacktrace{}).str();
         MessageHermit{text, QString::fromStdString((std::ostringstream{} << info).str()), QString::fromStdString(details)}

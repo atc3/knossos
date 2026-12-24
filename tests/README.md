@@ -5,6 +5,15 @@ KNOSSOS has no test harness, and CMake does not compile anything in this directo
 tinyply/ widgets/` only). These are standalone programs for the parts that are pure
 computation and worth pinning down.
 
+`ci/run_tests.sh` builds and runs all of them, the way each section below describes, and
+fails if any does. CI runs it on every push and pull request
+(`.github/workflows/ci.yml`), along with the segmentation palette's `--check`. A new `*_test.cpp` is picked up by its name; one that needs a
+library also needs a line in the script's case statement.
+
+```bash
+ci/run_tests.sh --toml11 <build>/_deps/toml11-src/single_include [--fixtures /tmp/skelws_fixtures]
+```
+
 ## distancetransform_test
 
 Exercises `segmentation/distancetransform.h`, the signed Euclidean distance transform and
