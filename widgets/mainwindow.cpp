@@ -431,10 +431,7 @@ void MainWindow::createToolbars() {
     modeCombo.setToolTip("<b>Select a work mode:</b><br/>"
                          "<b>" + workModes[AnnotationMode::Mode_MergeTracing] + ":</b> Merge segmentation objects by tracing<br/>"
                          "<b>" + workModes[AnnotationMode::Mode_Selection] + ":</b> Skeleton manipulation and segmentation selection<br/>"
-                         "<b>" + workModes[AnnotationMode::Mode_Merge] + ":</b> Segmentation by merging objects<br/>"
                          "<b>" + workModes[AnnotationMode::Mode_Paint] + ":</b> Segmentation by painting<br/>"
-                         "<b>" + workModes[AnnotationMode::Mode_OverPaint] + ":</b> Segmentation by painting only over existing segmentation<br/>"
-                         "<b>" + workModes[AnnotationMode::Mode_CellSegmentation] + ":</b>Convenience cell segmentation workflow<br/>"
                          "<b>" + workModes[AnnotationMode::Mode_ShapeInterpolation] + ":</b> Paint a few slices and interpolate the shape between them<br/>"
                          "<b>" + workModes[AnnotationMode::Mode_Tracing] + ":</b> Skeletonization on one tree<br/>"
                          "<b>" + workModes[AnnotationMode::Mode_TracingAdvanced] + ":</b> Unrestricted skeletonization<br/>");
@@ -541,8 +538,9 @@ void MainWindow::resetWorkModes() {
     if (!Segmentation::singleton().enabled) {
         rawModes = {{AnnotationMode::Mode_Tracing, workModes[AnnotationMode::Mode_Tracing]}, {AnnotationMode::Mode_TracingAdvanced, workModes[AnnotationMode::Mode_TracingAdvanced]}};
     } else if (Annotation::singleton().guiMode == GUIMode::ProofReading) {
-        rawModes = {{AnnotationMode::Mode_Merge, workModes[AnnotationMode::Mode_Merge]}, {AnnotationMode::Mode_Paint, workModes[AnnotationMode::Mode_Paint]}};
-        defaultMode = AnnotationMode::Mode_Merge;
+        // merging by clicking objects was Segmentation Merge, retired; merge tracing does it now
+        rawModes = {{AnnotationMode::Mode_MergeTracing, workModes[AnnotationMode::Mode_MergeTracing]}, {AnnotationMode::Mode_Paint, workModes[AnnotationMode::Mode_Paint]}};
+        defaultMode = AnnotationMode::Mode_MergeTracing;
     }
     workModeModel.recreate(rawModes);
     setWorkMode((rawModes.find(currentMode) != std::end(rawModes))? currentMode : defaultMode);
@@ -838,11 +836,6 @@ void MainWindow::createMenus() {
     // N as well as C, matching merge tracing. The id comes from nextFreeSubobjectId(),
     // so it clears the user's declared max id rather than just what happens to be loaded.
     newObjectAction->setShortcuts({QKeySequence{Qt::Key_C}, QKeySequence{Qt::Key_N}});
-    actionMenu.addSeparator();
-    //cell mode
-    cytoAction = &addApplicationShortcut(actionMenu, QIcon(), tr("New cell with cyoplasm"), this, [](){ Segmentation::singleton().cell(true); }, Qt::SHIFT + Qt::Key_1);
-    plusNucAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Add nucleus to current cell"), this, [](){ Segmentation::singleton().plusNuc(); }, Qt::SHIFT + Qt::Key_2);
-    nucAction = &addApplicationShortcut(actionMenu, QIcon(), tr("New cell (nucleus only)"), this, [](){ Segmentation::singleton().cell(false); }, Qt::SHIFT + Qt::Key_3);
     actionMenu.addSeparator();
     auto changeOverlayOpacity = [](int value) {
         Segmentation::singleton().alpha = static_cast<uint8_t>(std::max(0, std::min(255, static_cast<int>(Segmentation::singleton().alpha) + value)));
@@ -1253,7 +1246,7 @@ void MainWindow::createMenus() {
     /* No shortcuts on these two: 1 and 2 now switch to whatever the mode list's first and
      * second entries are, and in proof reading that list is exactly these two modes. Two
      * visible actions sharing a shortcut means neither fires. */
-    setMergeModeAction = actionMenu.addAction(tr("Switch to Segmentation Merge Mode"), this, [this]() { setWorkMode(AnnotationMode::Mode_Merge); });
+    setMergeModeAction = actionMenu.addAction(tr("Switch to Merge Tracing Mode"), this, [this]() { setWorkMode(AnnotationMode::Mode_MergeTracing); });
     setPaintModeAction = actionMenu.addAction(tr("Switch to Paint Mode"), this, [this]() { setWorkMode(AnnotationMode::Mode_Paint); });
     modeSwitchSeparator->setVisible(false);
     setMergeModeAction->setVisible(false);
@@ -1895,7 +1888,7 @@ void MainWindow::setWorkMode(AnnotationMode workMode) {
     mode = workMode;
     const bool trees = mode.testFlag(AnnotationMode::Mode_TracingAdvanced) || mode.testFlag(AnnotationMode::Mode_MergeTracing);
     const bool skeleton = mode.testFlag(AnnotationMode::Mode_Tracing) || mode.testFlag(AnnotationMode::Mode_TracingAdvanced) || mode.testFlag(AnnotationMode::Mode_MergeTracing);
-    const bool segmentation = mode.testFlag(AnnotationMode::Mode_Paint) || mode.testFlag(AnnotationMode::Mode_OverPaint) || mode.testFlag(AnnotationMode::Mode_Merge) || mode.testFlag(AnnotationMode::Mode_MergeSimple) || mode.testFlag(AnnotationMode::Mode_MergeTracing) || mode.testFlag(AnnotationMode::Mode_Selection);
+    const bool segmentation = mode.testFlag(AnnotationMode::Mode_Paint) || mode.testFlag(AnnotationMode::Mode_MergeSimple) || mode.testFlag(AnnotationMode::Mode_MergeTracing) || mode.testFlag(AnnotationMode::Mode_Selection);
     toggleSegmentsAction->setVisible(mode.testFlag(AnnotationMode::Mode_TracingAdvanced));
     segmentStateLabel.setVisible(mode.testFlag(AnnotationMode::Mode_TracingAdvanced));
     if (mode.testFlag(AnnotationMode::Mode_TracingAdvanced)) {
@@ -1904,7 +1897,7 @@ void MainWindow::setWorkMode(AnnotationMode workMode) {
         setSegmentState(SegmentState::On);
     }
     newTreeAction->setVisible(trees);
-    const bool painting = mode.testFlag(AnnotationMode::Mode_Paint) || mode.testFlag(AnnotationMode::Mode_OverPaint);
+    const bool painting = mode.testFlag(AnnotationMode::Mode_Paint);
     newObjectAction->setVisible(painting);
     // `N` is "new object" while painting; everywhere else it stays Next Node in Table
     /* The inventory's next/previous pair is deliberately NOT in this function. Locating an
@@ -1935,9 +1928,8 @@ void MainWindow::setWorkMode(AnnotationMode workMode) {
     decreaseOpacityAction->setVisible(segmentation);
     enlargeBrushAction->setVisible(mode.testFlag(AnnotationMode::Brush));
     shrinkBrushAction->setVisible(mode.testFlag(AnnotationMode::Brush));
-    // cell seg
     const bool shapeInterpolation = mode.testFlag(AnnotationMode::Mode_ShapeInterpolation);
-    const bool fills = mode.testFlag(AnnotationMode::Mode_Paint) || mode.testFlag(AnnotationMode::Mode_OverPaint);
+    const bool fills = mode.testFlag(AnnotationMode::Mode_Paint);
     for (auto * action : {fill2dAction, fill3dAction, fillMayLoadAction}) {
         action->setVisible(fills);
         action->setEnabled(fills);
@@ -1954,9 +1946,6 @@ void MainWindow::setWorkMode(AnnotationMode workMode) {
     shapeInterpolationToggleModeAction->setVisible(paintish);
     shapeInterpolationToggleModeAction->setEnabled(paintish);
     jumpToActiveNodeAction->setEnabled(!paintish);
-    cytoAction->setVisible(mode.testFlag(AnnotationMode::Mode_CellSegmentation));
-    plusNucAction->setVisible(mode.testFlag(AnnotationMode::Mode_CellSegmentation));
-    nucAction->setVisible(mode.testFlag(AnnotationMode::Mode_CellSegmentation));
 
     /* A mode switch can change what is under a pointer that never moved — the shape
      * interpolation panel is hidden on the way out, a confirmation dialog opens and closes
@@ -2180,7 +2169,18 @@ void MainWindow::loadSettings() {
 
     saveFileDirectory = settings.value(SAVE_FILE_DIALOG_DIRECTORY, autosaveLocation).toString();
 
-    setWorkMode(static_cast<AnnotationMode>(settings.value(ANNOTATION_MODE, static_cast<int>(AnnotationMode::Mode_Tracing)).toInt()));
+    auto savedMode = settings.value(ANNOTATION_MODE, static_cast<int>(AnnotationMode::Mode_Tracing)).toInt();
+    // retired modes, saved by value (see AnnotationMode): the two painting ones become Paint,
+    // and merging by clicking objects becomes merge tracing, which is how merging is done now
+    constexpr int overPaint = (1 << 10) | AnnotationMode::Brush | AnnotationMode::ObjectSelection;
+    constexpr int merge = (1 << 11) | AnnotationMode::Brush | AnnotationMode::ObjectSelection | AnnotationMode::ObjectMerge;
+    constexpr int cellPainting = (1 << 15) | AnnotationMode::Mode_Paint;
+    if (savedMode == overPaint || savedMode == cellPainting) {
+        savedMode = AnnotationMode::Mode_Paint;
+    } else if (savedMode == merge) {
+        savedMode = AnnotationMode::Mode_MergeTracing;
+    }
+    setWorkMode(static_cast<AnnotationMode>(savedMode));
 
     for (int no = 10; no != 0; --no) {//reverse, because new ones are added in front
         updateRecentFile(settings.value(QString("loaded_file%1").arg(no), "").toString());

@@ -222,14 +222,13 @@ public:
     brush_subject brush;
     /* What a brush stroke is allowed to write over.
      *
-     * Anything is the historical behaviour and stays the default. OnlyExisting is what
-     * Mode_OverPaint hardcodes. OnlyBackground is the new one: paint into unlabelled
-     * voxels but leave other objects intact. */
+     * Anything is the historical behaviour and stays the default. OnlyBackground paints
+     * into unlabelled voxels but leaves other objects intact. (Painting only over labelled
+     * voxels was the Segmentation Overpaint mode, since retired.) */
     enum class PaintTarget {
         Anything,           // historical behaviour: replace whatever is under the brush
         OnlyBackground,     // leave other objects alone
         BackgroundWithGap,  // …and keep a one-voxel background gap around them
-        OnlyExisting,       // what Mode_OverPaint hardcodes
     };
     PaintTarget paintTarget{PaintTarget::Anything};
 
@@ -399,9 +398,6 @@ public:
     void touchObjects(const uint64_t subobject_id);
     void untouchObjects();
     std::vector<std::reference_wrapper<Object>> touchedObjects();
-    //custom modes
-    void cell(bool nuc);
-    void plusNuc();
     //files
     void mergelistClear();
     void mergelistSave(QIODevice & file) const;
