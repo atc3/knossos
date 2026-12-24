@@ -641,6 +641,9 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
                    std::min(layer.boundary.z, annotation.movementAreaMax.z) - 1};
     vol.background = seg.getBackgroundId();
     const int stepVolume = vol.step[0] * vol.step[1] * vol.step[2];
+    // one past the dataset's last voxel, in working voxels
+    const int workingEnd[3]{(layer.boundary.x + vol.step[0] - 1) / vol.step[0], (layer.boundary.y + vol.step[1] - 1) / vol.step[1],
+                            (layer.boundary.z + vol.step[2] - 1) / vol.step[2]};
     floatCoordinate spacing = layer.magIndex < layer.scales.size() ? layer.scales[layer.magIndex]
             : floatCoordinate{layer.scales.at(0).x * layer.scaleFactor.x, layer.scales.at(0).y * layer.scaleFactor.y, layer.scales.at(0).z * layer.scaleFactor.z};
 
@@ -1049,20 +1052,25 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         struct Stats {
             std::uint64_t voxels{0};
             std::int64_t sum[3]{};
+            std::uint64_t faces[3]{};
             int lo[3]{0, 0, 0}, hi[3]{-1, -1, -1};
         };
         std::vector<Stats> stats(result.sizes.size());
+        // what the split made of the full-resolution voxel at f: 0 for anything it leaves alone
+        const auto labelAt = [&](const int (& f)[3]) -> skelws::Label {
+            if (f[0] < 0 || f[1] < 0 || f[2] < 0 || f[0] >= fullDims[0] || f[1] >= fullDims[1] || f[2] >= fullDims[2]) {
+                return 0;
+            }
+            if (binned && !fullMask[fullIndex(f)]) {
+                return 0;
+            }
+            return result.labels[cell(f[0] / scale, f[1] / scale, f[2] / scale)];
+        };
         const auto valuer = [&](const Coordinate & pos) -> std::optional<std::uint64_t> {
             int w[3];
             vol.toWorking(pos, w);
             const int f[3]{w[0] - fullOrigin[0], w[1] - fullOrigin[1], w[2] - fullOrigin[2]};
-            if (f[0] < 0 || f[1] < 0 || f[2] < 0 || f[0] >= fullDims[0] || f[1] >= fullDims[1] || f[2] >= fullDims[2]) {
-                return std::nullopt;
-            }
-            if (binned && !fullMask[fullIndex(f)]) {
-                return std::nullopt;
-            }
-            const auto label = result.labels[cell(f[0] / scale, f[1] / scale, f[2] / scale)];
+            const auto label = labelAt(f);
             if (label == 0) {
                 return std::nullopt;// not the object, or a part no seed reached: it keeps its id
             }
@@ -1077,6 +1085,21 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
                 s.hi[a] = s.voxels == 0 ? g3[a] + vol.step[a] - 1 : std::max(s.hi[a], g3[a] + vol.step[a] - 1);
             }
             s.voxels += static_cast<std::uint64_t>(stepVolume);
+            /* Its exposed faces, for the inventory's sphericity: one wherever a neighbour is
+             * not this piece, as the scan counts them, except against the outside of the
+             * dataset, which the scan never sees either. In magnification-1 faces, like the
+             * voxel count: a working face covers a step-by-step patch of them. */
+            for (int a = 0; a < 3; ++a) {
+                const auto patch = static_cast<std::uint64_t>(vol.step[(a + 1) % 3]) * vol.step[(a + 2) % 3];
+                for (const int dir : {-1, 1}) {
+                    int n[3]{f[0], f[1], f[2]};
+                    n[a] += dir;
+                    const int wn = n[a] + fullOrigin[a];
+                    if (wn >= 0 && wn < workingEnd[a] && labelAt(n) != label) {
+                        s.faces[a] += patch;
+                    }
+                }
+            }
             return newId[label];
         };
         const auto pushesBefore = undo.pushCount();
@@ -1123,8 +1146,10 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
             objinv::Record r;
             r.id = newId[k];
             r.voxels = s.voxels;
+            r.measures = objinv::Measure::Faces;
             for (int a = 0; a < 3; ++a) {
                 r.sum[a] = s.sum[a];
+                r.faces[a] = s.faces[a];
                 r.bboxMin[a] = s.lo[a];
                 r.bboxMax[a] = s.hi[a];
                 r.rep[a] = s.voxels != 0 ? static_cast<std::int32_t>(s.sum[a] / static_cast<std::int64_t>(s.voxels)) : s.lo[a];

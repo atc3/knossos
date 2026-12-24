@@ -110,8 +110,9 @@ QVariant ObjectInventoryModel::headerData(const int section, const Qt::Orientati
                             "cuts with the name in its tag field. Pick a tag in the filter to list only those.\n"
                             "Saved with the annotation.");
         case Sphericity: return tr("How compact the object is: 1 for a perfect ball, lower for flat, thin or ragged shapes.\n"
-                                   "From its voxel faces, so a voxelised ball scores about 0.66 — compare objects with each\n"
-                                   "other rather than with 1. Blank for objects scanned before this was measured: rescan.");
+                                   "From its voxel faces, so a voxelized ball scores about 0.66 — compare objects with each\n"
+                                   "other rather than with 1. Blank for objects scanned, or cut by the skeleton watershed, before\n"
+                                   "KNOSSOS measured this: rescan.");
         case Mag1Voxels: return tr("Approximate size at magnification 1: the scanned voxel count times how many\n"
                                    "magnification-1 voxels one scanned voxel covers (8 per halving). An estimate —\n"
                                    "nothing at magnification 1 is read. The same as Voxels for a 1× scan.");
