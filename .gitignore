@@ -9,3 +9,7 @@ knossos.pro.user
 
 #system depended settings
 CustomLibraryLocations.cmake
+
+#python bytecode, e.g. from resources/color_palette/segmentation_palette.py
+__pycache__/
+*.pyc
