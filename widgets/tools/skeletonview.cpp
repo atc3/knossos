@@ -437,6 +437,14 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
     // narrow, but wide enough for the default tag; takes whatever its line has to spare
     watershedTagEdit.setMinimumWidth(watershedTagEdit.fontMetrics().horizontalAdvance(QStringLiteral("skelws_00")) + 12);
     watershedTagEdit.setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    /* Click focus only, for these and the tree comment filter. Text fields are all macOS
+     * tabs through by default, so the first of them took the focus whenever the window was
+     * activated — and a text field keeps digits for itself, so 1–9 stopped switching the
+     * mode. The tree table gets it instead, which lets them through and is where Enter
+     * presses Go to. Clicking into a field works as before. */
+    for (QWidget * field : std::initializer_list<QWidget *>{&watershedTagEdit, &watershedDilationSpin, &treeCommentFilter}) {
+        field->setFocusPolicy(Qt::ClickFocus);
+    }
     watershedDilationSpin.setRange(0, 5);
     watershedDilationSpin.setValue(1);
     watershedDilationSpin.setToolTip(tr("How many voxels each tree's line is grown by to make its seed (the offline --marker-iters)."));
