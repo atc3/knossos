@@ -550,15 +550,18 @@ QVariant ObjectInventoryModel::data(const QModelIndex & modelIndex, const int ro
 ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     auto & inv = objinv::Inventory::singleton();
 
-    scanButton.setToolTip(tr("Read the segmentation layer in the background and list every object it finds."));
-    rescanButton.setToolTip(tr("Throw the list away and read the layer again."));
+    scanButton.setToolTip(tr("List every object in the segmentation as this annotation has it, from scratch.\n"
+                             "Reads the dataset's blocks in the background, and the ones this annotation\n"
+                             "has painted from the annotation instead, unsaved painting included. Where the\n"
+                             "dataset stores no segmentation, lists what the annotation painted.\n"
+                             "While a scan runs this pauses it, and then resumes it — unless the annotation\n"
+                             "changed in between, which would leave the blocks already read out of date,\n"
+                             "so it starts over instead. To start an unchanged stopped scan over, pick\n"
+                             "another detail level."));
     deleteButton.setToolTip(tr("Set every voxel of the selected object to background, for removing a\n"
                                "false positive outright. Walks the object's own bounding box and is\n"
                                "one undo step. Delete or Backspace does it while this list has focus, and\n"
                                "%1 from anywhere, on the object . and , last moved to.").arg(QKeySequence(Qt::CTRL + Qt::Key_Backspace).toString(QKeySequence::NativeText)));
-    annotationButton.setToolTip(tr("List what this annotation has painted, rather than what the dataset stores.\n"
-                                   "Reads the blocks you have edited — no network, and it sees unsaved work,\n"
-                                   "but nothing that was already baked into the volume."));
     magCombo.setToolTip(tr("How much detail to read. Coarser is much faster but misses small objects."));
     minVoxelsSpin.setRange(0, 1000000000);
     minVoxelsSpin.setSingleStep(50);
@@ -586,8 +589,6 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     statusLabel.setWordWrap(true);
 
     controlLayout.addWidget(&scanButton);
-    controlLayout.addWidget(&rescanButton);
-    controlLayout.addWidget(&annotationButton);
     controlLayout.addWidget(&deleteButton);
     controlLayout.addWidget(&magLabel);
     controlLayout.addWidget(&magCombo);
@@ -653,6 +654,11 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     QObject::connect(&table, &QTreeView::doubleClicked, this, [this](const QModelIndex & i) { jumpToRow(i.row()); });
     QObject::connect(table.selectionModel(), &QItemSelectionModel::currentRowChanged, this, [this]() { refreshControls(); });
     QObject::connect(&inv, &objinv::Inventory::flagsChanged, this, [this]() { repaintTimer.start(); });
+    // Resume turns into Scan, and the status line says the list is out of date
+    QObject::connect(&inv, &objinv::Inventory::staleChanged, this, [this]() {
+        refreshControls();
+        refreshStatus();
+    });
     tagCombo.setToolTip(tr("List only objects carrying a tag — the skeleton watershed tags the pieces it cuts — "
                            "or any tag at all. The walk keys then step through just those."));
     tagCombo.setSizeAdjustPolicy(QComboBox::AdjustToContents);
@@ -688,15 +694,14 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     });
 
     QObject::connect(&scanButton, &QPushButton::clicked, this, [this, &inv]() {
-        switch (inv.state()) {
-        case objinv::State::Scanning: inv.pause(); break;
-        case objinv::State::Paused:
-        case objinv::State::Stalled: inv.resume(); break;
-        default: inv.startScan(magCombo.currentData().toInt()); break;
+        if (inv.state() == objinv::State::Scanning) {
+            inv.pause();
+        } else if (continuesScan()) {
+            inv.resume();
+        } else {
+            inv.scan(magCombo.currentData().toInt(), this);
         }
     });
-    QObject::connect(&rescanButton, &QPushButton::clicked, this, [&inv]() { inv.rescan(); });
-    QObject::connect(&annotationButton, &QPushButton::clicked, this, [this, &inv]() { inv.scanAnnotation(this); });
     QObject::connect(&deleteButton, &QPushButton::clicked, this, &ObjectInventoryView::eraseCurrentEntry);
     /* Delete and Backspace erase the highlighted object while the list has focus.
      *
@@ -709,7 +714,10 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
         shortcut->setAutoRepeat(false);
         QObject::connect(shortcut, &QShortcut::activated, this, &ObjectInventoryView::eraseCurrentEntry);
     }
-    QObject::connect(&magCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() { refreshStatus(); });
+    QObject::connect(&magCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
+        refreshControls();// Resume becomes Scan at another level
+        refreshStatus();
+    });
 
     QObject::connect(&minVoxelsSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this]() { applyFilterFromControls(); });
     QObject::connect(&hideKnownCheck, &QCheckBox::toggled, this, [this]() { applyFilterFromControls(); });
@@ -916,16 +924,23 @@ void ObjectInventoryView::rebuildMagCombo() {
     magCombo.view()->setMinimumWidth(magCombo.view()->sizeHintForColumn(0) + 2 * magCombo.view()->frameWidth() + 8);
 }
 
+bool ObjectInventoryView::continuesScan() const {
+    const auto & inv = objinv::Inventory::singleton();
+    if (!inv.resumable()) {
+        return false;
+    }
+    const auto wanted = magCombo.currentData().toInt();
+    return (wanted != 0 ? wanted : inv.autoMag()) == inv.scanMag();
+}
+
 void ObjectInventoryView::refreshControls() {
     const auto & inv = objinv::Inventory::singleton();
     const auto scanning = inv.state() == objinv::State::Scanning;
     const auto probing = inv.state() == objinv::State::Probing;
-    const auto resumable = inv.state() == objinv::State::Paused || inv.state() == objinv::State::Stalled;
     const auto usable = inv.state() != objinv::State::Unsupported;
-    scanButton.setText(scanning ? tr("Pause") : probing ? tr("Checking…") : resumable ? tr("Resume") : tr("Scan"));
-    scanButton.setEnabled(usable && !probing);
-    rescanButton.setEnabled(usable && inv.scanRecordCount() != 0);
-    annotationButton.setEnabled(!scanning);
+    // unsweepable is no reason to disable it: Scan then lists what the annotation painted
+    scanButton.setText(scanning ? tr("Pause") : probing ? tr("Checking…") : continuesScan() ? tr("Resume") : tr("Scan"));
+    scanButton.setEnabled(!probing);
     deleteButton.setEnabled(!scanning && table.currentIndex().isValid());
     magCombo.setEnabled(usable && !scanning);
     progressBar.setVisible(scanning);

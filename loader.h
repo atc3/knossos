@@ -277,6 +277,20 @@ public:
         decltype(Loader::Worker::snappyCache[0]) & cubes;
         explicit LockedSnappy(QMutex & mutex, decltype(cubes) & cache) : locker(mutex), cubes(cache) {}
     };
+    /* One painted block's 64-bit ids, snappy-compressed, copied out under the cache's lock;
+     * empty when that block is not painted. Safe from any thread: the cache is only ever
+     * resized under the same lock. Unlike getAllModifiedCubes() it does not flush the blocks
+     * that are resident and painted since into the cache first, so it reads what the last
+     * flush left there. */
+    std::string paintedCube(const std::size_t layerId, const std::size_t magIndex, const CoordOfCube & cube) {
+        QMutexLocker lock(&worker->snappyCacheMutex);
+        if (layerId >= worker->snappyCache.size() || magIndex >= worker->snappyCache[layerId].size()) {
+            return {};
+        }
+        const auto & painted = worker->snappyCache[layerId][magIndex];
+        const auto it = painted.find(cube);
+        return it != std::end(painted) ? it->second : std::string{};
+    }
     auto getAllModifiedCubes(const std::size_t layerId) {
         QMutexLocker lock(&worker->snappyFlushConditionMutex);
         //signal to run in loader thread
