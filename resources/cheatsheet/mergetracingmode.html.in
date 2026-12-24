@@ -22,7 +22,7 @@
 		</thead>
 		<tr><td><span class="sh"><img src=":/resources/cheatsheet/leftclick.png" alt="Left click"/> on node</span></td><td>Select node and its tree</td></tr>
 		<tr><td><span class="sh">Ctrl + <img src=":/resources/cheatsheet/leftclick.png" alt="Left click"/> on node</span></td><td>Add its tree to the selection, as the tree right-clicks extend, or take it out (Ctrl+click in the tree table too)</td></tr>
-		<tr><td><span class="sh">Shift + <img src=":/resources/cheatsheet/leftclick.png" alt="Left click"/> drag</span></td><td>Select the trees in a box, reaching ± the box selection depth in slices (Preferences ▸ Trees); Ctrl to toggle</td></tr>
+		<tr><td><span class="sh">Shift + <img src=":/resources/cheatsheet/leftclick.png" alt="Left click"/> drag</span></td><td>Select the trees in a box, reaching ± the box selection depth in slices (Preferences ▸ Trees); Ctrl to toggle. If the active tree isn't among them, the newest becomes active</td></tr>
 		<tr><td><span class="sh"><img src=":/resources/cheatsheet/rightclick.png" alt="Right click"/></span></td><td>Place node</td></tr>
 		<tr><td><span class="sh"><img src=":/resources/cheatsheet/middleclick.png" alt="Middle click"/> drag on node</span></td><td>Move node</td></tr>
 		<tr><td><span class="sh">Shift + <img src=":/resources/cheatsheet/middleclick.png" alt="Middle click"/> click on node</span></td><td>Remove link to active node</td></tr>

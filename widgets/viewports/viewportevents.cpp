@@ -750,6 +750,29 @@ void ViewportBase::handleMouseReleaseLeft(const QMouseEvent *event) {
                 } else {
                     Skeletonizer::singleton().select(trees);
                 }
+                /* Right-clicks extend the active tree. If the box left it unselected, they would go
+                 * into a tree the watershed then skips, so the newest boxed tree takes over: the
+                 * highest id, as C's new tree would be. Its newest boxed node becomes the active
+                 * node; being selected already, that keeps the box's node selection. */
+                const auto * active = state->skeletonState->activeTree;
+                if (active == nullptr || !active->selected) {
+                    nodeListElement * pick = nullptr;
+                    for (auto * node : selectedNodes) {
+                        const auto * tree = node->correspondingTree;
+                        if (!node->selected || !tree->selected) {
+                            continue;// toggled out
+                        }
+                        if (pick == nullptr || tree->treeID > pick->correspondingTree->treeID
+                                || (tree == pick->correspondingTree && node->nodeID > pick->nodeID)) {
+                            pick = node;
+                        }
+                    }
+                    if (pick != nullptr) {
+                        Skeletonizer::singleton().activateKeepingSelection(*pick->correspondingTree, pick);
+                    } else if (!state->skeletonState->selectedTrees.empty()) {// a Ctrl+box took the active tree out
+                        Skeletonizer::singleton().activateKeepingSelection(*state->skeletonState->selectedTrees.back());
+                    }
+                }
             }
         }
         state->viewerState->nodeSelectSquareData = std::make_pair(-1, Qt::NoModifier);//disable node selection square
