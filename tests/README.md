@@ -162,6 +162,10 @@ The tag filter is covered too: one tag shows only the ids carrying it, "any tag"
 id and nothing untagged, a tag nobody carries shows nothing, it combines with the size
 filter, and appending batch by batch under a tag filter gives what a rebuild gives.
 
+So are the three hide boxes, alone and together. "Hide erased" keeps visited and annotated
+objects, is off by default, treats nothing as erased for a caller that passes no erased
+predicate, and appending with it on gives what a rebuild gives.
+
 ```bash
 c++ -std=c++17 -O2 -I .. -o /tmp/invfilter_test inventoryfilter_test.cpp && /tmp/invfilter_test
 ```

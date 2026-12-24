@@ -163,7 +163,10 @@ bool ObjectInventoryModel::accepts(const std::size_t recordIndex) const {
                                return i < recs.size()
                                        && (objinv::Inventory::singleton().flagsFor(recs[i].id) & objinv::Flag::Visited) != 0;
                            },
-                           [&records](const std::size_t i) { return objinv::Inventory::singleton().tagIdFor(records[i].id); });
+                           [&records](const std::size_t i) { return objinv::Inventory::singleton().tagIdFor(records[i].id); },
+                           [&records](const std::size_t i) {
+                               return (objinv::Inventory::singleton().flagsFor(records[i].id) & objinv::Flag::Erased) != 0;
+                           });
 }
 
 void ObjectInventoryModel::rebuild() {
@@ -180,7 +183,10 @@ void ObjectInventoryModel::rebuild() {
                                  return i < r.size()
                                          && (objinv::Inventory::singleton().flagsFor(r[i].id) & objinv::Flag::Visited) != 0;
                              },
-                             [&records](const std::size_t i) { return objinv::Inventory::singleton().tagIdFor(records[i].id); });
+                             [&records](const std::size_t i) { return objinv::Inventory::singleton().tagIdFor(records[i].id); },
+                             [&records](const std::size_t i) {
+                                 return (objinv::Inventory::singleton().flagsFor(records[i].id) & objinv::Flag::Erased) != 0;
+                             });
     sortRows();
     staleUnderOrder = false;
     endResetModel();
@@ -558,6 +564,9 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     minVoxelsSpin.setToolTip(tr("Hide anything smaller than this, so the walk is not mostly specks."));
     hideKnownCheck.setToolTip(tr("Hide objects the annotation already has, so the list drains as you work."));
     hideVisitedCheck.setToolTip(tr("Hide objects you have already stepped to."));
+    hideErasedCheck.setToolTip(tr("Hide objects whose State says erased: erased from this list, or painted over, even in part.\n"
+                                  "Applies when ticked. One erased after that stays listed until the list is filtered or\n"
+                                  "rerouted again, so the . and , walk never skips an object."));
     for (auto * edit : {&minIdEdit, &maxIdEdit}) {
         // ids are 64-bit, past what a spin box holds; empty means no bound on that side
         edit->setValidator(new QRegularExpressionValidator(QRegularExpression("\\d{0,20}"), edit));
@@ -568,8 +577,8 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     minIdEdit.setToolTip(tr("Show only ids from this one up, inclusive. Empty for no lower bound."));
     maxIdEdit.setToolTip(tr("Show only ids up to this one, inclusive. Empty for no upper bound."));
     rerouteButton.setToolTip(tr("Plan the Route again over the objects shown now, starting from where you are.\n"
-                                "Objects marked visited since the list was last rebuilt drop out first when\n"
-                                "“hide visited” is on, so this picks up where you left off."));
+                                "Objects visited or erased since the list was last rebuilt drop out first when\n"
+                                "“hide visited” or “hide erased” is on, so this picks up where you left off."));
     progressBar.setTextVisible(false);
     progressBar.setMaximumWidth(140);
     progressBar.hide();
@@ -588,6 +597,7 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     filterLayout.addWidget(&minVoxelsSpin);
     filterLayout.addWidget(&hideKnownCheck);
     filterLayout.addWidget(&hideVisitedCheck);
+    filterLayout.addWidget(&hideErasedCheck);
     filterLayout.addWidget(&idRangeLabel);
     filterLayout.addWidget(&minIdEdit);
     filterLayout.addWidget(&idRangeDash);
@@ -703,6 +713,7 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     QObject::connect(&minVoxelsSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this]() { applyFilterFromControls(); });
     QObject::connect(&hideKnownCheck, &QCheckBox::toggled, this, [this]() { applyFilterFromControls(); });
     QObject::connect(&hideVisitedCheck, &QCheckBox::toggled, this, [this]() { applyFilterFromControls(); });
+    QObject::connect(&hideErasedCheck, &QCheckBox::toggled, this, [this]() { applyFilterFromControls(); });
     QObject::connect(table.header(), &QHeaderView::sortIndicatorChanged, this, [this](const int column) {
         refreshStatus();
         if (column == ObjectInventoryModel::Route && !model.routeNote.isEmpty()) {
@@ -800,6 +811,7 @@ void ObjectInventoryView::applyFilterFromControls() {
     f.minVoxels = static_cast<std::uint64_t>(minVoxelsSpin.value());
     f.hideKnown = hideKnownCheck.isChecked();
     f.hideVisited = hideVisitedCheck.isChecked();
+    f.hideErased = hideErasedCheck.isChecked();
     bool ok = false;
     if (const auto lo = minIdEdit.text().toULongLong(&ok); ok) {
         f.minId = lo;
@@ -1107,6 +1119,7 @@ void ObjectInventoryView::loadSettings() {
     minVoxelsSpin.setValue(settings.value(INVENTORY_MIN_VOXELS, 0).toInt());
     hideKnownCheck.setChecked(settings.value(INVENTORY_HIDE_KNOWN, false).toBool());
     hideVisitedCheck.setChecked(settings.value(INVENTORY_HIDE_VISITED, false).toBool());
+    hideErasedCheck.setChecked(settings.value(INVENTORY_HIDE_ERASED, false).toBool());
     // the header state carries the sort column and direction; keyed afresh whenever a column
     // is added, since a saved state describes the table as it was
     const auto header = settings.value(INVENTORY_HEADER_V5).toByteArray();
@@ -1123,6 +1136,7 @@ void ObjectInventoryView::saveSettings() {
     settings.setValue(INVENTORY_MIN_VOXELS, minVoxelsSpin.value());
     settings.setValue(INVENTORY_HIDE_KNOWN, hideKnownCheck.isChecked());
     settings.setValue(INVENTORY_HIDE_VISITED, hideVisitedCheck.isChecked());
+    settings.setValue(INVENTORY_HIDE_ERASED, hideErasedCheck.isChecked());
     settings.setValue(INVENTORY_HEADER_V5, table.header()->saveState());
     settings.endGroup();
 }
