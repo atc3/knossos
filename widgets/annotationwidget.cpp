@@ -62,6 +62,10 @@ void AnnotationWidget::setSegmentationVisibility(const bool visible) {
     }
 }
 
+bool AnnotationWidget::showsInventory() const {
+    return isVisible() && !isMinimized() && tabs.currentWidget() == &inventoryTab && tabs.isTabEnabled(tabs.currentIndex());
+}
+
 void AnnotationWidget::loadSettings() {
     QSettings settings;
     settings.beginGroup(ANNOTATION_WIDGET);
