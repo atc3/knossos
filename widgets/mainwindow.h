@@ -179,6 +179,11 @@ class MainWindow : public QMainWindow {
     /* Held only so their auto-repeat can be turned off. Unlike nextNodeInTableAction these
      * two stay enabled in every work mode on purpose — see the comment at their binding. */
     QAction *nextInventoryObjectAction{}, *prevInventoryObjectAction{};
+    /* Z / Shift+Z: the tree table's next / previous tree, or the Inventory's object while the
+     * Annotation window shows that tab. Held to retitle them and set their auto-repeat. */
+    QAction *nextInTableAction{}, *prevInTableAction{};
+    void jumpInTable(bool forward);
+    void refreshTableJumpActions();
     QAction *magLockAction{};
     void refreshMagLockAction();
     QAction *undoAction{};

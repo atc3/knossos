@@ -1313,8 +1313,10 @@ void MainWindow::createMenus() {
     addApplicationShortcut(*viewMenu, QIcon(), tr("Backward-traverse Tree"), &Skeletonizer::singleton(), []() { Skeletonizer::singleton().goToNode(NodeGenerator::Direction::Backward); }, Qt::SHIFT + Qt::Key_X);
     nextNodeInTableAction = &addApplicationShortcut(*viewMenu, QIcon(), tr("Next Node in Table"), this, [this](){widgetContainer.annotationWidget.skeletonTab.jumpToNextNode(true);}, Qt::Key_N);
     addApplicationShortcut(*viewMenu, QIcon(), tr("Previous Node in Table"), this, [this](){widgetContainer.annotationWidget.skeletonTab.jumpToNextNode(false);}, Qt::Key_P);
-    addApplicationShortcut(*viewMenu, QIcon(), tr("Go to Next Tree in Table"), this, [this](){widgetContainer.annotationWidget.skeletonTab.jumpToNextTree(true);}, Qt::Key_Z);
-    addApplicationShortcut(*viewMenu, QIcon(), tr("Go to Previous Tree in Table"), this, [this](){widgetContainer.annotationWidget.skeletonTab.jumpToNextTree(false);}, Qt::SHIFT + Qt::Key_Z);
+    nextInTableAction = &addApplicationShortcut(*viewMenu, QIcon(), tr("Go to Next Tree in Table"), this, [this](){ jumpInTable(true); }, Qt::Key_Z);
+    prevInTableAction = &addApplicationShortcut(*viewMenu, QIcon(), tr("Go to Previous Tree in Table"), this, [this](){ jumpInTable(false); }, Qt::SHIFT + Qt::Key_Z);
+    QObject::connect(&widgetContainer.annotationWidget.tabs, &QTabWidget::currentChanged, this, &MainWindow::refreshTableJumpActions);
+    QObject::connect(&widgetContainer.annotationWidget, &DialogVisibilityNotify::visibilityChanged, this, &MainWindow::refreshTableJumpActions);
     /* Skeletons in the slice viewports, on or off. Preferences ▸ Trees owns the setting (and
      * saves it); this entry, its shortcut and the Skeletons tab's checkbox all drive it and
      * follow it, so whichever is used the other two agree. A hidden skeleton is not drawn in
@@ -1345,6 +1347,7 @@ void MainWindow::createMenus() {
         // recentering plus a fresh supercube
         action->setAutoRepeat(false);
     }
+    refreshTableJumpActions();
     QObject::connect(&widgetContainer.annotationWidget.inventoryTab, &ObjectInventoryView::message,
                      this, [this](const QString & text){ statusBar()->showMessage(text, 6000); });
 
@@ -1883,6 +1886,26 @@ void MainWindow::exportToNml() {
             filename += ".nml";
         }
         nmlExport(filename);
+    }
+}
+
+/* Z / Shift+Z step through the table in front of you: the Inventory's objects while the
+ * Annotation window shows that tab, the same as . and , from anywhere, else the tree table. */
+void MainWindow::jumpInTable(const bool forward) {
+    auto & annotation = widgetContainer.annotationWidget;
+    if (annotation.showsInventory()) {
+        annotation.inventoryTab.jumpToNextEntry(forward);
+    } else {
+        annotation.skeletonTab.jumpToNextTree(forward);
+    }
+}
+
+void MainWindow::refreshTableJumpActions() {
+    const bool inventory = widgetContainer.annotationWidget.showsInventory();
+    nextInTableAction->setText(inventory ? tr("Go to Next Object in Inventory") : tr("Go to Next Tree in Table"));
+    prevInTableAction->setText(inventory ? tr("Go to Previous Object in Inventory") : tr("Go to Previous Tree in Table"));
+    for (auto * action : {nextInTableAction, prevInTableAction}) {
+        action->setAutoRepeat(!inventory);// as for . and ,: each object is a recentering and a fresh supercube
     }
 }
 
