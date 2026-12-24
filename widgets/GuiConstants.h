@@ -60,6 +60,7 @@ const QString MORPH_REPLACEMENT = "morph_replacement_id";
 const QString MORPH_THRESHOLD = "morph_threshold";
 const QString MORPH_FRAGMENTS_ONLY = "morph_fragments_only";
 const QString MORPH_EXTENT = "morph_region_extent";
+const QString MORPH_BY_RADIUS = "morph_dilate_erode_by_radius";// off: dilate and erode step one voxel
 const QString VIEWPORT_LAYOUTS_FILE = "viewport_layouts.json";// entry name inside the .k.zip
 const QString OBJECT_INVENTORY_FILE = "object_inventory.json";// entry name inside the .k.zip
 const QString OBJECT_COLOR_KEYS_FILE = "object_color_keys.json";// entry name inside the .k.zip; see segmentation/objectcolor.h

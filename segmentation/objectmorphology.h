@@ -70,6 +70,9 @@ class QWidget;
 struct MorphRequest {
     morphology::Operation op{morphology::Operation::Dilate};
     double radius{0};                                           // nanometres
+    /* Dilate / Erode: move the boundary one voxel along each axis instead, whatever the
+     * radius and the voxel size: the six face neighbours, no diagonals. Smooth ignores it. */
+    bool oneVoxel{false};
     morphology::Direction direction{morphology::Direction::Both};// Smooth only
     morphology::Infill infill{morphology::Infill::Background};
     std::uint64_t replacement{0};

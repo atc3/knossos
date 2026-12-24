@@ -52,6 +52,7 @@ An **Inventory** tab in the annotation window lists every object in the segmenta
 
 ### Dilate, erode, smooth
 - **Action ▸ Dilate Object / Erode Object** grow or shrink the selected object; **Dilate, Erode, Smooth…** holds the settings and Paintera-style smoothing (Gaussian of the object's mask, thresholded; direction In / Out / Both).
+- Dilate and erode move the boundary **one voxel along each axis** (the six face neighbours) per press, whatever the voxel size. Tick **Dilate and erode by the radius too** to have them use the radius instead, a distance in nm, as smoothing always does.
 - The radius is a physical distance, so on anisotropic data it reaches further in-plane than through sections; the panel shows the reach per axis.
 - Fragments of a merged object grow as themselves. Works over a region about the crosshair. Ported from Paintera's algorithm.
 

@@ -106,14 +106,19 @@ MorphReport run(const MorphRequest & request) {
         report.message = QObject::tr("%1: select an object first.").arg(what);
         return report;
     }
-    if (!(request.radius > 0)) {
+    /* A one-voxel step is a radius of 1 measured in voxels: the distances below are then
+     * voxel counts, so it reaches exactly the face neighbours along every axis, anisotropy
+     * or not. */
+    const bool oneVoxel = request.oneVoxel && request.op != morphology::Operation::Smooth;
+    const double radius = oneVoxel ? 1.0 : request.radius;
+    if (!(radius > 0)) {
         report.message = QObject::tr("%1: the radius is zero, so there is nothing to do.").arg(what);
         return report;
     }
 
     const auto step = perAxisStep();
     const auto spacing = voxelSpacing();
-    const double spacingArr[3]{spacing.x, spacing.y, spacing.z};
+    const double spacingArr[3]{oneVoxel ? 1.0 : spacing.x, oneVoxel ? 1.0 : spacing.y, oneVoxel ? 1.0 : spacing.z};
 
     /* The apron: how far past the written region the arithmetic has to see.
      *
@@ -124,9 +129,9 @@ MorphReport run(const MorphRequest & request) {
      * and shaves it. One extra voxel on top of either, so the apron is never exactly flush. */
     int pad[3]{0, 0, 0};
     for (int a = 0; a < 3; ++a) {
-        const auto radiusVoxels = static_cast<int>(std::ceil(request.radius / std::max(1e-6, spacingArr[a])));
+        const auto radiusVoxels = static_cast<int>(std::ceil(radius / std::max(1e-6, spacingArr[a])));
         const auto blurVoxels = request.op == morphology::Operation::Smooth
-                ? morphology::gaussianRadius(request.radius / std::max(1e-6, spacingArr[a]))
+                ? morphology::gaussianRadius(radius / std::max(1e-6, spacingArr[a]))
                 : 0;
         pad[a] = std::max(radiusVoxels, blurVoxels) + 1;
     }
@@ -226,7 +231,7 @@ MorphReport run(const MorphRequest & request) {
 
     morphology::Params params;
     params.op = request.op;
-    params.radius = request.radius;
+    params.radius = radius;
     params.spacing[0] = spacingArr[0]; params.spacing[1] = spacingArr[1]; params.spacing[2] = spacingArr[2];
     params.direction = request.direction;
     params.infill = request.infill;
