@@ -1857,14 +1857,82 @@ quint8 Inventory::flagsFor(const std::uint64_t soid) const {
     return it == std::end(flags) ? 0 : it->second;
 }
 
+constexpr quint8 EDIT_FLAGS = Flag::Painted | Flag::Erased;
+
+/* Painted and Erased as they were before an undo step, for the ids the step changed.
+ *
+ * They say what was done to an object's voxels, so they go back and forth with the voxels:
+ * an erase undone used to leave its row saying "erased", and a watershed undone left the
+ * object it split marked as painted over. Visited and Skeleton are not about the voxels and
+ * stay as they are. Filled in while the step's scope is open (Inventory::setFlag), and
+ * restored after the voxels (UndoStack::applyEntry). */
+class EditFlagsSide : public UndoSide {
+public:
+    std::vector<std::pair<std::uint64_t, quint8>> bits;
+    std::unordered_set<std::uint64_t> noted;
+
+    // the first state seen in the step is the one before it
+    void note(const std::uint64_t soid, const quint8 before) {
+        if (noted.insert(soid).second) {
+            bits.emplace_back(soid, static_cast<quint8>(before & EDIT_FLAGS));
+        }
+    }
+    std::shared_ptr<const UndoSide> current() const override {
+        auto now = std::make_shared<EditFlagsSide>();
+        for (const auto & pair : bits) {
+            now->note(pair.first, Inventory::singleton().flagsFor(pair.first));
+        }
+        return now;
+    }
+    void restore() const override {
+        Inventory::singleton().restoreEditFlags(bits);
+    }
+    std::size_t bytes() const override {
+        return bits.capacity() * sizeof(bits.front()) + noted.size() * 4 * sizeof(std::uint64_t);
+    }
+};
+
 void Inventory::setFlag(const std::uint64_t soid, const Flag flag, const bool on) {
     auto & bits = flags[soid];
     const auto before = bits;
-    bits = on ? static_cast<quint8>(bits | flag) : static_cast<quint8>(bits & ~flag);
-    if (bits == 0) {
-        flags.erase(soid);
+    const auto after = on ? static_cast<quint8>(bits | flag) : static_cast<quint8>(bits & ~flag);
+    if ((flag & EDIT_FLAGS) != 0 && after != before) {
+        auto & undo = UndoStack::singleton();
+        if (undo.scopeOpen()) {
+            if (!undoFlags || undoFlagsScope != undo.scopeSerial()) {
+                undoFlags = std::make_shared<EditFlagsSide>();
+                undoFlagsScope = undo.scopeSerial();
+                undo.addPendingSide(undoFlags);
+            }
+            undoFlags->note(soid, before);
+        }
     }
-    if (bits != before) {
+    bits = after;
+    if (after == 0) {
+        flags.erase(soid);// `bits` refers into the map, so it is not read after this
+    }
+    if (after != before) {
+        emit flagsChanged();
+    }
+}
+
+void Inventory::restoreEditFlags(const std::vector<std::pair<std::uint64_t, quint8>> & saved) {
+    bool changed = false;
+    for (const auto & [soid, savedBits] : saved) {
+        const auto it = flags.find(soid);
+        const quint8 now = it == std::end(flags) ? 0 : it->second;
+        const auto restored = static_cast<quint8>((now & ~EDIT_FLAGS) | (savedBits & EDIT_FLAGS));
+        if (restored == now) {
+            continue;
+        }
+        changed = true;
+        if (restored == 0) {
+            flags.erase(soid);
+        } else {
+            flags[soid] = restored;
+        }
+    }
+    if (changed) {
         emit flagsChanged();
     }
 }

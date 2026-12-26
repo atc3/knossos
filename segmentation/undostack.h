@@ -140,6 +140,11 @@ public:
     void endScope();
     bool recordCube(std::size_t layerId, const CoordOfCube &, const void * rawCube);
     bool scopeOpen() const { return depth != 0; }
+    /* Attaches to the step the open scope is building, for state its maker goes on filling in
+     * as the operation runs; see UndoSide. Nothing happens when no scope is open. */
+    void addPendingSide(std::shared_ptr<const UndoSide> side);
+    // moves on each time an outermost scope opens, so such a side's maker can tell its step is over
+    std::uint64_t scopeSerial() const { return scopes; }
     // marks the open scope as the placement of this merge tracing node; see UndoEntry
     void notePlacedNode(const std::uint64_t nodeId) { if (depth != 0) { pending.placedNodeId = nodeId; } }
 
@@ -188,6 +193,7 @@ private:
     std::uint64_t mergeRevisionAtScopeStart{0};
     bool droppedBecauseTooLarge{false};
     std::uint64_t pushes{0};
+    std::uint64_t scopes{0};
     std::uint64_t lastBatch{0};
 };
 

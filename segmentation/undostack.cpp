@@ -235,6 +235,7 @@ void UndoStack::beginScope(const QString & description) {
     if (depth++ != 0) {
         return;// nested scopes collapse into the outermost operation
     }
+    ++scopes;
     const auto & seg = Segmentation::singleton();
     pending = UndoEntry{};
     pending.description = description;
@@ -346,6 +347,12 @@ void UndoStack::addSide(std::shared_ptr<const UndoSide> side) {
     past.back().bytes += side->bytes();
     past.back().sides.push_back(std::move(side));
     emit changed();
+}
+
+void UndoStack::addPendingSide(std::shared_ptr<const UndoSide> side) {
+    if (depth != 0 && side) {
+        pending.sides.push_back(std::move(side));// its bytes are counted when the step is pushed
+    }
 }
 
 void UndoStack::renameNewest(const QString & description) {
