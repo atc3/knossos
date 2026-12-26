@@ -91,12 +91,16 @@ inline const QString Run = QStringLiteral("skelws_run");      // when
 inline const QString Tag = QStringLiteral("skelws_tag");
 inline const QString Nodes = QStringLiteral("skelws_nodes");  // hash of the seed it was split with
 inline const QString Note = QStringLiteral("skelws_note");    // why it failed
+// a done tree whose piece first came out as a sliver round its seed: moved | sliver (see skelws::reseedIslands)
+inline const QString Seed = QStringLiteral("skelws_seed");
 inline const QString Prefix = QStringLiteral("skelws");
 
 inline const QString Done = QStringLiteral("done");
 inline const QString Single = QStringLiteral("single");
 inline const QString OffObject = QStringLiteral("offobject");
 inline const QString Failed = QStringLiteral("failed");
+inline const QString SeedMoved = QStringLiteral("moved");  // its seed was extended uphill, and the cut moved to the next neck
+inline const QString SeedSliver = QStringLiteral("sliver");// no other neck: the sliver is what it got
 }
 
 class treeListElement;

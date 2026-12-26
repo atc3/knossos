@@ -129,6 +129,9 @@ QString watershedText(const treeListElement & tree) {
     const auto status = watershedStatusOf(tree);
     if (status == skelwsprop::Done) {
         auto text = QObject::tr("→ %1 (of %2)").arg(p.value(skelwsprop::Piece).toString(), p.value(skelwsprop::Object).toString());
+        if (p.value(skelwsprop::Seed).toString() == skelwsprop::SeedSliver) {
+            text += QObject::tr(", only a sliver");
+        }
         return watershedChangedSince(tree) ? text + QObject::tr(", changed since") : text;
     } else if (status == skelwsprop::Single) {
         return QObject::tr("alone on %1").arg(p.value(skelwsprop::Object).toString());
@@ -151,6 +154,14 @@ QString watershedTooltip(const treeListElement & tree) {
     }
     if (p.contains(skelwsprop::Tag)) {
         lines << QObject::tr("Tag: %1").arg(p.value(skelwsprop::Tag).toString());
+    }
+    const auto seed = p.value(skelwsprop::Seed).toString();
+    if (seed == skelwsprop::SeedMoved) {
+        lines << QObject::tr("Its seed was near the edge of its part and would have got only a sliver, so it was moved to the middle "
+                             "of the part, and the cut to the next narrowest neck.");
+    } else if (seed == skelwsprop::SeedSliver) {
+        lines << QObject::tr("Its piece is only a sliver round its seed, and no neck parts it from another tree's part to cut at "
+                             "instead. If that is not what you meant, undo, and move its nodes nearer the middle of its part.");
     }
     if (watershedChangedSince(tree)) {
         lines << QObject::tr("Its nodes have changed since it was split. Undo the split, or paint, to move the cut.");

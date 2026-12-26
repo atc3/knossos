@@ -121,16 +121,9 @@ skelws::Grid randomObject(std::mt19937 & rng, std::vector<skelws::Tree> & trees)
     return g;
 }
 
-void invariants() {
-    std::mt19937 rng(11);
-    for (int trial = 0; trial < 300; ++trial) {
-        std::vector<skelws::Tree> trees;
-        const auto g = randomObject(rng, trees);
-        skelws::Params p;
-        p.iterations = static_cast<int>(rng() % 3);
-        const auto markers = skelws::seeds(g, trees, p.iterations);
-        const auto r = skelws::split(g, trees, p);
-        const auto name = "trial " + std::to_string(trial);
+// What every split must hold, whatever the object and seeds. `markers` as skelws::seeds() draws them.
+void checkSplit(const skelws::Grid & g, const std::vector<skelws::Label> & markers, const skelws::Result & r, const std::string & name) {
+    {
         // labels only on the object
         bool onObject = true;
         for (std::size_t i = 0; i < g.voxels(); ++i) {
@@ -198,6 +191,233 @@ void invariants() {
             total += r.sizes[k];
         }
         check(total == r.objectVoxels, name + ": pieces + cut + unreached = object");
+    }
+}
+
+void invariants() {
+    std::mt19937 rng(11);
+    std::size_t islandsSeen = 0;
+    for (int trial = 0; trial < 300; ++trial) {
+        std::vector<skelws::Tree> trees;
+        const auto g = randomObject(rng, trees);
+        skelws::Params p;
+        p.iterations = static_cast<int>(rng() % 3);
+        const auto markers = skelws::seeds(g, trees, p.iterations);
+        const auto r = skelws::split(g, trees, p);
+        const auto name = "trial " + std::to_string(trial);
+        checkSplit(g, markers, r, name);
+        // no seed moved: exactly the offline result
+        auto offline = p;
+        offline.rejectIslands = false;
+        const auto o = skelws::split(g, trees, offline);
+        check(!r.moved.empty() || r.labels == o.labels, name + ": no island, so the offline result");
+        check(o.moved.empty() && o.islands.empty(), name + ": rejectIslands off reports nothing");
+        islandsSeen += r.moved.size() + r.islands.size();
+    }
+    std::printf("  invariants: %zu island(s) among 300 random objects\n", islandsSeen);
+}
+
+// ---- islands: a seed on the slope of its part ----
+
+struct Ball {
+    int c[3];
+    int r;
+    bool has(const int x, const int y, const int z) const {
+        const int dx = x - c[0], dy = y - c[1], dz = z - c[2];
+        return dx * dx + dy * dy + dz * dz <= r * r;
+    }
+};
+
+struct Rod {// a cylinder along x, from x0 to x1, through (y, z)
+    int x0, x1, y, z;
+    double r;
+    bool has(const int x, const int yy, const int zz) const {
+        const double dy = yy - y, dz = zz - z;
+        return x >= x0 && x <= x1 && dy * dy + dz * dz <= r * r;
+    }
+};
+
+skelws::Grid shape(const int nx, const int ny, const int nz, const std::vector<Ball> & balls, const std::vector<Rod> & rods) {
+    skelws::Grid g(nx, ny, nz, skelws::Void);
+    for (int z = 1; z < nz - 1; ++z)
+    for (int y = 1; y < ny - 1; ++y)
+    for (int x = 1; x < nx - 1; ++x) {
+        bool in = false;
+        for (const auto & b : balls) in = in || b.has(x, y, z);
+        for (const auto & r : rods) in = in || r.has(x, y, z);
+        g.state[g.at(x, y, z)] = in ? skelws::Object : skelws::Background;
+    }
+    return g;
+}
+
+skelws::Tree nodeAt(const skelws::Voxel & v) {
+    skelws::Tree t;
+    t.nodes = {v};
+    t.targets = {{}};
+    return t;
+}
+
+skelws::Tree lineFrom(const skelws::Voxel & a, const skelws::Voxel & b) {
+    skelws::Tree t;
+    t.nodes = {a, b};
+    t.targets = {{1}, {}};
+    return t;
+}
+
+struct Splits {
+    skelws::Result island, offline;
+};
+
+Splits splitBoth(const skelws::Grid & g, const std::vector<skelws::Tree> & trees, const std::string & name) {
+    skelws::Params p;
+    Splits out{skelws::split(g, trees, p), {}};
+    p.rejectIslands = false;
+    out.offline = skelws::split(g, trees, p);
+    checkSplit(g, skelws::seeds(g, trees, 1), out.island, name);
+    return out;
+}
+
+bool sameLabels(const std::vector<skelws::Label> & a, const std::vector<skelws::Label> & b) {
+    return a == b;
+}
+
+void islands() {
+    /* Two cells joined by a neck along x: the big one (radius 14) has tree 1 at its middle,
+     * the small one (radius 9) tree 2 wherever the case puts it. Offline, a tree 2 near the
+     * small cell's surface keeps only a sliver round its seed. */
+    const Ball big{{17, 18, 18}, 14}, small{{49, 18, 18}, 9};
+    struct Case {
+        const char * name;
+        int at[3];
+        double neck;
+    };
+    const Case slivers[] = {
+        {"far side, one voxel deep", {58, 18, 18}, 3},
+        {"top, one voxel deep", {49, 26, 18}, 3},
+        {"corner, one voxel deep", {54, 23, 22}, 3},
+        {"far side, two deep, wide neck", {56, 18, 18}, 5},
+    };
+    for (const auto & c : slivers) {
+        const auto g = shape(68, 36, 36, {big, small}, {{big.c[0], small.c[0], 18, 18, c.neck}});
+        const std::vector<skelws::Tree> trees{nodeAt({17, 18, 18}), nodeAt({c.at[0], c.at[1], c.at[2]})};
+        const auto name = std::string("island: ") + c.name;
+        const auto s = splitBoth(g, trees, name);
+        std::size_t smallVoxels = 0, wrongSide = 0;
+        for (int z = 0; z < g.nz; ++z)
+        for (int y = 0; y < g.ny; ++y)
+        for (int x = 0; x < g.nx; ++x) {
+            smallVoxels += small.has(x, y, z);
+            const auto l = s.island.labels[g.at(x, y, z)];
+            wrongSide += (l == 2 && big.has(x, y, z)) || (l == 1 && small.has(x, y, z) && x > small.c[0] - small.r + 2);
+        }
+        check(s.offline.sizes[2] * 10 < smallVoxels, name + ": a sliver offline (" + std::to_string(s.offline.sizes[2]) + " voxels)");
+        check(s.island.moved == std::vector<skelws::Label>{2} && s.island.islands.empty(), name + ": tree 2's seed moved, nothing left over");
+        check(s.island.sizes[2] * 10 >= smallVoxels * 9, name + ": tree 2 gets the small cell (" + std::to_string(s.island.sizes[2]) + " of "
+              + std::to_string(smallVoxels) + ")");
+        check(wrongSide == 0, name + ": the cut is at the neck (" + std::to_string(wrongSide) + " voxels on the wrong side)");
+    }
+    {
+        // in the middle of its cell, a seed is no island: offline, untouched
+        const auto g = shape(68, 36, 36, {big, small}, {{big.c[0], small.c[0], 18, 18, 3}});
+        const auto s = splitBoth(g, {nodeAt({17, 18, 18}), nodeAt({49, 18, 18})}, "island: centred seed");
+        check(sameLabels(s.island.labels, s.offline.labels) && s.island.moved.empty() && s.island.islands.empty(), "island: a centred seed is left alone");
+    }
+    {
+        // one ball, no neck: nowhere for the cut to move to, so it stays, reported
+        const auto g = shape(40, 40, 40, {{{20, 20, 20}, 14}}, {});
+        const auto s = splitBoth(g, {nodeAt({20, 20, 20}), nodeAt({33, 20, 20})}, "island: no neck");
+        check(sameLabels(s.island.labels, s.offline.labels), "island: no neck, so the offline cut");
+        check(s.island.moved.empty() && s.island.islands == std::vector<skelws::Label>{2}, "island: no neck, reported as an island");
+    }
+    {
+        // two slivers in the same cell: the first climbs to its top, the second may not take it from the first
+        const auto g = shape(68, 36, 36, {big, small}, {{big.c[0], small.c[0], 18, 18, 3}});
+        const auto s = splitBoth(g, {nodeAt({17, 18, 18}), nodeAt({58, 18, 18}), nodeAt({49, 26, 18})}, "island: two in one cell");
+        check(s.island.moved == std::vector<skelws::Label>{2} && s.island.islands == std::vector<skelws::Label>{3},
+              "island: two in one cell, one moves and one is reported");
+    }
+    {
+        // three cells, the sliver in the middle one: it moves, and the third cell's piece is its own cell again
+        const Ball third{{75, 18, 18}, 8};
+        const auto g = shape(90, 36, 36, {big, small, third}, {{17, 75, 18, 18, 3}});
+        const auto s = splitBoth(g, {nodeAt({17, 18, 18}), nodeAt({49, 26, 18}), nodeAt({75, 18, 18})}, "island: three cells");
+        check(s.island.moved == std::vector<skelws::Label>{2} && s.island.islands.empty(), "island: three cells, the middle seed moves");
+        check(s.island.sizes[2] > 10 * s.offline.sizes[2], "island: three cells, the middle tree gets its cell");
+    }
+    {
+        /* A tree drawn along a thin tube between two balls, each with its tree: its piece is
+         * small, and next to deeper voxels of the balls' pieces, but it is the narrow place the
+         * cut is for. Its climb into a ball ends on that ball's tree's top. */
+        const Ball a{{12, 12, 12}, 8}, b{{56, 12, 12}, 8};
+        const auto g = shape(70, 24, 24, {a, b}, {{12, 56, 12, 12, 2}});
+        const auto s = splitBoth(g, {nodeAt({12, 12, 12}), lineFrom({26, 12, 12}, {42, 12, 12}), nodeAt({56, 12, 12})}, "island: tube");
+        check(sameLabels(s.island.labels, s.offline.labels) && s.island.moved.empty() && s.island.islands.empty(), "island: a tree along a tube is no island");
+    }
+    {
+        /* One irregular body with two tops, two overlapping balls, and a seed at the far edge of
+         * the second: the climb ends on the body's second top, which only a shallow dip parts
+         * from the first. Taking it would cut the body in half along that dip, which is no
+         * neck: refused, and the sliver reported. */
+        const Ball a{{16, 20, 20}, 12}, b{{24, 20, 20}, 12};
+        const auto g = shape(48, 40, 40, {a, b}, {});
+        const auto s = splitBoth(g, {nodeAt({16, 20, 20}), nodeAt({35, 20, 20})}, "island: second top of one body");
+        check(sameLabels(s.island.labels, s.offline.labels) && s.island.moved.empty(), "island: a second top of the same body is not taken");
+        check(s.island.islands == std::vector<skelws::Label>{2}, "island: a second top of the same body, so the sliver is reported");
+    }
+    {
+        // the same two balls apart, joined by a thin neck: two cells, so the seed moves
+        const Ball a{{15, 16, 16}, 12}, b{{47, 16, 16}, 12};
+        const auto g = shape(62, 32, 32, {a, b}, {{15, 47, 16, 16, 3}});
+        const auto s = splitBoth(g, {nodeAt({15, 16, 16}), nodeAt({59, 16, 16})}, "island: two equal cells");
+        check(s.island.moved == std::vector<skelws::Label>{2} && s.island.sizes[2] * 3 > s.island.sizes[1], "island: two equal cells, the seed moves");
+    }
+    {
+        // a seed on the top of a small bump of its own is not on a slope
+        const auto g = shape(50, 40, 40, {{{20, 20, 20}, 14}, {{36, 20, 20}, 4}}, {});
+        const auto s = splitBoth(g, {nodeAt({20, 20, 20}), nodeAt({37, 20, 20})}, "island: bump");
+        check(sameLabels(s.island.labels, s.offline.labels) && s.island.moved.empty() && s.island.islands.empty(), "island: a seed on its own bump is left alone");
+    }
+    {
+        // binned, as a large object is split: the same sliver, at half resolution
+        const auto g = shape(68, 36, 36, {big, small}, {{big.c[0], small.c[0], 18, 18, 3}});
+        const auto half = skelws::bin2(g);
+        const std::vector<skelws::Tree> trees{nodeAt({17 / 2, 18 / 2, 18 / 2}), nodeAt({58 / 2, 18 / 2, 18 / 2})};
+        const auto s = splitBoth(half, trees, "island: binned");
+        check(s.island.moved == std::vector<skelws::Label>{2} && s.island.sizes[2] > 10 * s.offline.sizes[2], "island: binned, the seed moves too");
+    }
+    {
+        /* Random two-cell objects with tree 2, and sometimes a tree 3, anywhere in the small
+         * cell: whatever happens, a split's invariants hold, a split with no seed moved is the
+         * offline one, and a moved tree's piece is bigger than it was. */
+        std::mt19937 rng(23);
+        std::size_t moved = 0, left = 0;
+        for (int trial = 0; trial < 120; ++trial) {
+            const int r1 = 8 + static_cast<int>(rng() % 7), r2 = 4 + static_cast<int>(rng() % 6);
+            const double neck = 1.5 + (rng() % 30) / 10.0;
+            const Ball b1{{r1 + 3, r1 + 3, r1 + 3}, r1};
+            const Ball b2{{2 * r1 + 6 + r2, r1 + 3 + static_cast<int>(rng() % 5) - 2, r1 + 3}, r2};
+            const auto g = shape(2 * r1 + 2 * r2 + 12, 2 * r1 + 6, 2 * r1 + 6, {b1, b2}, {{b1.c[0], b2.c[0], b1.c[1], b1.c[2], neck}});
+            std::vector<skelws::Tree> trees{nodeAt({b1.c[0], b1.c[1], b1.c[2]})};
+            const int extra = 1 + static_cast<int>(rng() % 2);
+            for (int t = 0; t < extra; ++t) {
+                skelws::Voxel v;
+                do {
+                    v = {b2.c[0] + static_cast<int>(rng() % (2 * r2 + 1)) - r2, b2.c[1] + static_cast<int>(rng() % (2 * r2 + 1)) - r2,
+                         b2.c[2] + static_cast<int>(rng() % (2 * r2 + 1)) - r2};
+                } while (!b2.has(v[0], v[1], v[2]) || !g.inside(v[0], v[1], v[2]));
+                trees.push_back(nodeAt(v));
+            }
+            const auto name = "island trial " + std::to_string(trial);
+            const auto s = splitBoth(g, trees, name);
+            check(!s.island.moved.empty() || sameLabels(s.island.labels, s.offline.labels), name + ": no seed moved, so the offline result");
+            for (const auto k : s.island.moved) {
+                check(s.island.sizes[k] > s.offline.sizes[k], name + ": a moved tree's piece is bigger");
+            }
+            moved += s.island.moved.size();
+            left += s.island.islands.size();
+        }
+        std::printf("  islands: %zu seed(s) moved and %zu island(s) left among 120 random two-cell objects\n", moved, left);
+        check(moved != 0, "island trials: some seeds move");
     }
 }
 
@@ -326,6 +546,7 @@ void fixture(const std::string & path) {
     }
     skelws::Params params;
     params.iterations = iterations;
+    params.rejectIslands = false;// the Python function has no island step
     // the generator's box is the array, which starts `pad` into the grid (half that binned)
     params.lineOrigin = binned ? skelws::Voxel{pad / 2, pad / 2, pad / 2} : skelws::Voxel{pad, pad, pad};
     std::vector<std::uint16_t> got(n, 0);
@@ -366,6 +587,18 @@ void fixture(const std::string & path) {
     } else {
         std::printf("  %s: identical\n", path.substr(path.find_last_of('/') + 1).c_str());
     }
+    // with the island step: the same, unless a seed moved, and then that tree's piece grew
+    if (!binned) {
+        auto withIslands = params;
+        withIslands.rejectIslands = true;
+        const auto r = skelws::split(full, trees, withIslands);
+        const auto o = skelws::split(full, trees, params);
+        check(!r.moved.empty() || r.labels == o.labels, path + ": no seed moved, so the offline result with the island step too");
+        for (const auto k : r.moved) {
+            check(r.sizes[k] > o.sizes[k], path + ": a moved tree's piece is bigger");
+            std::printf("  %s: tree %d's seed moved, its piece %zu -> %zu voxels\n", path.substr(path.find_last_of('/') + 1).c_str(), k, o.sizes[k], r.sizes[k]);
+        }
+    }
 }
 
 void fixtures(const std::string & dir) {
@@ -394,6 +627,7 @@ void fixtures(const std::string & dir) {
 int main(int argc, char ** argv) {
     edtAgainstBruteForce();
     invariants();
+    islands();
     lineFrame();
     binning();
     if (argc > 1) {

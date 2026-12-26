@@ -394,6 +394,20 @@ Exercises `segmentation/skeletonwatershed.h`, the skeleton watershed (neck cut),
   - no two pieces share a face;
   - the parts left unchanged are exactly the components no seed reaches;
   - pieces, cut and unreached voxels add up to the object.
+- **Islands** (slivers round a seed near the edge of its part, see `reseedIslands`):
+  - On two cells joined by a neck, a tree 2 one or two voxels deep in the small cell gets a
+    sliver offline. With island rejection its seed moves, it gets the small cell, and the cut
+    is at the neck. Two equal cells behave the same.
+  - Left exactly as offline: a centred seed, a tree along a thin tube between two balls, and a
+    seed on its own bump.
+  - Not moved, and reported: one ball with no neck, and a seed at the edge of one irregular
+    body whose climb ends on the body's second top. Two slivers in one cell move one and
+    report the other.
+  - Also binned, and on 120 random two-cell objects: the invariants hold, a split with no
+    seed moved is the offline one, and a moved tree's piece grows. The 300 random objects
+    above check the same.
+  - The fixtures below are compared with island rejection off, as the Python function has
+    none. With it on, each must come out the same unless a seed moved.
 - **Binning:** `bin2` of a block grid; odd sizes round up; a cell is object if any voxel is,
   and void only if all are.
 - **Where lines are drawn:** `line_nd` rounds half to even, so a line passing exactly between
