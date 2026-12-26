@@ -57,6 +57,7 @@
 #include <cmath>
 #include <fstream>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 
 //generalizing this needs polymorphic lambdas or return type deduction
@@ -644,8 +645,25 @@ Loader::DecompressionResult decompressCube(void * currentSlot, QIODevice & reply
     return {success, currentSlot, &reply};
 }
 
-void Loader::Worker::cleanup(const Coordinate center) {
+void Loader::Worker::unloadCube(const std::size_t layerId, const CoordOfCube & cubeCoord, void * slot) {
+    if (datasets[layerId].isOverlay()) {// TODO is it the snappy layer?
+        if (modifiedCacheQueue[layerId][loaderMagnification].find(cubeCoord) != std::end(modifiedCacheQueue[layerId][loaderMagnification])) {
+            snappyCacheBackupRaw(layerId, cubeCoord, slot);
+            //remove from work queue
+            modifiedCacheQueue[layerId][loaderMagnification].erase(cubeCoord);
+        }
+    }
+    state->viewer->reslice_notify_all(layerId, cubeCoord);
+}
+
+void Loader::Worker::cleanup(const Coordinate center, const Loader::CubeFilter & only) {
     for (std::size_t layerId{0}; layerId < datasets.size(); ++layerId) {
+        if (only) {
+            /* Only the blocks asked for are wanted: whatever else is in flight would take
+             * the slots makeRoom() frees for them. What is resident stays (see CubeFilter). */
+            abortDownloadsFinishDecompression(layerId, [&only](const CoordOfCube & cubeCoord){ return only->count(cubeCoord) != 0; });
+            continue;
+        }
         abortDownloadsFinishDecompression(layerId, currentlyVisibleWrap(center, datasets[layerId]));
         if (loaderMagnification >= state->cube2Pointer[layerId].size()) {
             continue;
@@ -653,15 +671,45 @@ void Loader::Worker::cleanup(const Coordinate center) {
         QMutexLocker locker(&state->protectCube2Pointer);
         unloadCubes(state->cube2Pointer[layerId][loaderMagnification], slotPool[layerId], insideCurrentSupercubeWrap(center, datasets[layerId])
                     , [this, layerId](const CoordOfCube & cubeCoord, void * remSlotPtr){
-            if (datasets[layerId].isOverlay()) {// TODO is it the snappy layer?
-                if (modifiedCacheQueue[layerId][loaderMagnification].find(cubeCoord) != std::end(modifiedCacheQueue[layerId][loaderMagnification])) {
-                    snappyCacheBackupRaw(layerId, cubeCoord, remSlotPtr);
-                    //remove from work queue
-                    modifiedCacheQueue[layerId][loaderMagnification].erase(cubeCoord);
-                }
-            }
-            state->viewer->reslice_notify_all(layerId, cubeCoord);
+            unloadCube(layerId, cubeCoord, remSlotPtr);
         });
+    }
+}
+
+void Loader::Worker::makeRoom(const std::vector<std::pair<std::size_t, CoordOfCube>> & wanted, const CubeFilter & only, const Coordinate & center) {
+    for (std::size_t layerId{0}; layerId < datasets.size() && layerId < slotPool.size(); ++layerId) {
+        if (!datasets[layerId].loadingEnabled || loaderMagnification >= state->cube2Pointer[layerId].size()) {
+            continue;// a layer that is not loading needs no room
+        }
+        const auto needed = static_cast<std::size_t>(std::count_if(std::begin(wanted), std::end(wanted), [layerId](const auto & w){ return w.first == layerId; }));
+        auto & pool = slotPool[layerId];
+        if (needed <= pool.room()) {
+            continue;
+        }
+        QMutexLocker locker(&state->protectCube2Pointer);
+        auto & cubes = state->cube2Pointer[layerId][loaderMagnification];
+        const auto atHome = insideCurrentSupercubeWrap(homeCenter, datasets[layerId]);
+        const auto c = datasets[layerId].global2cube(center);
+        // away from home first, then furthest from this move's centre
+        std::vector<std::tuple<bool, std::int64_t, CoordOfCube>> order;
+        for (const auto & elem : cubes) {
+            const CoordOfCube cubeCoord(elem.first.x, elem.first.y, elem.first.z);
+            if (only->count(cubeCoord) != 0) {
+                continue;
+            }
+            const std::int64_t dx = cubeCoord.x - c.x, dy = cubeCoord.y - c.y, dz = cubeCoord.z - c.z;
+            order.emplace_back(atHome(cubeCoord), -(dx * dx + dy * dy + dz * dz), cubeCoord);
+        }
+        std::sort(std::begin(order), std::end(order), [](const auto & a, const auto & b){
+            return std::tie(std::get<0>(a), std::get<1>(a)) < std::tie(std::get<0>(b), std::get<1>(b));
+        });
+        for (std::size_t i = 0; i < order.size() && needed > pool.room(); ++i) {
+            const auto & cubeCoord = std::get<2>(order[i]);
+            const auto it = cubes.find(cubeCoord);
+            unloadCube(layerId, cubeCoord, it->second);
+            pool.give(it->second);
+            cubes.erase(it);
+        }
     }
 }
 
@@ -896,7 +944,7 @@ std::size_t Loader::Controller::payloadCapacityBlocks() const {
 void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Coordinate center, const UserMoveType userMoveType, const floatCoordinate & direction, Dataset::list_t changedDatasets, const size_t cacheSize, const Loader::CubeFilter only) {
     // on the way out, whichever way that is: everything this move wants is queued by then
     const auto handled = qScopeGuard([this, loadingNr](){ handledNr = loadingNr; });
-    cleanup(center);
+    cleanup(center, only);
     // a layer that now points somewhere else must not be served the old one's payloads;
     // layers are compared by what they fetch, since their index can be reused
     for (std::size_t layerId{0}; layerId < datasets.size(); ++layerId) {
@@ -978,6 +1026,11 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                 allCubes.emplace_back(layerId, todo);
             }
         }
+    }
+    if (only) {
+        makeRoom(allCubes, only, center);
+    } else {
+        homeCenter = center;
     }
 
     auto startDownload = [this, center, loadingNr](const std::size_t layerId, const Dataset dataset, const CoordOfCube cubeCoord, decltype(slotDownload)::value_type & downloads

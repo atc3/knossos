@@ -79,10 +79,14 @@ std::string compressCube(const void * cube, std::size_t bytes);
 using DecompressionResult = std::tuple<bool, void*, QIODevice*>;
 /* The blocks a load is limited to, or null for the whole supercube.
  *
- * A move always makes the M³ supercube around its centre the resident set, and normally
- * fetches all of it. A caller that knows which blocks it needs — the shape-interpolation
- * commit walks a planned set — passes them here, and the rest of the supercube is left
- * unfetched instead of downloaded for nothing. Eviction is unchanged. */
+ * A move normally makes the M³ supercube around its centre the resident set: it fetches
+ * all of it and evicts every block outside it. A caller that knows which blocks it needs —
+ * the label tools' block tours (blocktour.h) — passes them here. The rest of that
+ * supercube is then not fetched, and nothing is evicted beyond the room those blocks need:
+ * blocks away from the last unfiltered move's supercube go first, then the ones furthest
+ * from this move's centre. So the blocks round the crosshair, image layers included,
+ * survive a tour that needs a few blocks elsewhere. The caller's own unfiltered move back
+ * evicts what the tour left behind. */
 using CubeFilter = std::shared_ptr<const std::unordered_set<CoordOfCube>>;
 /* The memory one layer's cubes are loaded into.
  *
@@ -107,6 +111,8 @@ class SlotPool {
 public:
     void configure(std::size_t bytesPerSlot, std::size_t maxSlots);// drops every slot
     bool available() const { return !freeList.empty() || owned.size() < capacity; }
+    // how many slots take() can still hand out
+    std::size_t room() const { return freeList.size() + (capacity > owned.size() ? capacity - owned.size() : 0); }
     void * take();// a free slot, or a new one; its contents are undefined. available() first.
     void give(void * slot) { freeList.emplace_back(slot); }
     // gives back the memory of every free slot; called once everything has been unloaded
@@ -144,6 +150,12 @@ private:
     std::atomic_uint handledNr{0};
     std::size_t loaderMagnification{0};
     std::size_t loaderCacheSize{0};
+    // the centre of the last move without a CubeFilter: where the user is, as the loader knows it
+    Coordinate homeCenter;
+    // drops one resident cube, keeping its edits; protectCube2Pointer must be held
+    void unloadCube(std::size_t layerId, const CoordOfCube &, void * slot);
+    // frees slots for a filtered move's blocks; see CubeFilter
+    void makeRoom(const std::vector<std::pair<std::size_t, CoordOfCube>> & wanted, const CubeFilter & only, const Coordinate & center);
     void CalcLoadOrderMetric(float halfSc, floatCoordinate currentMetricPos, const UserMoveType userMoveType, const floatCoordinate & direction, float *metrics);
     floatCoordinate find_close_xyz(floatCoordinate direction);
     std::vector<CoordOfCube> DcoiFromPos(const Coordinate &currentOrigin, const UserMoveType userMoveType, const floatCoordinate & direction);
@@ -241,7 +253,7 @@ public://matsch
 signals:
     void progress(bool incremented, int count);
 public slots:
-    void cleanup(const Coordinate center);
+    void cleanup(const Coordinate center, const Loader::CubeFilter & only);
     void downloadAndLoadCubes(const unsigned int loadingNr, const Coordinate center, const UserMoveType userMoveType, const floatCoordinate & direction, Dataset::list_t changedDatasets, const size_t cacheSize, const Loader::CubeFilter only);
 };
 
