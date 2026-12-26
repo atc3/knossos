@@ -34,6 +34,7 @@
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QLabel>
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QDesktopWidget>
 #include <QSplitter>
@@ -50,6 +51,49 @@ AnnotationWidget::AnnotationWidget(QWidget *parent) : DialogVisibilityNotify(ANN
     mainLayout.addWidget(&tabs);
     mainLayout.setContentsMargins({});
     setLayout(&mainLayout);
+    keepSelectionVisible();
+}
+
+/* The selected row keeps its full highlight while this window is inactive.
+ *
+ * It is a panel beside the main window: Z, Shift+Z, . and , walk its tables while the focus
+ * stays in a viewport, so the window is inactive exactly when its selection is moving. macOS
+ * draws an inactive window's selection #dcdcdc on rows of #ffffff and #f4f5f5, which reads as
+ * no highlight at all, so the walk looked as if the row never changed.
+ *
+ * Set on each list and table rather than on this window: the application's style sheet marks
+ * every widget WA_StyleSheet, and such a widget takes its palette from the application, never
+ * from its parent. Only the two selection roles are set, so every other keeps following the
+ * application; event() renews them when the application's palette changes. */
+void AnnotationWidget::keepSelectionVisible() {
+    const auto roles = {QPalette::Highlight, QPalette::HighlightedText};
+    for (auto * view : findChildren<QAbstractItemView *>()) {
+        const auto app = QApplication::palette(view);
+        const auto current = view->palette();
+        bool stale = false;
+        for (const auto role : roles) {
+            stale = stale || current.color(QPalette::Active, role) != app.color(QPalette::Active, role)
+                          || current.color(QPalette::Inactive, role) != app.color(QPalette::Active, role);
+        }
+        if (!stale) {
+            continue;
+        }
+        QPalette own;// no roles of its own yet
+        for (const auto role : roles) {
+            own.setColor(QPalette::Active, role, app.color(QPalette::Active, role));
+            own.setColor(QPalette::Inactive, role, app.color(QPalette::Active, role));
+            own.setColor(QPalette::Disabled, role, app.color(QPalette::Disabled, role));
+        }
+        view->setPalette(own);
+    }
+}
+
+bool AnnotationWidget::event(QEvent * const event) {
+    const auto handled = DialogVisibilityNotify::event(event);
+    if (event->type() == QEvent::ApplicationPaletteChange) {
+        keepSelectionVisible();// light / dark mode or the accent color changed
+    }
+    return handled;
 }
 
 void AnnotationWidget::setSegmentationVisibility(const bool visible) {
