@@ -262,6 +262,36 @@ std::unordered_set<std::uint64_t> idsOf(const ObjectKey & key) {
     return {std::begin(ids), std::end(ids)};
 }
 
+// The id under most of the tree's nodes, from its labels; ties go to the id met first in node order.
+void settleLabel(TreeRec & t, const std::uint64_t background) {
+    t.read = true;
+    t.unreadable = 0;
+    std::vector<std::pair<std::uint64_t, std::size_t>> counts;// in order of first appearance
+    for (const auto & l : t.labels) {
+        if (!l) {
+            ++t.unreadable;
+            continue;
+        }
+        if (*l == background) {
+            continue;
+        }
+        auto it = std::find_if(std::begin(counts), std::end(counts), [&](const auto & c){ return c.first == *l; });
+        if (it == std::end(counts)) {
+            counts.emplace_back(*l, 1);
+        } else {
+            ++it->second;
+        }
+    }
+    t.label = 0;
+    std::size_t best = 0;
+    for (const auto & [id, n] : counts) {
+        if (n > best) {
+            best = n;
+            t.label = id;
+        }
+    }
+}
+
 /* Reads the id under every node of `trees`, touring to the blocks that are not in memory,
  * and takes each tree's most common non-background id. Ties go to the id met first in node
  * order (Counter.most_common's answer for the offline script, whose node order is a set's). */
@@ -289,33 +319,106 @@ bool readLabels(const std::vector<TreeRec *> & trees, const Volume & vol, Tour &
         return false;
     }
     for (auto * t : trees) {
-        t->read = true;
-        t->unreadable = 0;
-        std::vector<std::pair<std::uint64_t, std::size_t>> counts;// in order of first appearance
-        for (const auto & l : t->labels) {
-            if (!l) {
-                ++t->unreadable;
-                continue;
+        settleLabel(*t, vol.background);
+    }
+    return true;
+}
+
+/* Keeps those of `trees` that are on the object (`ids`), reading as few of their nodes as it
+ * takes to tell. Those kept are read in full. False when cancelled.
+ *
+ * A tree is on an object when one of the object's ids is the most common id under its nodes,
+ * ties going to the id met first in node order (settleLabel). The object lies wholly inside
+ * `box`, so the nodes inside it give the object's ids their final counts, and a tree with
+ * none of them on the object is dropped at once. (A separate piece of the same id that the
+ * extent search never reached is not counted: it is outside the region, so no seed can be
+ * placed on it.) The rest of the tree is then read in node
+ * order, in batches doubling from one node, until another id is seen to beat the object's
+ * best (more nodes, or as many met earlier) or there is nothing left to read.
+ *
+ * Every nearby tree used to be read in full. A tree of one node per vesicle has nodes all over
+ * the dataset and one on nearly every vesicle, so a run on any of them toured the loader across
+ * the whole volume: 22–24 moves per run on a user's annotation. Its first node, on another
+ * vesicle, beats the object's one node by coming first, so now one node is read instead. */
+bool keepOnObject(std::vector<TreeRec *> & trees, const Box & box, const std::unordered_set<std::uint64_t> & ids, const Volume & vol, Tour & tour) {
+    std::vector<TreeRec *> kept;
+    for (auto * t : trees) {
+        std::vector<std::optional<std::uint64_t>> labels(t->pos.size());
+        std::vector<bool> known(t->pos.size(), false);
+        std::vector<std::size_t> inside, outside;// node indices, in node order
+        for (std::size_t i = 0; i < t->pos.size(); ++i) {
+            if (!vol.inArea(t->pos[i])) {
+                continue;// never read: unreadable, as in readLabels
             }
-            if (*l == vol.background) {
-                continue;
+            int w[3];
+            vol.toWorking(t->pos[i], w);
+            bool in = true;
+            for (int a = 0; a < 3; ++a) {
+                in = in && w[a] >= box.lo[a] && w[a] <= box.hi[a];
             }
-            auto it = std::find_if(std::begin(counts), std::end(counts), [&](const auto & c){ return c.first == *l; });
-            if (it == std::end(counts)) {
-                counts.emplace_back(*l, 1);
-            } else {
-                ++it->second;
-            }
+            (in ? inside : outside).push_back(i);
         }
-        t->label = 0;
-        std::size_t best = 0;
-        for (const auto & [id, n] : counts) {
-            if (n > best) {
-                best = n;
-                t->label = id;
+        const auto read = [&](const std::vector<std::size_t>::const_iterator from, const std::vector<std::size_t>::const_iterator to){
+            std::map<std::tuple<int, int, int>, std::vector<std::size_t>> byBlock;
+            for (auto it = from; it != to; ++it) {
+                const auto b = vol.layer->global2cube(t->pos[*it]);
+                byBlock[{b.x, b.y, b.z}].push_back(*it);
             }
+            std::vector<CoordOfCube> blocks;
+            for (const auto & [b, nodes] : byBlock) {
+                blocks.push_back(CoordOfCube{std::get<0>(b), std::get<1>(b), std::get<2>(b)});
+            }
+            tour.visit(blocks, [&](const CoordOfCube & b){
+                for (const auto i : byBlock[{b.x, b.y, b.z}]) {
+                    labels[i] = readLayerVoxel(t->pos[i], vol.layerId);
+                }
+            });
+            for (auto it = from; it != to; ++it) {
+                known[*it] = true;
+            }
+            return !tour.cancelled;
+        };
+        // whether an id off the object already beats the object's best; reading more can only help it
+        const auto beaten = [&](){
+            std::map<std::uint64_t, std::pair<std::size_t, std::size_t>> seen;// id → count, first node
+            for (std::size_t i = 0; i < labels.size(); ++i) {
+                if (known[i] && labels[i] && *labels[i] != vol.background) {
+                    auto & c = seen.try_emplace(*labels[i], 0, i).first->second;
+                    ++c.first;
+                }
+            }
+            std::optional<std::pair<std::size_t, std::size_t>> best;// count, first node
+            for (const auto & [id, c] : seen) {
+                if (ids.count(id) != 0 && (!best || c.first > best->first || (c.first == best->first && c.second < best->second))) {
+                    best = c;
+                }
+            }
+            if (!best) {
+                return true;// no node on the object at all
+            }
+            return std::any_of(std::begin(seen), std::end(seen), [&](const auto & e){
+                return ids.count(e.first) == 0 && (e.second.first > best->first || (e.second.first == best->first && e.second.second < best->second));
+            });
+        };
+        if (!read(std::cbegin(inside), std::cend(inside))) {
+            return false;
+        }
+        bool lost = beaten();
+        for (std::size_t next = 0, batch = 1; !lost && next < outside.size(); batch *= 2) {
+            const auto end = std::min(outside.size(), next + batch);
+            if (!read(std::cbegin(outside) + next, std::cbegin(outside) + end)) {
+                return false;
+            }
+            next = end;
+            lost = beaten();
+        }
+        if (!lost) {
+            t->labels = std::move(labels);
+            settleLabel(*t, vol.background);
+            kept.push_back(t);
         }
     }
+    trees = std::move(kept);
     return true;
 }
 
@@ -850,7 +953,7 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
             if (nearby.empty()) {
                 break;
             }
-            if (!unread.empty() && !readLabels(unread, vol, tour)) {
+            if (!unread.empty() && !keepOnObject(unread, ext.box, g.ids, vol, tour)) {
                 ok = false;
                 break;
             }
