@@ -695,7 +695,14 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
 
     QProgressDialog progress(QObject::tr("Reading the ids under the nodes…"), QObject::tr("Cancel"), 0, 0, parent);
     progress.setWindowModality(Qt::WindowModal);
-    progress.setMinimumDuration(300);
+    /* Up at once, on every run. setMinimumDuration() alone does not do this: Qt arms the
+     * dialog's show timer in its constructor at the default 4 s and re-arms it only from
+     * setValue(). So the dialog used to appear 4 s into a run, or never in a short one, and
+     * in Watershed all it could pop up over the confirmation box. */
+    progress.setMinimumDuration(0);
+    progress.setValue(0);
+    progress.show();
+    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
     const LabelOnlyLoading labelOnly;
     Tour tour{vol, progress};
     const auto finish = [&](){
