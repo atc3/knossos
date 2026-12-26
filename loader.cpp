@@ -43,6 +43,7 @@
 #include <QFuture>
 #include <QDateTime>
 #include <QHostInfo>
+#include <QScopeGuard>
 #include <QImage>
 #include <QMutexLocker>
 #include <QNetworkAccessManager>
@@ -76,6 +77,7 @@ void Loader::Controller::suspendLoader() {
     workerThread.wait();
     if (worker) {
         worker->abortDownloadsFinishDecompression();
+        worker->handledNr = lastMoveNr.load();// a move it never got to is not coming; the thread is stopped
     }
 }
 
@@ -113,8 +115,16 @@ void Loader::Controller::markCubeAsModified(const std::size_t layerId, const Coo
     state->viewer->reslice_notify_all(layerId, cubeCoord);
 }
 
+/* Whether the last move asked for is done: every cube it wanted is resident or given up on.
+ *
+ * The worker's own flag says only that nothing is queued, and that is also true for a moment
+ * at the start of every move, before the old cubes are unloaded and the new ones queued. A
+ * tool that moved the loader and waited for this used to be let go in that moment, then read
+ * blocks that were being unloaded under it (2026-12-26: a skeleton watershed across two
+ * distant trees found "none of it could be read"). So it also waits for the worker to have
+ * handled the newest move. */
 bool Loader::Controller::isFinished() {
-    return worker->isFinished.load();
+    return worker->isFinished.load() && worker->handledNr.load() == lastMoveNr.load();
 }
 
 void Loader::SlotPool::configure(const std::size_t bytesPerSlot, const std::size_t maxSlots) {
@@ -659,7 +669,9 @@ void Loader::Controller::startLoading(const Coordinate & center, const UserMoveT
     if (worker && !Dataset::datasets.empty()) {
         worker->isFinished = false;
         workerThread.start();
-        emit loadSignal(++loadingNr, center, userMoveType, direction, Dataset::datasets, state->M, only);
+        const auto nr = ++loadingNr;
+        lastMoveNr = nr;
+        emit loadSignal(nr, center, userMoveType, direction, Dataset::datasets, state->M, only);
     }
 }
 
@@ -882,6 +894,8 @@ std::size_t Loader::Controller::payloadCapacityBlocks() const {
 }
 
 void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Coordinate center, const UserMoveType userMoveType, const floatCoordinate & direction, Dataset::list_t changedDatasets, const size_t cacheSize, const Loader::CubeFilter only) {
+    // on the way out, whichever way that is: everything this move wants is queued by then
+    const auto handled = qScopeGuard([this, loadingNr](){ handledNr = loadingNr; });
     cleanup(center);
     // a layer that now points somewhere else must not be served the old one's payloads;
     // layers are compared by what they fetch, since their index can be reused
