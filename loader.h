@@ -138,6 +138,10 @@ private:
     int currentMaxMetric;
 
     std::atomic_bool isFinished{false};
+    /* The loadingNr of the last move this worker has finished queueing. isFinished alone is
+     * not "the move is done": cleanup() at the start of every move empties the queues and
+     * reports that, before the old supercube is unloaded and before the new one is queued. */
+    std::atomic_uint handledNr{0};
     std::size_t loaderMagnification{0};
     std::size_t loaderCacheSize{0};
     void CalcLoadOrderMetric(float halfSc, floatCoordinate currentMetricPos, const UserMoveType userMoveType, const floatCoordinate & direction, float *metrics);
@@ -248,6 +252,8 @@ class Controller : public QObject {
 public:
     std::unique_ptr<Loader::Worker> worker;
     std::atomic_uint loadingNr{0};
+    // the loadingNr startLoading() last sent; suspending and unloading bump loadingNr too
+    std::atomic_uint lastMoveNr{0};
     static Controller & singleton(){
         static Loader::Controller & loader = *new Loader::Controller;
         return loader;
