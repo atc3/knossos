@@ -151,6 +151,8 @@ struct ScanSpec {
     std::shared_ptr<const PaintedBlocks> painted;
 };
 
+class EditFlagsSide;
+
 class Scanner : public QObject {
     Q_OBJECT
 public:
@@ -286,6 +288,8 @@ public:
     bool resumable() const;
     quint8 flagsFor(std::uint64_t soid) const;
     void setFlag(std::uint64_t soid, Flag, bool on);
+    // puts Painted and Erased back as an undo step saved them; the other bits stay as they are
+    void restoreEditFlags(const std::vector<std::pair<std::uint64_t, quint8>> & saved);
     std::size_t countWith(Flag) const;
     /* Re-reads which objects carry a skeleton node.
      *
@@ -412,6 +416,9 @@ private:
     std::size_t scanCount{0};
     std::unordered_map<std::uint64_t, std::size_t> index;
     std::unordered_map<std::uint64_t, quint8> flags;
+    // Painted and Erased as they were before the open undo step changed them; see setFlag()
+    std::shared_ptr<EditFlagsSide> undoFlags;
+    std::uint64_t undoFlagsScope{0};
     std::unordered_map<std::uint64_t, std::uint32_t> tags;// id -> interned tag
     std::vector<QString> tagNames;// interned tag k is tagNames[k - 1]
     std::vector<Record> extras;// added rows, magnification-1 units, in the order added
