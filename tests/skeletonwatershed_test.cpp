@@ -365,6 +365,20 @@ void islands() {
         check(s.island.islands == std::vector<skelws::Label>{2}, "island: a second top of the same body, so the sliver is reported");
     }
     {
+        /* A bump with no neck of its own, on the far side of a body made of two long rods fused
+         * side by side. The rods' waist is shallower than ISLAND_NECK of their depth, so the far
+         * rod is no second top of the same body, and the climb from the bump's edge ends on its
+         * ridge. Kept, it would cut the body in half lengthwise along the whole waist, a fissure many
+         * times the cross-section at its deepest voxel (ISLAND_CUT): undone, and the sliver
+         * reported. */
+        const Rod a{4, 104, 16, 16, 8}, b{4, 104, 28, 16, 8};
+        const Ball mole{{54, 33, 16}, 6};
+        const auto g = shape(109, 44, 33, {mole}, {a, b});
+        const auto s = splitBoth(g, {nodeAt({54, 16, 16}), nodeAt({54, 39, 16})}, "island: bump on a two-rod body");
+        check(sameLabels(s.island.labels, s.offline.labels) && s.island.moved.empty(), "island: a climb that would cut a body lengthwise is undone");
+        check(s.island.islands == std::vector<skelws::Label>{2}, "island: a climb that would cut a body lengthwise, so the sliver is reported");
+    }
+    {
         // the same two balls apart, joined by a thin neck: two cells, so the seed moves
         const Ball a{{15, 16, 16}, 12}, b{{47, 16, 16}, 12};
         const auto g = shape(62, 32, 32, {a, b}, {{15, 47, 16, 16, 3}});

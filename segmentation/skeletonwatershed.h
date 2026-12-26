@@ -77,6 +77,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -483,6 +484,14 @@ inline std::vector<std::size_t> oneSidedLines(const Grid & grid, const std::vect
  * least twice its depth (ISLAND_SURE, on the squared depth), as from a corner of a cell to its
  * middle: a shallower one, or a bigger piece, can be a narrow piece in a narrow place.
  *
+ * Last, a climb is undone when its piece did not at least double (ISLAND_GROWTH), or when the
+ * cut it moved to is no neck. A cut across a neck is about as big as the cross-section at its
+ * deepest voxel, π·depth². One many times that (ISLAND_CUT) runs along a shallow valley
+ * between two lobes of one body instead: the seed was carried past the small part it was drawn
+ * in, which has no neck of its own, into a lobe of the body beside it, and the cut is a long
+ * fissure through that body. The second-top test above misses such a lobe when the valley
+ * dips below ISLAND_NECK. The sliver then stays, and is reported as above.
+ *
  * The offline script has none of this. An object where no climb is kept comes out exactly as
  * offline, and Params::rejectIslands = false always gives the offline result. */
 constexpr std::size_t ISLAND_SEED_FACTOR = 8;
@@ -490,6 +499,8 @@ constexpr std::size_t ISLAND_MIN_VOXELS = 64;
 constexpr float ISLAND_RISE = 1;            // voxels of depth: how much deeper the climb's top must be
 constexpr float ISLAND_SURE = 4;            // squared depth: twice as deep, so a sliver left is reported
 constexpr std::size_t ISLAND_GROWTH = 2;
+constexpr double PI = 3.14159265358979323846;
+constexpr double ISLAND_CUT = 6;            // a kept climb's cut with each piece it meets: at most this many times π·depth² at its deepest voxel
 constexpr float ISLAND_BODY = 0.85f;        // a top this deep relative to the owner's, in depth, may be the owner's body
 constexpr float ISLAND_NECK = 0.9f;         // and is, unless a neck below this fraction of the shallower top parts them
 constexpr int ISLAND_ROUNDS = 4;            // floods after the first, at most
@@ -653,7 +664,8 @@ struct IslandOutcome {
  * is recounted with it, and `seeds` are the seeds the first flood started from. Returns false
  * if `cancel` was raised. */
 inline bool reseedIslands(const Grid & grid, const std::vector<float> & level, std::vector<Label> & labels, const SeedMap & seeds,
-                          const int iterations, std::vector<std::size_t> & sizes, IslandOutcome & outcome, const std::atomic<bool> * cancel) {
+                          const int iterations, const double spacing[3], std::vector<std::size_t> & sizes, IslandOutcome & outcome,
+                          const std::atomic<bool> * cancel) {
     const auto count = sizes.size() - 1;
     const auto offsets = neighbourOffsets(grid);
     std::vector<std::size_t> seedSizes(count + 1, 0);
@@ -811,10 +823,58 @@ inline bool reseedIslands(const Grid & grid, const std::vector<float> & level, s
         }
         found = std::move(next);
     }
-    // a climb that did not at least double its piece moved the cut for little: undone
+    /* Undone: a climb that did not at least double its piece, which moved the cut for little,
+     * and one whose cut is no neck (ISLAND_CUT). Measured on the flood, before the cut lines,
+     * for each piece the moved one meets: the area between them against π·depth² at the deepest
+     * of the moved piece's voxels on it, both in the finest axis's units. The area is the
+     * geometric mean of the faces between the two and the moved piece's voxels on them: whatever
+     * a cut's slant, the faces count it up to √3 times too big and the voxels up to √3 times too
+     * small, and their geometric mean is within a sixth of it. */
+    const auto finest = std::max(1e-12, std::min(spacing[0], std::min(spacing[1], spacing[2])));
+    const double faceArea[3]{spacing[1] * spacing[2] / (finest * finest), spacing[0] * spacing[2] / (finest * finest),
+                             spacing[0] * spacing[1] / (finest * finest)};
+    const std::ptrdiff_t faceStep[3]{1, grid.nx, static_cast<std::ptrdiff_t>(grid.nx) * grid.ny};
+    struct Cut {
+        double faces{0}, voxels{0}, depth{0};// squared depth
+    };
+    std::map<std::pair<Label, Label>, Cut> cuts;// (moved piece, a piece it meets)
+    for (std::size_t i = 0; i < labels.size(); ++i) {
+        const auto k = labels[i];
+        if (k == 0 || k == OUTSIDE || added[k].empty()) {
+            continue;
+        }
+        std::array<std::pair<Label, double>, 6> met{};// the pieces this voxel meets, and its biggest face on each
+        std::size_t metCount = 0;
+        for (int a = 0; a < 3; ++a) {
+            for (const auto step : {-faceStep[a], faceStep[a]}) {
+                const auto j = labels[static_cast<std::size_t>(static_cast<std::ptrdiff_t>(i) + step)];
+                if (j == 0 || j == OUTSIDE || j == k) {
+                    continue;
+                }
+                auto & c = cuts[{k, j}];
+                c.faces += faceArea[a];
+                c.depth = std::max(c.depth, static_cast<double>(-level[i]));
+                const auto m = std::find_if(std::begin(met), std::begin(met) + metCount, [j](const auto & e){ return e.first == j; });
+                if (m == std::begin(met) + metCount) {
+                    met[metCount++] = {j, faceArea[a]};
+                } else {
+                    m->second = std::max(m->second, faceArea[a]);
+                }
+            }
+        }
+        for (std::size_t m = 0; m < metCount; ++m) {
+            cuts[{k, met[m].first}].voxels += met[m].second;
+        }
+    }
+    std::vector<char> fissure(count + 1, 0);
+    for (const auto & [pieces, c] : cuts) {
+        if (std::sqrt(c.faces * c.voxels) > ISLAND_CUT * PI * c.depth) {
+            fissure[pieces.first] = 1;
+        }
+    }
     bool undone = false;
     for (std::size_t k = 1; k <= count; ++k) {
-        if (!added[k].empty() && sizes[k] < ISLAND_GROWTH * firstSizes[k]) {
+        if (!added[k].empty() && (sizes[k] < ISLAND_GROWTH * firstSizes[k] || fissure[k] != 0)) {
             takeBack(static_cast<Label>(k), 0, originalDeepest[k]);
             undone = true;
         }
@@ -907,7 +967,7 @@ inline Result split(Grid grid, const std::vector<Tree> & trees, const Params & p
         }
         if (params.rejectIslands) {
             IslandOutcome outcome;
-            if (!reseedIslands(grid, level, labels, seeds, params.iterations, sizes, outcome, cancel)) {
+            if (!reseedIslands(grid, level, labels, seeds, params.iterations, params.spacing, sizes, outcome, cancel)) {
                 result.cancelled = true;
                 return result;
             }
