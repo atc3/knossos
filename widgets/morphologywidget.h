@@ -27,8 +27,9 @@
  * One panel for all three because they share every parameter that matters — Paintera does
  * the same, with one MorphCommonModel behind its three actions. Dilate and erode also have
  * Action-menu entries that apply straight away with whatever is set here, because at a
- * fixed radius they are the kind of thing you want to press repeatedly rather than
- * configure; smoothing has more to decide and so lives here.
+ * fixed step they are the kind of thing you want to press repeatedly rather than
+ * configure; smoothing has more to decide and so lives here. That step is one voxel along
+ * each axis unless "by the radius" is ticked.
  *
  * The radius is shown in nanometres *and* as the number of voxels it reaches along each
  * axis, which on anisotropic data are three different numbers. Without that the control is
@@ -57,6 +58,7 @@ class MorphologyWidget : public DialogVisibilityNotify {
     QFormLayout form;
     QDoubleSpinBox radiusSpin;
     QLabel reachLabel;
+    QCheckBox byRadiusCheck{tr("Dilate and erode by the radius too")};// off: one voxel
     QComboBox directionCombo;
     QComboBox infillCombo;
     QSpinBox replacementSpin;
@@ -71,12 +73,17 @@ class MorphologyWidget : public DialogVisibilityNotify {
 
     void persist() const;
     void updateReach();
+    void fitHeight();
+protected:
+    void showEvent(QShowEvent * event) override;
+    void resizeEvent(QResizeEvent * event) override;
 
 public:
     explicit MorphologyWidget(QWidget * parent = nullptr);
     // the settings as the panel currently has them, for the Action-menu entries
     struct Settings {
         double radius{0};
+        bool byRadius{false};// dilate and erode: off steps one voxel along each axis
         morphology::Direction direction{morphology::Direction::Both};
         morphology::Infill infill{morphology::Infill::Background};
         std::uint64_t replacement{0};

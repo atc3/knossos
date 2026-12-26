@@ -1089,7 +1089,7 @@ void MainWindow::createMenus() {
     actionMenu.addSeparator();
     /* Morphology on the selected object.
      *
-     * Dilate and erode get plain entries that act at once, because at a fixed radius they
+     * Dilate and erode get plain entries that act at once, because at a fixed step they
      * are something you press two or three times in a row and watch — putting them behind a
      * dialog would make the common case the slow one. Everything they read lives in the
      * panel the third entry opens, which is also where smoothing is driven from, since that
@@ -1102,11 +1102,11 @@ void MainWindow::createMenus() {
         statusBar()->showMessage(widgetContainer.morphologyWidget.apply(op), 8000);
     };
     dilateObjectAction = actionMenu.addAction(tr("Dilate Object"), [applyMorph](){ applyMorph(morphology::Operation::Dilate); });
-    dilateObjectAction->setToolTip(tr("Grow the selected object by the radius set in Dilate, Erode, Smooth…, over a region "
-                                      "about the crosshair. The radius is a distance, so on anisotropic data it reaches "
-                                      "further in plane than through it."));
+    dilateObjectAction->setToolTip(tr("Grow the selected object by one voxel along each axis, over a region about the "
+                                      "crosshair. Dilate, Erode, Smooth… can set it to grow by the radius instead, a "
+                                      "distance, which on anisotropic data reaches further in plane than through it."));
     erodeObjectAction = actionMenu.addAction(tr("Erode Object"), [applyMorph](){ applyMorph(morphology::Operation::Erode); });
-    erodeObjectAction->setToolTip(tr("Shrink the selected object by the same radius, over the same region."));
+    erodeObjectAction->setToolTip(tr("Shrink the selected object the same way, over the same region."));
     actionMenu.addAction(tr("Dilate, Erode, Smooth…"), [this]() {
         widgetContainer.morphologyWidget.setVisible(true);
         widgetContainer.morphologyWidget.raise();
