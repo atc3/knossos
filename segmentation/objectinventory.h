@@ -208,6 +208,9 @@ private:
     void deliver(const CoordOfCube &, Fetch fetched);
     bool decodePainted(std::size_t magIndex, const CoordOfCube &, std::vector<std::uint64_t> & out) const;
     void flushDeltas(bool force);
+    /* Tells the GUI how far the sweep has got: only when something moved, and at most every
+     * PROGRESS_INTERVAL_MS unless forced. Every report costs the GUI thread a status line. */
+    void reportProgress(bool force);
     void maybeCheckpoint(bool force);
     void writeCache(bool complete);
     void stop(State outcome, const QString & detail);
@@ -242,8 +245,9 @@ private:
 
     std::size_t emitted{0};
     std::unordered_set<std::uint32_t> dirty;// already-emitted records that changed
-    qint64 lastFlushMs{0}, lastCheckpointMs{0}, lastCheckpointCost{0};
-    quint64 cubesAtCheckpoint{0};
+    qint64 lastFlushMs{0}, lastCheckpointMs{0}, lastCheckpointCost{0}, lastProgressMs{0};
+    quint64 cubesAtCheckpoint{0}, reportedDone{0};
+    std::size_t reportedRecords{0};
 };
 
 class Inventory : public QObject {

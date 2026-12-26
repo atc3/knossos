@@ -95,6 +95,7 @@ constexpr quint64 BYTES_PER_CUBE_GUESS = 150 * 1024;// what a compressed overlay
 constexpr int GIVE_UP_AFTER = 3;                    // retries per block
 constexpr int STALL_AFTER = 3;                      // consecutive blocks given up on
 constexpr qint64 FLUSH_INTERVAL_MS = 250;
+constexpr qint64 PROGRESS_INTERVAL_MS = 100;
 constexpr qint64 CHECKPOINT_MIN_MS = 30000;
 constexpr quint64 CHECKPOINT_MIN_CUBES = 256;
 constexpr quint64 ALL_ABSENT_WARN = 256;            // a wrong magnification, suspected late
@@ -560,7 +561,11 @@ void Scanner::startScan(ScanSpec s) {
         emit appended(0, acc.records());
         emitted = acc.records().size();
     }
-    emit progress(cubesDone, cubesTotal, acc.records().size());
+    // always, even with nothing done: the GUI takes the resumed count and the total from it
+    lastProgressMs = QDateTime::currentMSecsSinceEpoch();
+    reportedDone = cubesDone;
+    reportedRecords = acc.records().size();
+    emit progress(cubesDone, cubesTotal, reportedRecords);
     step();
 }
 
@@ -571,6 +576,7 @@ void Scanner::setPaused(const bool on) {
     paused = on;
     if (paused) {
         flushDeltas(true);
+        reportProgress(true);
         maybeCheckpoint(true);
     } else {
         step();
@@ -609,6 +615,7 @@ void Scanner::cancel() {
     running = false;
     abortInFlight();
     flushDeltas(true);
+    reportProgress(true);
     maybeCheckpoint(true);
     releaseDecodeBuffer();
 }
@@ -622,6 +629,7 @@ void Scanner::stop(const State outcome, const QString & detail) {
     running = false;
     abortInFlight();
     flushDeltas(true);
+    reportProgress(true);
     writeCache(outcome == State::Complete);
     releaseDecodeBuffer();
     emit finished(outcome, detail);
@@ -638,17 +646,22 @@ void Scanner::step() {
     }
     issue();
     flushDeltas(false);
+    reportProgress(false);
     maybeCheckpoint(false);
-    emit progress(cubesDone, cubesTotal, acc.records().size());
 
     if (sweep.finished() && inFlight.empty() && scheduledRetries == 0) {
         stop(State::Complete, {});
         return;
     }
-    /* Nothing is reposted while the only outstanding work is a block waiting out its
-     * backoff — its retry will call back in. Otherwise this would spin the event loop for
-     * the length of the wait. */
-    if (!inFlight.empty() || (!loaderBusy && !sweep.exhausted())) {
+    /* Reposted only when the next turn can start a block. Everything else that moves the
+     * sweep calls back in by itself: a reply arriving, a retry's timer, the loader going
+     * idle, a resume. Reposting while every request slot was taken, or while the loader
+     * was busy, spun this thread through empty turns until a reply came back — and each
+     * turn reported progress. On a remote volume that was hundreds of thousands of queued
+     * events a second, each one rebuilding the status line on the GUI thread: the window
+     * answered every half minute or so and the queue grew past 2 GB. */
+    const auto slotFree = static_cast<int>(inFlight.size()) < std::max(1, spec.maxInFlight);
+    if (slotFree && !loaderBusy && !sweep.exhausted()) {
         stepQueued = true;
         QMetaObject::invokeMethod(this, [this]() {
             stepQueued = false;
@@ -987,6 +1000,21 @@ void Scanner::completeCube(const std::uint64_t code, bool) {
                                  "empty, that magnification probably has no segmentation.")
                      .arg(cubesDone).arg(spec.magnification));
     }
+}
+
+void Scanner::reportProgress(const bool force) {
+    const auto records = acc.records().size();
+    if (cubesDone == reportedDone && records == reportedRecords) {
+        return;
+    }
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    if (!force && now - lastProgressMs < PROGRESS_INTERVAL_MS) {
+        return;
+    }
+    lastProgressMs = now;
+    reportedDone = cubesDone;
+    reportedRecords = records;
+    emit progress(cubesDone, cubesTotal, records);
 }
 
 void Scanner::flushDeltas(const bool force) {
