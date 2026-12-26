@@ -403,6 +403,9 @@ Exercises `segmentation/skeletonwatershed.h`, the skeleton watershed (neck cut),
   - Not moved, and reported: one ball with no neck, and a seed at the edge of one irregular
     body whose climb ends on the body's second top. Two slivers in one cell move one and
     report the other.
+  - Not moved, and reported: a seed on a bump with no neck of its own, on a body of two long
+    rods fused side by side. Its climb ends on the far rod's ridge, and keeping it would cut
+    the body in half along the whole waist, a cut no neck is (`ISLAND_CUT`).
   - Also binned, and on 120 random two-cell objects: the invariants hold, a split with no
     seed moved is the offline one, and a moved tree's piece grows. The 300 random objects
     above check the same.
