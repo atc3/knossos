@@ -143,6 +143,26 @@ rather than as a partial count.
 c++ -std=c++17 -O2 -I .. -o /tmp/invacc_test inventoryaccumulator_test.cpp && /tmp/invacc_test
 ```
 
+## inventorychange_test
+
+Exercises `segmentation/inventorychange.h`, which keeps the object inventory's rows in step
+with edits: it compares a block before and after an edit and turns the difference into what
+the edit did to each object's voxel count, coordinate sum and exposed faces.
+
+The property everything rests on is that applying that change to a row gives what a rescan
+would. So the central test paints random strokes, fills and erasures into random blocks at
+magnification 1 and at a step of 2, and requires the change to equal the scanner's own
+`Accumulator` run on the block after minus the block before, per id and per axis, faces
+included. It also requires the position offered for a new object to be a voxel the object
+gained. The rest covers the edge cases. A nonzero background id is handled. A row made for an
+object painted from nothing equals the scan of it. A change and its undo applied to a row
+return it exactly. Coarser scans scale the change and never go below zero. The fallback jump
+position is a voxel the edit left alone. An unchanged block changes nothing.
+
+```bash
+c++ -std=c++17 -O2 -I .. -o /tmp/invchange_test inventorychange_test.cpp && /tmp/invchange_test
+```
+
 ## inventoryfilter_test
 
 Exercises `widgets/tools/inventoryfilter.h`, which decides what the Inventory tab shows and

@@ -165,9 +165,22 @@ public:
     // attaches to the newest step; see UndoSide
     void addSide(std::shared_ptr<const UndoSide> side);
     void renameNewest(const QString & description);
+    /* Whether a change to voxels now is being recorded: inside a scope, or while undo or redo
+     * puts a step back. A change outside both cannot be undone, and stepClosing() never hears
+     * of it, so whatever keeps track of voxels from these has to treat it as unknown. */
+    bool recording() const { return depth != 0 || applying; }
+    /* A step's snapshot of one block, as the block's bytes: what recordCube() took. False for
+     * anything that does not decompress to exactly `bytes`. */
+    static bool unpackSnapshot(const std::string & packed, void * out, std::size_t bytes);
 
 signals:
     void changed();
+    /* An operation that changed voxels is ending: `step` holds each block it changed, as it
+     * was before. Emitted while the scope is still open, so a listener can attach sides
+     * (addPendingSide) and flags that undo the step along with its voxels. Before the size
+     * check, so it is heard even when the step turns out too large to keep. Connect directly:
+     * UndoEntry is no type Qt can queue, and the blocks are only as described for now. */
+    void stepClosing(const UndoEntry & step);
 
 private:
     UndoStack() = default;
@@ -195,6 +208,7 @@ private:
     std::uint64_t pushes{0};
     std::uint64_t scopes{0};
     std::uint64_t lastBatch{0};
+    bool applying{false};// inside applyEntry()
 };
 
 /* RAII scope. Nested scopes collapse into the outermost one, so a helper that opens its

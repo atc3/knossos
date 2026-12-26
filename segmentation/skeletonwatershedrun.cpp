@@ -584,14 +584,13 @@ void setFragment(nodeListElement & node, const std::optional<std::uint64_t> to) 
     emit Skeletonizer::singleton().nodeChangedSignal(node);
 }
 
-/* Tree properties, node fragments, inventory tags and added rows as they were before a step,
- * for undo. See UndoSide. */
+/* Tree properties, node fragments and inventory tags as they were before a step, for undo.
+ * See UndoSide. The inventory's rows go back by themselves: the step's voxels carry them. */
 class SkelwsSide : public UndoSide {
 public:
     std::vector<std::pair<std::uint64_t, QVariantHash>> trees;// skelws* properties only
     std::vector<std::pair<std::uint64_t, std::optional<std::uint64_t>>> nodes;// node id, fragment
     std::vector<std::pair<std::uint64_t, QString>> tags;
-    std::vector<std::pair<std::uint64_t, std::optional<objinv::Record>>> rows;
 
     static QVariantHash ownProps(const QVariantHash & all) {
         QVariantHash own;
@@ -610,7 +609,6 @@ public:
     }
     void captureId(const std::uint64_t id) {
         tags.emplace_back(id, objinv::Inventory::singleton().tagFor(id));
-        rows.emplace_back(id, objinv::Inventory::singleton().addedRecord(id));
     }
     void captureNode(const nodeListElement & node) {
         nodes.emplace_back(node.nodeID, fragmentOf(node));
@@ -628,9 +626,6 @@ public:
         }
         for (const auto & [id, tag] : tags) {
             now->tags.emplace_back(id, objinv::Inventory::singleton().tagFor(id));
-        }
-        for (const auto & [id, row] : rows) {
-            now->rows.emplace_back(id, objinv::Inventory::singleton().addedRecord(id));
         }
         return now;
     }
@@ -658,21 +653,6 @@ public:
             }
         }
         auto & inventory = objinv::Inventory::singleton();
-        std::vector<objinv::Record> add;
-        std::vector<std::uint64_t> remove;
-        for (const auto & [id, row] : rows) {
-            if (row) {
-                add.push_back(*row);
-            } else if (inventory.addedRecord(id)) {
-                remove.push_back(id);
-            }
-        }
-        if (!remove.empty()) {
-            inventory.removeRecords(remove);
-        }
-        if (!add.empty()) {
-            inventory.addRecords(add);
-        }
         for (const auto & [id, tag] : tags) {
             if (inventory.tagFor(id) != tag) {
                 inventory.setTag(id, tag);
@@ -681,7 +661,7 @@ public:
     }
 
     std::size_t bytes() const override {
-        return trees.size() * 256 + tags.size() * 64 + rows.size() * sizeof(objinv::Record);
+        return trees.size() * 256 + tags.size() * 64;
     }
 };
 
@@ -743,10 +723,6 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
     vol.areaMax = {std::min(layer.boundary.x, annotation.movementAreaMax.x) - 1, std::min(layer.boundary.y, annotation.movementAreaMax.y) - 1,
                    std::min(layer.boundary.z, annotation.movementAreaMax.z) - 1};
     vol.background = seg.getBackgroundId();
-    const int stepVolume = vol.step[0] * vol.step[1] * vol.step[2];
-    // one past the dataset's last voxel, in working voxels
-    const int workingEnd[3]{(layer.boundary.x + vol.step[0] - 1) / vol.step[0], (layer.boundary.y + vol.step[1] - 1) / vol.step[1],
-                            (layer.boundary.z + vol.step[2] - 1) / vol.step[2]};
     floatCoordinate spacing = layer.magIndex < layer.scales.size() ? layer.scales[layer.magIndex]
             : floatCoordinate{layer.scales.at(0).x * layer.scaleFactor.x, layer.scales.at(0).y * layer.scaleFactor.y, layer.scales.at(0).z * layer.scaleFactor.z};
 
@@ -1157,15 +1133,8 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
             }
         }
 
-        // write, inside the object only, gathering what the inventory rows need
+        // write, inside the object only; the inventory's rows follow from what is written (Inventory::noteStep)
         progress.setLabelText(QObject::tr("Writing object %1 (%2 of %3)…").arg(g.trees.front()->label).arg(gi + 1).arg(groups.size()));
-        struct Stats {
-            std::uint64_t voxels{0};
-            std::int64_t sum[3]{};
-            std::uint64_t faces[3]{};
-            int lo[3]{0, 0, 0}, hi[3]{-1, -1, -1};
-        };
-        std::vector<Stats> stats(result.sizes.size());
         // what the split made of the full-resolution voxel at f: 0 for anything it leaves alone
         const auto labelAt = [&](const int (& f)[3]) -> skelws::Label {
             if (f[0] < 0 || f[1] < 0 || f[2] < 0 || f[0] >= fullDims[0] || f[1] >= fullDims[1] || f[2] >= fullDims[2]) {
@@ -1186,29 +1155,6 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
             }
             if (label == skelws::CUT) {
                 return vol.background;
-            }
-            auto & s = stats[label];
-            const int g3[3]{pos.x, pos.y, pos.z};
-            for (int a = 0; a < 3; ++a) {
-                s.sum[a] += static_cast<std::int64_t>(g3[a]) * stepVolume;
-                s.lo[a] = s.voxels == 0 ? g3[a] : std::min(s.lo[a], g3[a]);
-                s.hi[a] = s.voxels == 0 ? g3[a] + vol.step[a] - 1 : std::max(s.hi[a], g3[a] + vol.step[a] - 1);
-            }
-            s.voxels += static_cast<std::uint64_t>(stepVolume);
-            /* Its exposed faces, for the inventory's sphericity: one wherever a neighbour is
-             * not this piece, as the scan counts them, except against the outside of the
-             * dataset, which the scan never sees either. In magnification-1 faces, like the
-             * voxel count: a working face covers a step-by-step patch of them. */
-            for (int a = 0; a < 3; ++a) {
-                const auto patch = static_cast<std::uint64_t>(vol.step[(a + 1) % 3]) * vol.step[(a + 2) % 3];
-                for (const int dir : {-1, 1}) {
-                    int n[3]{f[0], f[1], f[2]};
-                    n[a] += dir;
-                    const int wn = n[a] + fullOrigin[a];
-                    if (wn >= 0 && wn < workingEnd[a] && labelAt(n) != label) {
-                        s.faces[a] += patch;
-                    }
-                }
             }
             return newId[label];
         };
@@ -1244,41 +1190,28 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
             continue;
         }
 
-        // the books: tree status, inventory rows and tags — and the undo step they ride with
+        // the books: tree status and tags — and the undo step they ride with
         auto side = std::make_shared<SkelwsSide>();
-        std::vector<objinv::Record> rows;
+        std::vector<std::uint64_t> pieces;
+        std::vector<std::pair<std::uint64_t, Coordinate>> jumpTargets;
         for (std::size_t k = 1; k < newId.size(); ++k) {
             if (newId[k] == 0) {
                 continue;
             }
             side->captureId(newId[k]);
-            const auto & s = stats[k];
-            objinv::Record r;
-            r.id = newId[k];
-            r.voxels = s.voxels;
-            r.measures = objinv::Measure::Faces;
-            for (int a = 0; a < 3; ++a) {
-                r.sum[a] = s.sum[a];
-                r.faces[a] = s.faces[a];
-                r.bboxMin[a] = s.lo[a];
-                r.bboxMax[a] = s.hi[a];
-                r.rep[a] = s.voxels != 0 ? static_cast<std::int32_t>(s.sum[a] / static_cast<std::int64_t>(s.voxels)) : s.lo[a];
-            }
-            // a node of the piece's own tree is a better jump target than the centroid
+            pieces.push_back(newId[k]);
+            // a node of the piece's own tree is a better place to jump to than the inventory's pick
             const auto * t = g.trees[k - 1];
             for (std::size_t i = 0; i < t->pos.size(); ++i) {
                 if (t->labels[i] && g.ids.count(*t->labels[i]) != 0) {
                     const int w[3]{t->pos[i].x / vol.step[0], t->pos[i].y / vol.step[1], t->pos[i].z / vol.step[2]};
                     const auto v = place(w);
                     if (inGrid(v) && result.labels[cell(v[0], v[1], v[2])] == k) {
-                        r.rep[0] = t->pos[i].x;
-                        r.rep[1] = t->pos[i].y;
-                        r.rep[2] = t->pos[i].z;
+                        jumpTargets.emplace_back(newId[k], t->pos[i]);
                         break;
                     }
                 }
             }
-            rows.push_back(r);
         }
         for (const auto id : g.ids) {
             side->captureId(id);
@@ -1309,11 +1242,11 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
             batches.insert(batch);
             undo.addSide(side);
         }
-        if (!rows.empty()) {
-            inventory.addRecords(rows);
+        for (const auto & [id, pos] : jumpTargets) {
+            inventory.setJumpTarget(id, pos);
         }
-        for (const auto & r : rows) {
-            inventory.setTag(r.id, request.tag);
+        for (const auto id : pieces) {
+            inventory.setTag(id, request.tag);
         }
         for (const auto id : g.ids) {
             inventory.setTag(id, request.tag);// the remainder, and so the object as it was
@@ -1347,7 +1280,7 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
             }
         }
         ++tally.objects;
-        tally.pieces += rows.size();
+        tally.pieces += pieces.size();
         tally.binned = tally.binned || binned;
         report.changed = true;
     }

@@ -58,6 +58,7 @@
 
 #include "dataset.h"
 #include "segmentation/inventoryaccumulator.h"
+#include "segmentation/inventorychange.h"
 
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -67,15 +68,19 @@
 #include <QString>
 #include <QStringList>
 #include <QThread>
+#include <QTimer>
 #include <QVector>
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+struct UndoEntry;
 
 namespace objinv {
 
@@ -99,14 +104,17 @@ QString stateName(State);
  * discovers things in a different order, and stored with the annotation — it is a record of
  * work, not a property of the dataset.
  *
- * Painted and Erased are both "you have dealt with this": a false positive removed with the
- * bucket on background never gets selected, so going only by what Segmentation knows about
- * would leave it looking untouched for ever. */
+ * Painted and Overwritten are both "you have dealt with this": a false positive removed with
+ * the bucket on background never gets selected, so going only by what Segmentation knows
+ * about would leave it looking untouched for ever. Neither says whether the object is still
+ * there — that is its row's voxel count, which edits keep up to date (see noteStep()). So an
+ * object painted over in part is not shown as erased, and one a rescan finds again is not
+ * either, whatever was done to it before. */
 enum Flag : quint8 {
-    Visited  = 1 << 0,// stepped to with the navigation keys
-    Painted  = 1 << 1,// voxels written with this id
-    Erased   = 1 << 2,// voxels of this id overwritten by something else, background included
-    Skeleton = 1 << 3,// a skeleton node sits on it
+    Visited     = 1 << 0,// stepped to with the navigation keys
+    Painted     = 1 << 1,// voxels written with this id
+    Overwritten = 1 << 2,// voxels of this id painted over or erased, background included: some or all of them
+    Skeleton    = 1 << 3,// a skeleton node sits on it
 };
 
 // What one magnification would cost, and whether anything was found in the blocks sampled.
@@ -152,6 +160,7 @@ struct ScanSpec {
 };
 
 class EditFlagsSide;
+class ChangesSide;
 
 class Scanner : public QObject {
     Q_OBJECT
@@ -292,15 +301,19 @@ public:
     bool resumable() const;
     quint8 flagsFor(std::uint64_t soid) const;
     void setFlag(std::uint64_t soid, Flag, bool on);
-    // puts Painted and Erased back as an undo step saved them; the other bits stay as they are
+    // puts Painted and Overwritten back as an undo step saved them; the other bits stay as they are
     void restoreEditFlags(const std::vector<std::pair<std::uint64_t, quint8>> & saved);
+    // no voxel of it is left: erased, by whatever means, since the list read it
+    static bool gone(const Record & r) { return r.voxels == 0; }
     std::size_t countWith(Flag) const;
     /* Re-reads which objects carry a skeleton node.
      *
      * A tree already counts the subobject ids its nodes sit on, so this is a walk over the
      * trees rather than over the volume. It only knows about nodes whose subobject was
      * recorded when they were placed, which is what happens in the segmentation-aware
-     * tracing modes — a node dropped with no segmentation loaded leaves no trace to find. */
+     * tracing modes — a node dropped with no segmentation loaded leaves no trace to find.
+     * Run shortly after any change to nodes or trees (skeletonTimer), so the list never waits
+     * on the tab being repainted. */
     void refreshSkeletonFlags();
     /* Everything the annotation carries for the inventory: the flags, the tags and the added
      * rows. Version 3; a version-2 file (flags only) still loads. */
@@ -321,8 +334,9 @@ public:
     QStringList tagsInUse() const;
 
     /* Rows for objects that the dataset scan cannot know about, because they were made in
-     * this annotation — the skeleton watershed's pieces. Given in magnification-1 units and
-     * shown converted to the scan's.
+     * this annotation: anything an edit gave voxels to that the list did not have, such as
+     * the skeleton watershed's pieces or a new object painted. Made by noteStep(), kept in
+     * magnification-1 units and shown converted to the scan's.
      *
      * Kept apart from the scan's own rows on purpose. The worker owns the numbering of those
      * (`appended` carries an index it expects to land at), so rows slipped in among them
@@ -330,10 +344,11 @@ public:
      * while no scan is feeding the list; a scan that starts takes them off and they come back
      * when it stops. An id the scan itself found is shown from the scan, not from here.
      * Saved with the annotation, so they survive a reload without a rescan. */
-    void addRecords(const std::vector<Record> & mag1Records);// replaces any with the same id
-    void removeRecords(const std::vector<std::uint64_t> & ids);
-    std::optional<Record> addedRecord(std::uint64_t id) const;
     std::size_t addedCount() const { return extras.size(); }
+    /* Where to jump to for an object an edit just made, when its maker knows a better place
+     * than noteStep() would pick — the watershed knows the node of the piece's tree. Only
+     * for an object with a row; a position that is not on it is the caller's mistake. */
+    void setJumpTarget(std::uint64_t id, const Coordinate & pos);
     std::size_t scanRecordCount() const { return scanCount; }
     // the largest id listed, scan rows and added rows alike, attached or not; 0 when none
     std::uint64_t highestId() const;
@@ -374,10 +389,6 @@ public slots:
     void onDatasetChanged();
     void onLoaderProgress(int count);
 
-public slots:
-    void noteSubobjectPainted(quint64 soid);
-    void noteSubobjectOverwritten(quint64 soid);
-
 signals:
     void stateChanged(objinv::State);
     void flagsChanged();
@@ -403,6 +414,34 @@ private:
     // the annotation's painted blocks as of now; see PaintedBlocks
     std::shared_ptr<const PaintedBlocks> paintedBlocks();
     void setState(State, const QString & detail = {});
+    /* Keeps the rows right as the annotation is edited.
+     *
+     * Heard as each undo step closes (UndoStack::stepClosing), which every edit of voxels
+     * goes through, whatever the tool: each block the step changed is compared with how it
+     * was before (inventorychange.h), and each object's row takes the difference — its voxel
+     * count, centre, box and faces, its jump target when the edit took that away, and a new
+     * row for an object the list did not have. Its Painted and Overwritten flags are set to
+     * match. The step carries the change (ChangesSide), so undo and redo take it back out and
+     * put it back in.
+     *
+     * While a scan is feeding the list its rows are the worker's, and an edit cannot be
+     * added to them: it marks the list out of date instead, as it used to always. */
+    void noteStep(const UndoEntry & step);
+    // adds the change to every row of each id, or with `sign` -1 takes it out; see noteStep()
+    void applyChanges(const Changes & changes, int sign, const std::function<bool(std::uint64_t)> & mayCreate,
+                      std::vector<std::uint64_t> * created);
+    // what ChangesSide restores
+    void replayChanges(const Changes & changes, const std::vector<std::uint64_t> & created, int sign);
+    friend class ChangesSide;
+    // whether the worker owns the scan's rows, so edits cannot be added to them
+    bool scanOwnsRows() const { return currentState == State::Scanning || currentState == State::Paused; }
+    // whether there is a list to keep: a scan's, even an empty or partial one
+    bool haveList() const;
+    // a row of this id, the scan's or an added one: index into recs or extras, or nothing
+    std::optional<std::size_t> scanRowOf(std::uint64_t id) const;
+    std::optional<std::size_t> extraOf(std::uint64_t id) const;
+    // how many magnification-1 voxels, and faces along each axis, one of the scan's covers
+    void scanUnits(double & voxelRatio, double (& faceRatio)[3]) const;
     // the painting changed after the list read it; see mayBeStale()
     void markStale();
     bool layerUsable(QString & why) const;
@@ -418,6 +457,22 @@ private:
 
     std::vector<Record> recs;// the scan's rows, [0, scanCount), then the added ones attached
     std::size_t scanCount{0};
+    /* What edits have done to a scan row since the scan read it: recs holds `base` with
+     * `since` added (inventorychange.h's adjusted()). Kept as a running total rather than
+     * folded into the row, so that at a coarse scan level, where one of the scan's voxels is
+     * several edited ones, rounding never accumulates. Emptied whenever the scan's rows are
+     * replaced, since a scan reads the voxels as edited. */
+    struct Adjusted {
+        Record base;
+        Change since;
+        bool jumpSet{false};
+        std::int32_t jump[3]{};
+        // an edit left some of it in the blocks it changed; see noteStep()
+        bool keptSome{false};
+    };
+    std::unordered_map<std::uint64_t, Adjusted> adjusted;
+    Record presented(const Adjusted &) const;
+    QTimer skeletonTimer;// coalesces node and tree changes into one refreshSkeletonFlags()
     std::unordered_map<std::uint64_t, std::size_t> index;
     std::unordered_map<std::uint64_t, quint8> flags;
     // Painted and Erased as they were before the open undo step changed them; see setFlag()

@@ -28,6 +28,7 @@
 #include "segmentation/cubeloader.h"
 #include "segmentation/labelonlyloading.h"
 #include "segmentation/precomputed.h"
+#include "segmentation/segcode.h"
 #include "segmentation/segmentation.h"
 #include "segmentation/undostack.h"
 #include "skeleton/skeletonizer.h"
@@ -1122,6 +1123,7 @@ Inventory::Inventory() {
             recs.clear();
             index.clear();
             scanCount = 0;
+            adjusted.clear();// the scan reads the voxels as edited
         }
         if (first != scanCount) {
             return;// out of step with the worker; the next full start will resynchronise
@@ -1159,18 +1161,21 @@ Inventory::Inventory() {
     /* Recorded whoever did the writing and whatever was selected at the time, which is the
      * point: a false positive removed with the bucket on background never selects anything. */
     // tags and added rows belong to an annotation; a new or reopened one starts without them
-    /* Every change to painted voxels passes through one of these: a stroke, fill or erase
-     * marks its blocks modified, opening an annotation supplies its blocks, and undo puts
-     * evicted blocks back. A list that read the painting before any of them is out of date. */
+    /* Edits keep the rows right as they happen (noteStep()). Every change to painted voxels
+     * passes through one of these signals as well: a stroke, fill or erase marks its blocks
+     * modified, undo puts evicted blocks back, and opening an annotation supplies its blocks.
+     * What an undo step records is accounted for; anything else — an annotation opened, a
+     * plugin writing voxels — leaves a list that read the painting before it out of date. */
     auto & loader = Loader::Controller::singleton();
     const auto painting = [this](const std::size_t layerId) {
-        if (layerId == Segmentation::singleton().layerId) {
+        if (layerId == Segmentation::singleton().layerId && !UndoStack::singleton().recording()) {
             markStale();
         }
     };
     QObject::connect(&loader, &Loader::Controller::markCubeAsModifiedSignal, this, painting);
     QObject::connect(&loader, &Loader::Controller::snappyCacheSupplySnappySignal, this, painting);
     QObject::connect(&loader, &Loader::Controller::snappyCacheReplaceSignal, this, painting);
+    QObject::connect(&UndoStack::singleton(), &UndoStack::stepClosing, this, &Inventory::noteStep, Qt::DirectConnection);
     QObject::connect(&Annotation::singleton(), &Annotation::clearedAnnotation, this, [this](){
         if (listPainted) {
             markStale();// the painting the list read has just gone
@@ -1183,10 +1188,19 @@ Inventory::Inventory() {
             emit tagsChanged();
         }
     });
-    QObject::connect(&Segmentation::singleton(), &Segmentation::subobjectPainted,
-                     this, &Inventory::noteSubobjectPainted);
-    QObject::connect(&Segmentation::singleton(), &Segmentation::subobjectOverwritten,
-                     this, &Inventory::noteSubobjectOverwritten);
+    /* Which objects carry a node changes with every node placed, moved onto another object
+     * or deleted, and every tree deleted or merged: refreshed shortly after any of them. */
+    skeletonTimer.setSingleShot(true);
+    skeletonTimer.setInterval(300);
+    QObject::connect(&skeletonTimer, &QTimer::timeout, this, &Inventory::refreshSkeletonFlags);
+    auto & skeleton = Skeletonizer::singleton();
+    const auto skeletonChanged = [this](){ skeletonTimer.start(); };
+    QObject::connect(&skeleton, &Skeletonizer::nodeAddedSignal, this, skeletonChanged);
+    QObject::connect(&skeleton, &Skeletonizer::nodeChangedSignal, this, skeletonChanged);
+    QObject::connect(&skeleton, &Skeletonizer::nodeRemovedSignal, this, skeletonChanged);
+    QObject::connect(&skeleton, &Skeletonizer::treeChangedSignal, this, skeletonChanged);
+    QObject::connect(&skeleton, &Skeletonizer::treeRemovedSignal, this, skeletonChanged);
+    QObject::connect(&skeleton, &Skeletonizer::resetData, this, skeletonChanged);
     QObject::connect(worker.get(), &Scanner::finished, this, [this](State outcome, QString detail) {
         if (outcome == State::Complete) {
             timestamp = QDateTime::currentDateTime();
@@ -1513,6 +1527,7 @@ void Inventory::onDatasetChanged() {
     recs.clear();
     index.clear();
     scanCount = 0;
+    adjusted.clear();
     mags.clear();
     probedThisDataset = false;
     pendingScanMag = -1;
@@ -1776,9 +1791,6 @@ bool Inventory::eraseObject(const quint64 soid, QWidget * const parent) {
         ::state->viewer->loader_notify();
     }
 
-    if (erased != 0) {
-        setFlag(soid, Flag::Erased, true);
-    }
     if (missing != 0) {
         // never silently: a skipped block means part of the object is still there
         emit warning(tr("Erased %1 voxels of object %2, but %3 block(s) would not load and were skipped — "
@@ -1857,9 +1869,9 @@ quint8 Inventory::flagsFor(const std::uint64_t soid) const {
     return it == std::end(flags) ? 0 : it->second;
 }
 
-constexpr quint8 EDIT_FLAGS = Flag::Painted | Flag::Erased;
+constexpr quint8 EDIT_FLAGS = Flag::Painted | Flag::Overwritten;
 
-/* Painted and Erased as they were before an undo step, for the ids the step changed.
+/* Painted and Overwritten as they were before an undo step, for the ids the step changed.
  *
  * They say what was done to an object's voxels, so they go back and forth with the voxels:
  * an erase undone used to leave its row saying "erased", and a watershed undone left the
@@ -1942,21 +1954,6 @@ std::size_t Inventory::countWith(const Flag flag) const {
                                                   [flag](const auto & pair){ return (pair.second & flag) != 0; }));
 }
 
-void Inventory::noteSubobjectPainted(const quint64 soid) {
-    markStale();
-    // only ids the list knows about; a brand new object is not part of this inventory
-    if (index.count(soid) != 0) {
-        setFlag(soid, Flag::Painted, true);
-    }
-}
-
-void Inventory::noteSubobjectOverwritten(const quint64 soid) {
-    markStale();
-    if (index.count(soid) != 0) {
-        setFlag(soid, Flag::Erased, true);
-    }
-}
-
 void Inventory::refreshSkeletonFlags() {
     bool changed = false;
     std::unordered_set<std::uint64_t> withNodes;
@@ -1967,8 +1964,10 @@ void Inventory::refreshSkeletonFlags() {
             }
         }
     }
+    /* Every id with a node, listed or not: a row a later scan or edit adds should not wait
+     * for the next change to the skeleton to say so. */
     for (const auto soid : withNodes) {
-        if (index.count(soid) != 0 && (flagsFor(soid) & Flag::Skeleton) == 0) {
+        if ((flagsFor(soid) & Flag::Skeleton) == 0) {
             flags[soid] |= Flag::Skeleton;
             changed = true;
         }
@@ -2179,15 +2178,15 @@ QStringList Inventory::tagsInUse() const {
 // ---------------------------------------------------------------------------- added rows
 
 namespace {
-/* An added row as the scan would have counted it. Added rows are kept in magnification-1
- * units, because the scan's magnification can change under them; the table shows the
- * scan's, so voxel counts, face counts and the running coordinate sums are rescaled by the
- * ratio of voxel sizes (taken from the declared scales, so an anisotropic pyramid comes out
- * right). Positions and boxes are magnification-1 coordinates either way. */
-Record inScanUnits(Record r, const int scanMag) {
+/* How many magnification-1 voxels one voxel of a scan at `scanMag` covers, and faces along
+ * each axis likewise. From the declared scales, so an anisotropic pyramid comes out right;
+ * 1 for magnification 1, or when nothing usable is declared. */
+void unitsAt(const int scanMag, double & voxelRatio, double (& faceRatio)[3]) {
+    voxelRatio = 1;
+    faceRatio[0] = faceRatio[1] = faceRatio[2] = 1;
     const auto layerId = Segmentation::singleton().layerId;
     if (scanMag <= 1 || layerId >= Dataset::datasets.size() || Dataset::datasets[layerId].scales.empty()) {
-        return r;
+        return;
     }
     const auto & scales = Dataset::datasets[layerId].scales;
     const auto magIndex = static_cast<std::size_t>(std::lround(std::log2(scanMag)));
@@ -2195,14 +2194,29 @@ Record inScanUnits(Record r, const int scanMag) {
     const auto & coarse = scales[std::min(magIndex, scales.size() - 1)];
     const double f[3]{fine.x, fine.y, fine.z}, c[3]{coarse.x, coarse.y, coarse.z};
     if (f[0] * f[1] * f[2] <= 0 || c[0] * c[1] * c[2] <= 0) {
+        return;
+    }
+    voxelRatio = (c[0] * c[1] * c[2]) / (f[0] * f[1] * f[2]);
+    for (int a = 0; a < 3; ++a) {
+        const int b = (a + 1) % 3, d = (a + 2) % 3;
+        faceRatio[a] = (c[b] * c[d]) / (f[b] * f[d]);
+    }
+}
+
+/* An added row as the scan would have counted it. Added rows are kept in magnification-1
+ * units, because the scan's magnification can change under them; the table shows the
+ * scan's, so voxel counts, face counts and the running coordinate sums are rescaled by the
+ * ratio of voxel sizes. Positions and boxes are magnification-1 coordinates either way. */
+Record inScanUnits(Record r, const int scanMag) {
+    double volumeRatio, faceRatio[3];
+    unitsAt(scanMag, volumeRatio, faceRatio);
+    if (volumeRatio == 1) {
         return r;
     }
     const auto before = r.voxels;
-    const auto volumeRatio = (c[0] * c[1] * c[2]) / (f[0] * f[1] * f[2]);
     r.voxels = before == 0 ? 0 : std::max<std::uint64_t>(1, static_cast<std::uint64_t>(std::llround(before / volumeRatio)));
     for (int a = 0; a < 3; ++a) {
-        const int b = (a + 1) % 3, d = (a + 2) % 3;
-        r.faces[a] = static_cast<std::uint64_t>(std::llround(r.faces[a] * (f[b] * f[d]) / (c[b] * c[d])));
+        r.faces[a] = static_cast<std::uint64_t>(std::llround(r.faces[a] / faceRatio[a]));
         r.sum[a] = before == 0 ? 0 : static_cast<std::int64_t>(std::llround(static_cast<double>(r.sum[a]) * r.voxels / before));
     }
     return r;
@@ -2219,6 +2233,7 @@ bool sameRecord(const Record & a, const Record & b) {
 
 void Inventory::adoptScanRecords() {
     scanCount = recs.size();
+    adjusted.clear();// rows read now include every edit so far
     index.clear();
     for (std::size_t i = 0; i < recs.size(); ++i) {
         index.emplace(recs[i].id, i);
@@ -2260,9 +2275,21 @@ void Inventory::attachExtras(const bool forceReset) {
     const auto attached = recs.size() - scanCount;
     bool prefix = !forceReset && attached <= want.size();
     for (std::size_t i = 0; prefix && i < attached; ++i) {
-        prefix = sameRecord(recs[scanCount + i], want[i]);
+        prefix = recs[scanCount + i].id == want[i].id;
     }
     if (prefix) {
+        // the same rows, some changed by an edit: in place, so the table keeps its place
+        std::size_t lo = recs.size(), hi = 0;
+        for (std::size_t i = 0; i < attached; ++i) {
+            if (!sameRecord(recs[scanCount + i], want[i])) {
+                recs[scanCount + i] = want[i];
+                lo = std::min(lo, scanCount + i);
+                hi = std::max(hi, scanCount + i);
+            }
+        }
+        if (lo <= hi) {
+            emit recordsRevised(lo, hi);
+        }
         if (want.size() == attached) {
             return;
         }
@@ -2282,30 +2309,392 @@ void Inventory::attachExtras(const bool forceReset) {
     emit recordsAppended(0, recs.size());
 }
 
-void Inventory::addRecords(const std::vector<Record> & mag1Records) {
-    for (const auto & r : mag1Records) {
-        const auto it = std::find_if(std::begin(extras), std::end(extras), [&](const Record & e){ return e.id == r.id; });
-        if (it != std::end(extras)) {
-            *it = r;
-        } else {
-            extras.push_back(r);
-        }
-    }
-    attachExtras();
+std::optional<std::size_t> Inventory::scanRowOf(const std::uint64_t id) const {
+    const auto it = index.find(id);
+    return it != std::end(index) && it->second < scanCount ? std::optional<std::size_t>{it->second} : std::nullopt;
 }
 
-void Inventory::removeRecords(const std::vector<std::uint64_t> & ids) {
-    const std::unordered_set<std::uint64_t> gone{std::begin(ids), std::end(ids)};
-    const auto before = extras.size();
-    extras.erase(std::remove_if(std::begin(extras), std::end(extras), [&](const Record & e){ return gone.count(e.id) != 0; }), std::end(extras));
-    if (extras.size() != before) {
+std::optional<std::size_t> Inventory::extraOf(const std::uint64_t id) const {
+    const auto it = std::find_if(std::begin(extras), std::end(extras), [id](const Record & e){ return e.id == id; });
+    return it == std::end(extras) ? std::nullopt : std::optional<std::size_t>{static_cast<std::size_t>(it - std::begin(extras))};
+}
+
+bool Inventory::haveList() const {
+    return scanCount != 0 || currentState == State::Scanning || currentState == State::Paused || currentState == State::Complete;
+}
+
+void Inventory::scanUnits(double & voxelRatio, double (& faceRatio)[3]) const {
+    unitsAt(std::max(1, mag), voxelRatio, faceRatio);
+}
+
+Record Inventory::presented(const Adjusted & a) const {
+    double voxelRatio, faceRatio[3];
+    scanUnits(voxelRatio, faceRatio);
+    auto r = objinv::adjusted(a.base, a.since, voxelRatio, faceRatio);
+    if (a.jumpSet) {
+        std::copy(a.jump, a.jump + 3, r.rep);
+    }
+    /* At a coarse scan level the counts are estimates — a scan voxel stands for several
+     * edited ones, and the scan's own count came from downsampled data — so an object partly
+     * erased can come out at none. When the edit saw some of it left, it is not shown as gone. */
+    if (r.voxels == 0 && a.keptSome && voxelRatio != 1) {
+        r.voxels = 1;
+    }
+    return r;
+}
+
+void Inventory::setJumpTarget(const std::uint64_t id, const Coordinate & pos) {
+    const std::int32_t at[3]{pos.x, pos.y, pos.z};
+    if (const auto e = extraOf(id)) {
+        std::copy(at, at + 3, extras[*e].rep);
         attachExtras();
     }
+    if (const auto row = scanRowOf(id); row && !scanOwnsRows()) {
+        auto & a = adjusted.try_emplace(id, Adjusted{recs[*row], {}, false, {}, false}).first->second;
+        a.jumpSet = true;
+        std::copy(at, at + 3, a.jump);
+        recs[*row] = presented(a);
+        emit recordsRevised(*row, *row);
+    }
 }
 
-std::optional<Record> Inventory::addedRecord(const std::uint64_t id) const {
-    const auto it = std::find_if(std::begin(extras), std::end(extras), [&](const Record & e){ return e.id == id; });
-    return it == std::end(extras) ? std::nullopt : std::optional<Record>{*it};
+/* Carried by each undo step that changed voxels: what the step did to each object, so undo
+ * takes it back out and redo puts it back in. A change rather than the rows as they were, so
+ * that a scan in between, which read the edited voxels, is not undone along with the edit.
+ * `created` are the rows the step added, which undo removes rather than leaving at none.
+ * `moved` are the jump targets the step replaced, before and after: undo and redo bring back
+ * exactly the voxels each was chosen in, so the one that goes with them is still on the
+ * object, where a target chosen since may not be. */
+class ChangesSide : public UndoSide {
+public:
+    using Target = std::array<std::int32_t, 3>;
+    Changes changes;
+    std::vector<std::uint64_t> created;
+    std::unordered_map<std::uint64_t, std::pair<Target, Target>> moved;
+    int sign{-1};// what restore() does with the change: -1 is undo
+    std::shared_ptr<const UndoSide> current() const override {
+        auto opposite = std::make_shared<ChangesSide>(*this);
+        opposite->sign = -sign;
+        return opposite;
+    }
+    void restore() const override {
+        auto & inventory = Inventory::singleton();
+        inventory.replayChanges(changes, created, sign);
+        for (const auto & [id, targets] : moved) {
+            const auto & at = sign < 0 ? targets.first : targets.second;
+            inventory.setJumpTarget(id, {at[0], at[1], at[2]});
+        }
+    }
+    std::size_t bytes() const override {
+        return changes.size() * (sizeof(Change) + 4 * sizeof(std::uint64_t)) + created.capacity() * sizeof(std::uint64_t)
+                + moved.size() * (sizeof(std::uint64_t) + 2 * sizeof(Target) + 2 * sizeof(void *));
+    }
+};
+
+void Inventory::applyChanges(const Changes & changes, const int sign, const std::function<bool(std::uint64_t)> & mayCreate,
+                             std::vector<std::uint64_t> * const created) {
+    const bool workerRows = scanOwnsRows();
+    if (workerRows || currentState == State::Stalled || partial) {
+        /* A scan that will go on: its rows are the worker's, or will be once it resumes, and
+         * it reads a block as it stands when it gets there. An edit cannot be added to that,
+         * so the list is out of date, and the next Scan starts over. */
+        markStale();
+    }
+    std::size_t lo = recs.size(), hi = 0;
+    bool extrasChanged = false;
+    for (const auto & [id, change] : changes) {
+        const auto row = scanRowOf(id);
+        if (row && !workerRows) {
+            auto & a = adjusted.try_emplace(id, Adjusted{recs[*row], {}, false, {}, false}).first->second;
+            a.since.add(change, sign);
+            recs[*row] = presented(a);
+            lo = std::min(lo, *row);
+            hi = std::max(hi, *row);
+        }
+        if (const auto e = extraOf(id)) {
+            applyTo(extras[*e], change, sign);
+            extrasChanged = true;
+        } else if (!row && sign > 0 && change.gained && change.voxels > 0 && mayCreate(id)) {
+            extras.push_back(recordFrom(id, change));
+            if (created != nullptr) {
+                created->push_back(id);
+            }
+            extrasChanged = true;
+        }
+    }
+    if (lo <= hi) {
+        emit recordsRevised(lo, hi);
+    }
+    if (extrasChanged) {
+        attachExtras();
+    }
+    listPainted = true;// the rows include painting now, so clearing it leaves them out of date
+}
+
+void Inventory::replayChanges(const Changes & changes, const std::vector<std::uint64_t> & created, const int sign) {
+    if (sign < 0) {
+        applyChanges(changes, sign, [](std::uint64_t){ return false; }, nullptr);
+        if (!created.empty()) {
+            const std::unordered_set<std::uint64_t> made{std::begin(created), std::end(created)};
+            extras.erase(std::remove_if(std::begin(extras), std::end(extras), [&](const Record & e){ return made.count(e.id) != 0; }), std::end(extras));
+            attachExtras();
+        }
+    } else {
+        const std::unordered_set<std::uint64_t> made{std::begin(created), std::end(created)};
+        applyChanges(changes, sign, [&made](const std::uint64_t id){ return made.count(id) != 0; }, nullptr);
+    }
+}
+
+void Inventory::noteStep(const UndoEntry & step) {
+    const auto layerId = Segmentation::singleton().layerId;
+    if (step.layerId != layerId || layerId >= Dataset::datasets.size() || !Dataset::datasets[layerId].isOverlay()) {
+        return;
+    }
+    QElapsedTimer clock;
+    clock.start();
+    const auto & level = atMag(Dataset::datasets[layerId], step.magIndex);
+    const auto voxels = static_cast<std::size_t>(level.cubeShape.prod());
+    const auto bytes = overlayCubeBytes(layerId);
+    std::vector<SegCode> before(voxels), after(voxels);
+    std::vector<std::uint32_t> scratch;
+    const auto background = segcode::encode(Segmentation::singleton().getBackgroundId());
+    const auto decode = [](const SegCode code){ return segcode::decode(code); };
+    double voxelRatio, faceRatio[3];
+    scanUnits(voxelRatio, faceRatio);
+    const bool exact = voxelRatio == 1 && step.magIndex == 0;
+    const bool listed = haveList();
+
+    Changes changes;
+    std::unordered_map<std::uint64_t, std::array<std::int32_t, 3>> jumpTo;// replacement jump targets
+    std::unordered_set<std::uint64_t> jumpLost;  // whose jump target the edit took, with none kept nearby
+    std::unordered_set<std::uint64_t> wasThere;  // found in a changed block before the edit
+    std::unordered_map<std::uint64_t, bool> kept;// lost some: whether any was left in the blocks changed
+    const auto geometryOf = [&level](const CoordOfCube & cube) {
+        CubeGeometry geom;
+        const auto origin = level.cube2global(cube);
+        geom.origin[0] = origin.x;
+        geom.origin[1] = origin.y;
+        geom.origin[2] = origin.z;
+        geom.shape[0] = level.cubeShape.x;
+        geom.shape[1] = level.cubeShape.y;
+        geom.shape[2] = level.cubeShape.z;
+        for (int a = 0; a < 3; ++a) {
+            geom.step[a] = stepAlong(level, a);
+        }
+        geom.nmPerVoxel[0] = level.scale.x;
+        geom.nmPerVoxel[1] = level.scale.y;
+        geom.nmPerVoxel[2] = level.scale.z;
+        return geom;
+    };
+    // a block as the edit found it into `before`, and as it is now into `after`
+    const auto readBlock = [&](const CoordOfCube & cube, const std::string & packed) {
+        if (!UndoStack::unpackSnapshot(packed, before.data(), bytes)) {
+            return false;
+        }
+        /* As it is now: resident, or else in the loader's cache of edited blocks, which is
+         * where an edited block goes when it is evicted. */
+        if (!copyResidentCube(layerId, step.magIndex, cube, after.data(), bytes)) {
+            const auto ids = Loader::Controller::singleton().paintedCube(layerId, step.magIndex, cube);
+            if (ids.empty() || !segcode::uncompressIds(ids.data(), ids.size(), after.data(), voxels)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    std::size_t unreadable{0};
+    for (const auto & [cube, packed] : step.cubes) {
+        if (!readBlock(cube, packed)) {
+            ++unreadable;
+            continue;
+        }
+        const auto geom = geometryOf(cube);
+        Changes here;
+        diffBlock(before.data(), after.data(), geom, background, decode, here, scratch);
+        for (const auto & [id, change] : here) {
+            const auto code = segcode::encode(id);
+            if (change.lost) {
+                // its jump target, if this block held it and the edit took it
+                std::optional<std::array<std::int32_t, 3>> rep;
+                if (const auto row = scanRowOf(id)) {
+                    rep = std::array<std::int32_t, 3>{recs[*row].rep[0], recs[*row].rep[1], recs[*row].rep[2]};
+                } else if (const auto e = extraOf(id)) {
+                    rep = std::array<std::int32_t, 3>{extras[*e].rep[0], extras[*e].rep[1], extras[*e].rep[2]};
+                }
+                if (rep && jumpTo.count(id) == 0) {
+                    int at[3];
+                    bool inside = true;
+                    for (int a = 0; a < 3; ++a) {
+                        at[a] = ((*rep)[a] - geom.origin[a]) / geom.step[a];
+                        inside = inside && (*rep)[a] >= geom.origin[a] && at[a] < geom.shape[a];
+                    }
+                    if (inside && after[(static_cast<std::size_t>(at[2]) * geom.shape[1] + at[1]) * geom.shape[0] + at[0]] != code) {
+                        const std::int32_t near[3]{(*rep)[0], (*rep)[1], (*rep)[2]};
+                        std::int32_t found[3];
+                        if (keptVoxelNear(before.data(), after.data(), geom, code, near, found)) {
+                            jumpTo[id] = {found[0], found[1], found[2]};
+                            jumpLost.erase(id);
+                        } else {
+                            jumpLost.insert(id);
+                        }
+                    }
+                }
+                if (!exact) {
+                    kept[id] = kept[id] || holds(after.data(), voxels, code);
+                }
+            }
+            if (change.gained && !listed && wasThere.count(id) == 0 && holds(before.data(), voxels, code)) {
+                wasThere.insert(id);
+            }
+            changes[id].add(change);
+        }
+    }
+    if (changes.empty()) {
+        return;
+    }
+    /* A row for an object the list does not have: with a list, anything not in it is new to
+     * it. With none, only what this edit made from nothing — an object the dataset already
+     * has would otherwise be listed with only the part that was painted. */
+    std::vector<std::uint64_t> created;
+    applyChanges(changes, 1, [&](const std::uint64_t id){ return listed || wasThere.count(id) == 0; }, &created);
+
+    /* Jump targets the edit took, where the block that held one kept none of the object —
+     * a whole block painted over, say. In order: the nearest voxel the edit left alone in
+     * the other blocks it changed, a voxel it gained, a voxel in a resident block it did not
+     * change. An object with nothing left keeps its old one; its row says it is erased. */
+    std::unordered_map<std::uint64_t, std::array<std::int32_t, 3>> stillLost;
+    for (const auto id : jumpLost) {
+        if (jumpTo.count(id) != 0) {
+            continue;
+        }
+        if (const auto row = scanRowOf(id); row && recs[*row].voxels != 0) {
+            stillLost[id] = {recs[*row].rep[0], recs[*row].rep[1], recs[*row].rep[2]};
+        } else if (const auto e = extraOf(id); e && extras[*e].voxels != 0) {
+            stillLost[id] = {extras[*e].rep[0], extras[*e].rep[1], extras[*e].rep[2]};
+        }
+    }
+    const auto nmDistance2 = [geom = geometryOf({0, 0, 0})](const std::int32_t (& p)[3], const std::array<std::int32_t, 3> & q) {
+        double d2 = 0;
+        for (int a = 0; a < 3; ++a) {
+            const auto d = static_cast<double>(p[a] - q[a]) * geom.nmPerVoxel[a] / std::max(1, geom.step[a]);
+            d2 += d * d;
+        }
+        return d2;
+    };
+    if (!stillLost.empty() && step.cubes.size() > 1) {
+        std::unordered_map<std::uint64_t, double> best;
+        for (const auto & [cube, packed] : step.cubes) {
+            if (!readBlock(cube, packed)) {
+                continue;
+            }
+            const auto geom = geometryOf(cube);
+            for (const auto & [id, rep] : stillLost) {
+                const std::int32_t near[3]{rep[0], rep[1], rep[2]};
+                std::int32_t found[3];
+                if (keptVoxelNear(before.data(), after.data(), geom, segcode::encode(id), near, found)) {
+                    const auto d2 = nmDistance2(found, rep);
+                    if (const auto b = best.find(id); b == std::end(best) || d2 < b->second) {
+                        best[id] = d2;
+                        jumpTo[id] = {found[0], found[1], found[2]};
+                    }
+                }
+            }
+        }
+    }
+    for (auto it = std::begin(stillLost); it != std::end(stillLost);) {
+        const auto id = it->first;
+        if (jumpTo.count(id) == 0 && changes[id].gained) {
+            jumpTo[id] = {changes[id].gainRep[0], changes[id].gainRep[1], changes[id].gainRep[2]};
+        }
+        it = jumpTo.count(id) != 0 ? stillLost.erase(it) : std::next(it);
+    }
+    for (const auto & [id, rep] : stillLost) {
+        // resident blocks in its box the edit did not change, the nearest first
+        const auto row = scanRowOf(id);
+        const auto & r = row ? recs[*row] : extras[*extraOf(id)];
+        const auto first = level.global2cube({r.bboxMin[0], r.bboxMin[1], r.bboxMin[2]});
+        const auto last = level.global2cube({r.bboxMax[0], r.bboxMax[1], r.bboxMax[2]});
+        const auto from = level.global2cube({rep[0], rep[1], rep[2]});
+        std::vector<std::pair<std::int64_t, CoordOfCube>> candidates;
+        for (int z = first.z; z <= last.z && candidates.size() < 4096; ++z)
+        for (int y = first.y; y <= last.y && candidates.size() < 4096; ++y)
+        for (int x = first.x; x <= last.x && candidates.size() < 4096; ++x) {
+            const CoordOfCube cube{x, y, z};
+            if (step.cubes.count(cube) == 0) {
+                const std::int64_t dx = x - from.x, dy = y - from.y, dz = z - from.z;
+                candidates.emplace_back(dx * dx + dy * dy + dz * dz, cube);
+            }
+        }
+        std::stable_sort(std::begin(candidates), std::end(candidates), [](const auto & l, const auto & r){ return l.first < r.first; });
+        for (const auto & [distance, cube] : candidates) {
+            static_cast<void>(distance);
+            if (!copyResidentCube(layerId, step.magIndex, cube, after.data(), bytes)) {
+                continue;
+            }
+            const std::int32_t near[3]{rep[0], rep[1], rep[2]};
+            std::int32_t found[3];
+            if (keptVoxelNear(after.data(), after.data(), geometryOf(cube), segcode::encode(id), near, found)) {
+                jumpTo[id] = {found[0], found[1], found[2]};
+                break;
+            }
+        }
+    }
+    std::size_t lo = recs.size(), hi = 0;
+    for (const auto & [id, keptAny] : kept) {
+        if (const auto row = scanRowOf(id); row && !scanOwnsRows()) {
+            auto & a = adjusted.at(id);
+            a.keptSome = keptAny;
+            recs[*row] = presented(a);
+            lo = std::min(lo, *row);
+            hi = std::max(hi, *row);
+        }
+    }
+    std::unordered_map<std::uint64_t, std::pair<ChangesSide::Target, ChangesSide::Target>> moved;
+    bool extrasMoved = false;
+    for (const auto & [id, at] : jumpTo) {
+        if (const auto row = scanRowOf(id)) {
+            moved[id] = {{recs[*row].rep[0], recs[*row].rep[1], recs[*row].rep[2]}, at};
+        } else if (const auto e = extraOf(id)) {
+            moved[id] = {{extras[*e].rep[0], extras[*e].rep[1], extras[*e].rep[2]}, at};
+        }
+        if (const auto row = scanRowOf(id); row && !scanOwnsRows()) {
+            auto & a = adjusted.at(id);
+            a.jumpSet = true;
+            std::copy(std::begin(at), std::end(at), a.jump);
+            recs[*row] = presented(a);
+            lo = std::min(lo, *row);
+            hi = std::max(hi, *row);
+        }
+        if (const auto e = extraOf(id)) {
+            std::copy(std::begin(at), std::end(at), extras[*e].rep);
+            extrasMoved = true;
+        }
+    }
+    if (lo <= hi) {
+        emit recordsRevised(lo, hi);
+    }
+    if (extrasMoved) {
+        attachExtras();
+    }
+
+    auto side = std::make_shared<ChangesSide>();
+    side->changes = std::move(changes);
+    side->created = std::move(created);
+    side->moved = std::move(moved);
+    for (const auto & [id, change] : side->changes) {
+        if (change.gained) {
+            setFlag(id, Flag::Painted, true);
+        }
+        if (change.lost) {
+            setFlag(id, Flag::Overwritten, true);
+        }
+    }
+    UndoStack::singleton().addPendingSide(side);
+    if (unreadable != 0) {
+        qWarning() << "object inventory:" << unreadable << "block(s) of" << step.description << "could not be compared; their rows may be off";
+    }
+    if (clock.elapsed() > 50) {
+        qDebug() << "object inventory:" << step.description << "—" << step.cubes.size() << "block(s) compared in" << clock.elapsed() << "ms";
+    }
 }
 
 std::uint64_t Inventory::highestId() const {
