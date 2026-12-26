@@ -590,7 +590,7 @@ struct Group {
 };
 
 struct Tally {
-    std::size_t objects{0}, pieces{0}, single{0}, offObject{0}, alreadySplit{0}, failedPieces{0};
+    std::size_t objects{0}, pieces{0}, single{0}, offObject{0}, alreadySplit{0}, failedPieces{0}, seedsMoved{0}, slivers{0};
     std::vector<QString> refused;
     std::uint64_t firstId{0}, lastId{0};
     bool binned{false};
@@ -781,7 +781,7 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
                 side->captureTree(t.treeId);
             }
             QVariantHash all = changes;
-            for (const auto & key : {skelwsprop::Status, skelwsprop::Object, skelwsprop::Piece, skelwsprop::Run, skelwsprop::Tag, skelwsprop::Nodes, skelwsprop::Note}) {
+            for (const auto & key : {skelwsprop::Status, skelwsprop::Object, skelwsprop::Piece, skelwsprop::Run, skelwsprop::Tag, skelwsprop::Nodes, skelwsprop::Note, skelwsprop::Seed}) {
                 if (!all.contains(key)) {
                     all.insert(key, QVariant{});
                 }
@@ -1211,13 +1211,24 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         for (const auto & [node, piece] : movedNodes) {
             setFragment(*node, piece);
         }
+        const auto listed = [](const std::vector<skelws::Label> & labels, const std::size_t k){
+            return std::find(std::begin(labels), std::end(labels), static_cast<skelws::Label>(k)) != std::end(labels);
+        };
         for (std::size_t k = 0; k < g.trees.size(); ++k) {
             auto & t = *g.trees[k];
             const auto piece = k + 1 < newId.size() ? newId[k + 1] : 0;
             if (piece != 0) {
-                setStatus(t, {{skelwsprop::Status, skelwsprop::Done}, {skelwsprop::Object, QString::number(t.label)},
-                              {skelwsprop::Piece, QString::number(piece)}, {skelwsprop::Run, run},
-                              {skelwsprop::Tag, request.tag}, {skelwsprop::Nodes, t.hash}}, nullptr);
+                QVariantHash status{{skelwsprop::Status, skelwsprop::Done}, {skelwsprop::Object, QString::number(t.label)},
+                                    {skelwsprop::Piece, QString::number(piece)}, {skelwsprop::Run, run},
+                                    {skelwsprop::Tag, request.tag}, {skelwsprop::Nodes, t.hash}};
+                if (listed(result.islands, k + 1)) {
+                    status.insert(skelwsprop::Seed, skelwsprop::SeedSliver);
+                    ++tally.slivers;
+                } else if (listed(result.moved, k + 1)) {
+                    status.insert(skelwsprop::Seed, skelwsprop::SeedMoved);
+                    ++tally.seedsMoved;
+                }
+                setStatus(t, status, nullptr);
             } else {
                 ++tally.failedPieces;
                 setStatus(t, {{skelwsprop::Status, skelwsprop::Failed}, {skelwsprop::Object, QString::number(t.label)},
@@ -1274,6 +1285,14 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
     }
     if (tally.failedPieces != 0) {
         parts << QObject::tr("%n tree(s) got no piece: a later tree's seed covered theirs.", "", static_cast<int>(tally.failedPieces));
+    }
+    if (tally.seedsMoved != 0) {
+        parts << QObject::tr("%n tree(s) at the edge of their part would have got only a sliver round their seed, so their seeds were "
+                             "moved to its middle and the cut to the next narrowest neck.", "", static_cast<int>(tally.seedsMoved));
+    }
+    if (tally.slivers != 0) {
+        parts << QObject::tr("%n tree(s) still got only a sliver round their seed, with no neck between them and another tree's part "
+                             "to cut at instead; their Watershed column says “only a sliver”.", "", static_cast<int>(tally.slivers));
     }
     if (tally.single != 0) {
         parts << QObject::tr("%n tree(s) alone on their object.", "", static_cast<int>(tally.single));

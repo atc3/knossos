@@ -59,6 +59,11 @@
  *
  * tests/skeletonwatershed_test.cpp checks it voxel for voxel against the Python function.
  *
+ * One addition the offline script does not have: a piece that comes out as a sliver round a
+ * seed drawn near the edge of its part is rejected, and the object is flooded again with that
+ * seed extended uphill, so the cut moves to the next narrowest neck (see reseedIslands()). An
+ * object where that does not happen comes out exactly as offline.
+ *
  * Deliberately free of Qt and of any KNOSSOS type, like morphology.h and
  * distancetransform.h: segmentation/skeletonwatershedrun.cpp decides what to split and
  * reads and writes the volume. */
@@ -72,6 +77,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -206,9 +213,10 @@ inline std::vector<Voxel> treeVoxels(const Tree & tree, const Voxel & origin = {
  * The dilation runs in a box around each tree, grown by `iterations`, rather than over the
  * grid, so a hundred trees cost a hundred small boxes and not a hundred passes over the
  * object. Line voxels outside the grid are dropped first, as the offline script clips them
- * to its box. */
-template <typename IsObject>
-void drawSeeds(const Grid & grid, const IsObject & isObject, const std::vector<Tree> & trees, const int iterations, const Voxel & origin, std::vector<Label> & markers) {
+ * to its box. `markers` is anything indexed by grid index: the labels themselves, or a map
+ * that keeps only the seed voxels. */
+template <typename IsObject, typename Markers>
+void drawSeeds(const Grid & grid, const IsObject & isObject, const std::vector<Tree> & trees, const int iterations, const Voxel & origin, Markers & markers) {
     for (std::size_t k = 0; k < trees.size() && k < MAX_TREES; ++k) {
         auto line = treeVoxels(trees[k], origin);
         line.erase(std::remove_if(std::begin(line), std::end(line), [&](const Voxel & v){
@@ -438,12 +446,406 @@ inline std::vector<std::size_t> oneSidedLines(const Grid & grid, const std::vect
     return cut;
 }
 
+/* ## Islands: a seed on the slope of its part
+ *
+ * The flood starts each seed at its own depth. A seed drawn near the edge of the part of the
+ * object it stands for, in a corner say, is shallow. Another tree's flood starts deeper,
+ * climbs through the neck between the two parts, and takes the middle of this one before
+ * this seed floods at all. What is left of its piece is the seed itself, a few voxels across,
+ * with the cut wrapped round it: the narrowest "neck" between the two trees was the seed's
+ * own shallowness. Placing the node nearer the middle of its part fixes that, and so does
+ * this. Such a piece is rejected, its seed is extended uphill, by steepest ascent on the
+ * depth, to the top of its part, and the object is flooded again. The cut then lies at the
+ * next narrowest neck.
+ *
+ * A piece is a candidate when it is not much bigger than its seed (at most ISLAND_SEED_FACTOR
+ * times it, or ISLAND_MIN_VOXELS) and a voxel next to it, of another piece, is deeper than
+ * any of its own: the seed stands on a slope whose top went to another tree. A seed on the
+ * top of a small part of its own is not on a slope, and is left alone however small. From
+ * that voxel it climbs, if the top it reaches is at least ISLAND_RISE voxels deeper than the
+ * piece, and the object is flooded again.
+ *
+ * Whether it was a sliver is then judged by what the climb won: it is kept only if the piece
+ * at least doubles (ISLAND_GROWTH). That is what tells a seed near the surface of a thicker
+ * part, which gets the whole part once it stands on its top, from a tree drawn along a thin
+ * stretch between two thicker ones, whose piece is narrow because it lies in a narrow place,
+ * which is what the cut is for: a climb from there only moves the cut a little way along.
+ *
+ * A climb is refused where it would only take another tree's part instead: where it runs into
+ * another tree's seed, or ends on the top that another tree's seed climbs to, or on a top as
+ * deep as that of the tree whose piece it is in (ISLAND_BODY) with no neck between the two
+ * (nowhere shallower than ISLAND_NECK of the shallower top). That last is a second top of
+ * the same body, as a large irregular object has: a seed on a bump on its side would take
+ * half of it, cut along the dip between its tops, which is no neck. Then there is no neck
+ * between the two trees for the cut to move to, and the sliver stays. A climb is undone the
+ * same way when it turns another tree's piece into a candidate. A sliver left is reported when
+ * it is tiny (as small as ISLAND_SEED_FACTOR single-node seeds) and its climb had reached at
+ * least twice its depth (ISLAND_SURE, on the squared depth), as from a corner of a cell to its
+ * middle: a shallower one, or a bigger piece, can be a narrow piece in a narrow place.
+ *
+ * The offline script has none of this. An object where no climb is kept comes out exactly as
+ * offline, and Params::rejectIslands = false always gives the offline result. */
+constexpr std::size_t ISLAND_SEED_FACTOR = 8;
+constexpr std::size_t ISLAND_MIN_VOXELS = 64;
+constexpr float ISLAND_RISE = 1;            // voxels of depth: how much deeper the climb's top must be
+constexpr float ISLAND_SURE = 4;            // squared depth: twice as deep, so a sliver left is reported
+constexpr std::size_t ISLAND_GROWTH = 2;
+constexpr float ISLAND_BODY = 0.85f;        // a top this deep relative to the owner's, in depth, may be the owner's body
+constexpr float ISLAND_NECK = 0.9f;         // and is, unless a neck below this fraction of the shallower top parts them
+constexpr int ISLAND_ROUNDS = 4;            // floods after the first, at most
+constexpr std::size_t ISLAND_STARTS = 16;   // uphill neighbours an island's climb may start from
+constexpr std::size_t PLATEAU_MAX = 1 << 16;
+constexpr std::size_t NO_VOXEL = std::numeric_limits<std::size_t>::max();
+
+// The seed voxels as drawn: grid index → label.
+using SeedMap = std::unordered_map<std::size_t, Label>;
+
+/* Steepest ascent on the depth: from `from` to the deepest of its 26 neighbours on the object
+ * (the first in neighbourOffsets() order among equals), for as long as that is deeper. Ends on
+ * a voxel no neighbour is deeper than. `level` is the negated squared depth, as for flood(). */
+inline std::vector<std::size_t> ascend(const std::size_t from, const std::vector<float> & level, const std::vector<Label> & labels,
+                                       const std::vector<std::ptrdiff_t> & offsets) {
+    std::vector<std::size_t> path{from};
+    auto at = from;
+    while (true) {
+        auto best = at;
+        for (const auto offset : offsets) {
+            const auto n = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(at) + offset);
+            if (labels[n] != OUTSIDE && level[n] < level[best]) {
+                best = n;
+            }
+        }
+        if (best == at) {
+            return path;
+        }
+        path.push_back(best);
+        at = best;
+    }
+}
+
+/* Adds to `out` the voxels of the object exactly as deep as `top` and joined to it through
+ * such voxels: where two ascents to the same flat top may stop, on different voxels of it. */
+inline void plateau(const std::size_t top, const std::vector<float> & level, const std::vector<Label> & labels,
+                    const std::vector<std::ptrdiff_t> & offsets, std::unordered_set<std::size_t> & out) {
+    if (!out.insert(top).second) {
+        return;// already there, and so is the rest of it
+    }
+    std::vector<std::size_t> todo{top};
+    std::size_t added = 1;
+    while (!todo.empty() && added < PLATEAU_MAX) {
+        const auto at = todo.back();
+        todo.pop_back();
+        for (const auto offset : offsets) {
+            const auto n = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(at) + offset);
+            if (labels[n] != OUTSIDE && level[n] == level[top] && out.insert(n).second) {
+                todo.push_back(n);
+                ++added;
+            }
+        }
+    }
+}
+
+/* Whether `to` can be reached from `from` through voxels of the object at least `floor` deep
+ * (squared): whether no neck that narrow parts them. `seen` is all zero, and left so. */
+inline bool joinedAbove(const std::size_t from, const std::size_t to, const float floor, const std::vector<float> & level,
+                        const std::vector<Label> & labels, const std::vector<std::ptrdiff_t> & offsets, std::vector<char> & seen) {
+    std::vector<std::size_t> todo{from}, touched{from};
+    seen[from] = 1;
+    bool found = from == to;
+    while (!todo.empty() && !found) {
+        const auto at = todo.back();
+        todo.pop_back();
+        for (const auto offset : offsets) {
+            const auto n = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(at) + offset);
+            if (seen[n] == 0 && labels[n] != OUTSIDE && -level[n] >= floor) {
+                seen[n] = 1;
+                touched.push_back(n);
+                todo.push_back(n);
+                found = found || n == to;
+            }
+        }
+    }
+    for (const auto i : touched) {
+        seen[i] = 0;
+    }
+    return found;
+}
+
+struct Candidate {
+    Label piece;
+    float top;                      // the level of its deepest voxel
+    std::vector<std::size_t> uphill;// its neighbours in other pieces deeper than all of it, deepest first
+};
+
+// The candidate islands among the pieces of a flood; `sizes` and `seedSizes` per label.
+inline std::vector<Candidate> findCandidates(const std::vector<float> & level, const std::vector<Label> & labels, const std::vector<std::size_t> & sizes,
+                                             const std::vector<std::size_t> & seedSizes, const std::vector<std::ptrdiff_t> & offsets) {
+    const auto count = sizes.size() - 1;
+    std::vector<char> small(count + 1, 0);
+    bool any = false;
+    for (std::size_t k = 1; k <= count; ++k) {
+        small[k] = seedSizes[k] != 0 && sizes[k] != 0 && sizes[k] <= std::max(ISLAND_SEED_FACTOR * seedSizes[k], ISLAND_MIN_VOXELS);
+        any = any || small[k] != 0;
+    }
+    if (!any) {
+        return {};
+    }
+    std::vector<float> top(count + 1, std::numeric_limits<float>::infinity());
+    for (std::size_t i = 0; i < labels.size(); ++i) {
+        const auto k = labels[i];
+        if (k != 0 && k != OUTSIDE && small[k] != 0) {
+            top[k] = std::min(top[k], level[i]);
+        }
+    }
+    std::vector<std::vector<std::size_t>> uphill(count + 1);
+    for (std::size_t i = 0; i < labels.size(); ++i) {
+        const auto k = labels[i];
+        if (k == 0 || k == OUTSIDE || small[k] == 0) {
+            continue;
+        }
+        for (const auto offset : offsets) {
+            const auto n = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(i) + offset);
+            const auto j = labels[n];
+            if (j != 0 && j != OUTSIDE && j != k && level[n] < top[k]) {
+                uphill[k].push_back(n);
+            }
+        }
+    }
+    std::vector<Candidate> out;
+    for (std::size_t k = 1; k <= count; ++k) {
+        auto & u = uphill[k];
+        if (u.empty()) {
+            continue;
+        }
+        std::sort(std::begin(u), std::end(u), [&](const std::size_t a, const std::size_t b){
+            return level[a] != level[b] ? level[a] < level[b] : a < b;
+        });
+        u.erase(std::unique(std::begin(u), std::end(u)), std::end(u));
+        out.push_back({static_cast<Label>(k), top[k], std::move(u)});
+    }
+    return out;
+}
+
+struct IslandClimb {
+    std::vector<std::size_t> path;// empty when it does not rise ISLAND_RISE
+    bool sure{false};             // rises to ISLAND_SURE times the squared depth
+};
+
+// the climb from `c`'s uphill start `s`
+inline IslandClimb islandClimb(const Candidate & c, const std::size_t s, const std::vector<float> & level, const std::vector<Label> & labels,
+                               const std::vector<std::ptrdiff_t> & offsets) {
+    IslandClimb out{ascend(c.uphill[s], level, labels, offsets)};
+    const auto end = -level[out.path.back()], top = -c.top;// squared depths
+    if (!(std::sqrt(end) >= std::sqrt(top) + ISLAND_RISE)) {
+        out.path.clear();
+    }
+    out.sure = !out.path.empty() && end >= ISLAND_SURE * top;
+    return out;
+}
+
+struct IslandOutcome {
+    std::vector<Label> moved;  // trees whose seeds were extended uphill, and kept so
+    std::vector<Label> islands;// slivers left, sure ones only: no other neck to move the cut to
+};
+
+/* After the first flood: finds the islands, extends their seeds uphill, floods again, for at
+ * most ISLAND_ROUNDS rounds. `labels` holds the flood and is flooded again in place, `sizes`
+ * is recounted with it, and `seeds` are the seeds the first flood started from. Returns false
+ * if `cancel` was raised. */
+inline bool reseedIslands(const Grid & grid, const std::vector<float> & level, std::vector<Label> & labels, const SeedMap & seeds,
+                          const int iterations, std::vector<std::size_t> & sizes, IslandOutcome & outcome, const std::atomic<bool> * cancel) {
+    const auto count = sizes.size() - 1;
+    const auto offsets = neighbourOffsets(grid);
+    std::vector<std::size_t> seedSizes(count + 1, 0);
+    std::vector<std::size_t> deepest(count + 1, NO_VOXEL);// each tree's deepest marker voxel
+    for (const auto & [i, k] : seeds) {
+        ++seedSizes[k];
+        const auto d = deepest[k];
+        if (d == NO_VOXEL || level[i] < level[d] || (level[i] == level[d] && i < d)) {
+            deepest[k] = i;
+        }
+    }
+    auto found = findCandidates(level, labels, sizes, seedSizes, offsets);
+    if (found.empty()) {
+        return true;
+    }
+    const auto firstSizes = sizes;
+    SeedMap owner = seeds;                              // every marker voxel: the seeds and the climbs
+    std::vector<std::vector<std::size_t>> added(count + 1);// per tree, the voxels its climbs added
+    std::vector<char> sure(count + 1, 0);               // has climbed, or would have, to twice its depth
+    std::vector<char> seen(labels.size(), 0);           // for joinedAbove()
+    std::vector<char> gaveUp(count + 1, 0);
+    const auto refloodFromMarkers = [&](){
+        for (auto & l : labels) {
+            l = l == OUTSIDE ? OUTSIDE : 0;
+        }
+        for (const auto & [i, k] : owner) {
+            labels[i] = k;
+        }
+        if (!flood(grid, level, labels, cancel)) {
+            return false;
+        }
+        std::fill(std::begin(sizes), std::end(sizes), 0);
+        for (const auto l : labels) {
+            if (l != 0 && l != OUTSIDE) {
+                ++sizes[l];
+            }
+        }
+        return true;
+    };
+    const auto takeBack = [&](const Label k, const std::size_t from, const std::size_t deepestBefore){
+        auto & a = added[k];
+        for (auto j = from; j < a.size(); ++j) {
+            owner.erase(a[j]);
+        }
+        a.resize(from);
+        deepest[k] = deepestBefore;
+        gaveUp[k] = 1;
+    };
+    const auto originalDeepest = deepest;
+    for (int round = 0; round < ISLAND_ROUNDS && !found.empty(); ++round) {
+        std::vector<char> candidate(count + 1, 0);
+        for (const auto & f : found) {
+            candidate[f.piece] = 1;
+        }
+        // the tops the trees stand on or climb to; the other trees' are not to be taken from them
+        std::vector<std::size_t> tops(count + 1, NO_VOXEL);
+        std::unordered_set<std::size_t> taken;
+        for (std::size_t k = 1; k <= count; ++k) {
+            if (deepest[k] != NO_VOXEL) {
+                tops[k] = ascend(deepest[k], level, labels, offsets).back();
+                if (candidate[k] == 0) {
+                    plateau(tops[k], level, labels, offsets, taken);
+                }
+            }
+        }
+        // a second top of the body of the tree whose piece it is in
+        const auto ownersBody = [&](const std::size_t q, const Label k){
+            const auto j = labels[q];
+            if (j == 0 || j == OUTSIDE || j == k || tops[j] == NO_VOXEL) {
+                return false;
+            }
+            const auto dq = std::sqrt(-level[q]), dj = std::sqrt(-level[tops[j]]);
+            if (dq < ISLAND_BODY * dj) {
+                return false;// a smaller part, hanging off the body
+            }
+            const auto neck = ISLAND_NECK * std::min(dq, dj);
+            return joinedAbove(q, tops[j], neck * neck, level, labels, offsets, seen);
+        };
+        struct Climb {
+            Label tree;
+            std::size_t addedBefore;
+            std::size_t deepestBefore;
+        };
+        std::vector<Climb> climbs;
+        for (const auto & f : found) {
+            const auto k = f.piece;
+            if (gaveUp[k] != 0) {
+                continue;
+            }
+            bool climbed = false;
+            for (std::size_t s = 0; s < f.uphill.size() && s < ISLAND_STARTS && !climbed; ++s) {
+                const auto climb = islandClimb(f, s, level, labels, offsets);
+                const auto & path = climb.path;
+                if (path.empty()) {
+                    continue;
+                }
+                sure[k] = sure[k] != 0 || climb.sure;
+                const bool intoAnother = std::any_of(std::begin(path), std::end(path), [&](const std::size_t v){
+                    const auto o = owner.find(v);
+                    return o != std::end(owner) && o->second != k;
+                });
+                if (intoAnother || taken.count(path.back()) != 0 || ownersBody(path.back(), k)) {
+                    continue;
+                }
+                plateau(path.back(), level, labels, offsets, taken);
+                climbs.push_back({k, added[k].size(), deepest[k]});
+                for (const auto v : path) {
+                    if (owner.emplace(v, k).second) {
+                        added[k].push_back(v);
+                    }
+                }
+                deepest[k] = path.back();// deeper than all of the piece, so than its seed
+                climbed = true;
+            }
+            gaveUp[k] = climbed ? 0 : 1;
+        }
+        if (climbs.empty()) {
+            break;
+        }
+        if (!refloodFromMarkers()) {
+            return false;
+        }
+        auto next = findCandidates(level, labels, sizes, seedSizes, offsets);
+        // a tree that was no candidate and is now one: the climb that took its part goes back
+        std::vector<Label> culprits;
+        for (const auto & n : next) {
+            if (candidate[n.piece] != 0) {
+                continue;
+            }
+            bool rises = false;
+            for (std::size_t s = 0; s < n.uphill.size() && s < ISLAND_STARTS && !rises; ++s) {
+                rises = !islandClimb(n, s, level, labels, offsets).path.empty();
+            }
+            if (!rises) {
+                continue;
+            }
+            const auto culprit = labels[n.uphill.front()];
+            const bool climbedNow = std::any_of(std::begin(climbs), std::end(climbs), [&](const Climb & c){ return c.tree == culprit; });
+            for (const auto & c : climbs) {
+                if (!climbedNow || c.tree == culprit) {
+                    culprits.push_back(c.tree);
+                }
+            }
+        }
+        if (!culprits.empty()) {
+            for (const auto & c : climbs) {
+                if (std::find(std::begin(culprits), std::end(culprits), c.tree) != std::end(culprits)) {
+                    takeBack(c.tree, c.addedBefore, c.deepestBefore);
+                }
+            }
+            if (!refloodFromMarkers()) {
+                return false;
+            }
+            next = findCandidates(level, labels, sizes, seedSizes, offsets);
+        }
+        found = std::move(next);
+    }
+    // a climb that did not at least double its piece moved the cut for little: undone
+    bool undone = false;
+    for (std::size_t k = 1; k <= count; ++k) {
+        if (!added[k].empty() && sizes[k] < ISLAND_GROWTH * firstSizes[k]) {
+            takeBack(static_cast<Label>(k), 0, originalDeepest[k]);
+            undone = true;
+        }
+    }
+    if (undone && !refloodFromMarkers()) {
+        return false;
+    }
+    for (std::size_t k = 1; k <= count; ++k) {
+        if (!added[k].empty()) {
+            outcome.moved.push_back(static_cast<Label>(k));
+        }
+    }
+    // the slivers left, where it is sure they are
+    const auto node = static_cast<std::size_t>(2 * std::max(0, iterations) + 1);// a single node's seed is a cube this wide
+    const auto tiny = std::max(ISLAND_MIN_VOXELS, ISLAND_SEED_FACTOR * node * node * node);
+    for (const auto & f : findCandidates(level, labels, sizes, seedSizes, offsets)) {
+        if (sure[f.piece] != 0 && added[f.piece].empty() && sizes[f.piece] <= tiny) {
+            outcome.islands.push_back(f.piece);
+        }
+    }
+    return true;
+}
+
 struct Params {
     int iterations{1};                  // seed dilation, as --marker-iters
     double spacing[3]{1, 1, 1};         // nanometres per voxel, x y z
     /* Where the offline script's box starts, in grid coordinates (it may lie outside the
      * grid). The skeleton lines are drawn relative to it; see treeVoxels(). */
     Voxel lineOrigin{0, 0, 0};
+    // extend the seed of a piece that comes out as an island, and flood again: see reseedIslands()
+    bool rejectIslands{true};
 };
 
 struct Result {
@@ -455,13 +857,18 @@ struct Result {
     std::size_t cut{0};
     std::size_t unreached{0};
     std::size_t objectVoxels{0};
+    /* Pieces (by label) whose seeds were extended uphill because they came out as slivers,
+     * and the slivers left, with no other neck to cut at: see reseedIslands(). */
+    std::vector<Label> moved;
+    std::vector<Label> islands;
     bool cancelled{false};
 };
 
 /* Takes the grid by value and lets go of its state as soon as the labels hold it, so the
  * peak is the labels, the depth and the flood's heap: 6 bytes a voxel and the heap, where
  * keeping the state too would make it 7. A caller with no further use for the grid moves it
- * in. */
+ * in. An object with a sliver to check adds a byte a voxel for reseedIslands(), and floods
+ * again, a few times at most. */
 inline Result split(Grid grid, const std::vector<Tree> & trees, const Params & params, const std::atomic<bool> * cancel = nullptr) {
     Result result;
     auto & labels = result.labels;
@@ -472,7 +879,18 @@ inline Result split(Grid grid, const std::vector<Tree> & trees, const Params & p
         result.objectVoxels += s == Object;
     }
     std::vector<std::uint8_t>{}.swap(grid.state);
-    drawSeeds(grid, [&](const std::size_t i){ return labels[i] < BACKGROUND; }, trees, params.iterations, params.lineOrigin, labels);
+    const auto isObject = [&](const std::size_t i){ return labels[i] < BACKGROUND; };
+    SeedMap seeds;// kept only to flood again from, should there be an island
+    if (params.rejectIslands) {
+        drawSeeds(grid, isObject, trees, params.iterations, params.lineOrigin, seeds);
+        for (const auto & [i, k] : seeds) {
+            labels[i] = k;
+        }
+    } else {
+        drawSeeds(grid, isObject, trees, params.iterations, params.lineOrigin, labels);
+    }
+    const auto count = std::min(trees.size(), MAX_TREES);
+    std::vector<std::size_t> sizes(count + 1, 0);
     {
         auto level = squaredDepth(grid, labels, params.spacing);
         for (auto & v : level) {
@@ -482,15 +900,24 @@ inline Result split(Grid grid, const std::vector<Tree> & trees, const Params & p
             result.cancelled = true;
             return result;
         }
-    }
-    const auto count = std::min(trees.size(), MAX_TREES);
-    std::vector<std::size_t> sizes(count + 1, 0);
-    for (const auto label : labels) {
-        if (label == 0) {
-            ++result.unreached;
-        } else if (label != OUTSIDE) {
-            ++sizes[label];
+        for (const auto label : labels) {
+            if (label != 0 && label != OUTSIDE) {
+                ++sizes[label];
+            }
         }
+        if (params.rejectIslands) {
+            IslandOutcome outcome;
+            if (!reseedIslands(grid, level, labels, seeds, params.iterations, sizes, outcome, cancel)) {
+                result.cancelled = true;
+                return result;
+            }
+            result.moved = std::move(outcome.moved);
+            result.islands = std::move(outcome.islands);
+        }
+    }
+    // a climb only adds markers inside pieces, so the parts no seed reaches are the same
+    for (const auto label : labels) {
+        result.unreached += label == 0;
     }
     const auto cut = oneSidedLines(grid, labels, sizes);
     for (auto & label : labels) {
