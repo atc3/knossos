@@ -875,13 +875,19 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
             treesOnThem += g.trees.size();
         }
     }
-    /* New ids go above every id in the objects' regions and in the inventory. Only a complete
-     * list makes that every id in the dataset: without one, an object elsewhere may already
-     * have one of them, and the two would then act as one. */
-    const bool idsSafe = objinv::Inventory::singleton().complete() && !objinv::Inventory::singleton().records().empty();
-    const auto idsWarning = QObject::tr("The object inventory has no complete list of this dataset's objects, so the new ids are only known "
-                                        "to be unused around the objects split; one may already belong to an object elsewhere. "
-                                        "Scan the inventory first to rule that out.");
+    /* New ids go above every id in the objects' regions and in the inventory. Only a list of
+     * every id makes that every id in the dataset: without one, an object elsewhere may
+     * already have one of them, and the two would then act as one. A complete coarse list is
+     * not one (see listsEveryId), though it used to count as one. */
+    const auto & listed = objinv::Inventory::singleton();
+    const bool idsSafe = listed.listsEveryId();
+    const auto idsWarning = listed.complete() && !listed.records().empty() && listed.scanMag() > 1
+            ? QObject::tr("The object inventory's list is a %1× scan, which misses small objects, so the new ids are only known "
+                          "to be unused around the objects split and in the list; one may already belong to a small object "
+                          "elsewhere. Scan the inventory at 1× first to rule that out.").arg(listed.scanMag())
+            : QObject::tr("The object inventory has no complete list of this dataset's objects, so the new ids are only known "
+                          "to be unused around the objects split; one may already belong to an object elsewhere. "
+                          "Scan the inventory first to rule that out.");
     if (request.all) {
         if (toSplit == 0) {
             report.message = QObject::tr("Watershed all: nothing to split. %1 tree(s) already split and not changed since, %2 alone on their object, %3 not on an object.")
