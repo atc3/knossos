@@ -185,7 +185,7 @@ public:
     // The visited set travels with the annotation, keyed by id so a rescan does not lose it.
     // what has been done to each object; travels with the annotation
     QByteArray stateJson() const;
-    void importStateJson(const QByteArray &);
+    void importStateJson(const QByteArray &, bool merge = false);
 
 signals:
     void message(const QString &);

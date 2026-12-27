@@ -2157,20 +2157,29 @@ QByteArray Inventory::stateJson() const {
     return QJsonDocument{root}.toJson(QJsonDocument::Compact);
 }
 
-void Inventory::importStateJson(const QByteArray & json) {
+/* `merge`: a file merged into the open annotation, with one of the Keep choices. What it
+ * records is added to what is here. Replacing it, as a plain open does, threw away every
+ * mark made in the open annotation — the unsaved ones since its last save, and the saved
+ * ones too — for the file's. Flags are a record of work, so either side's count; a tag or an
+ * added row the open annotation already has for an id stays as it is. */
+void Inventory::importStateJson(const QByteArray & json, const bool merge) {
     const auto document = QJsonDocument::fromJson(json);
     if (!document.isObject()) {
         return;
     }
+    if (!merge) {
+        flags.clear();
+        tags.clear();
+        extras.clear();
+    }
     const auto root = document.object();
-    flags.clear();
     const auto bits = root["flags"].toObject();
     for (auto it = bits.begin(); it != bits.end(); ++it) {
         bool ok = false;
         const auto soid = it.key().toULongLong(&ok);
         const auto value = static_cast<quint8>(it.value().toInt());
         if (ok && value != 0) {
-            flags[soid] = value;
+            flags[soid] |= value;
         }
     }
     // version 1 stored only the visited ids, as a list
@@ -2182,19 +2191,18 @@ void Inventory::importStateJson(const QByteArray & json) {
         }
     }
     // version 3: tags and added rows; absent before, which reads as none
-    tags.clear();
     const auto named = root["tags"].toObject();
     for (auto it = named.begin(); it != named.end(); ++it) {
         bool ok = false;
         const auto soid = it.key().toULongLong(&ok);
         const auto tag = it.value().toString();
-        if (ok && !tag.isEmpty()) {
+        if (ok && !tag.isEmpty() && tags.count(soid) == 0) {
             tags[soid] = internTag(tag);
         }
     }
-    extras.clear();
     for (const auto value : root["added"].toArray()) {
-        if (const auto r = recordFromJson(value.toObject())) {
+        const auto r = recordFromJson(value.toObject());
+        if (r && std::none_of(std::begin(extras), std::end(extras), [&](const Record & e){ return e.id == r->id; })) {
             extras.push_back(*r);
         }
     }

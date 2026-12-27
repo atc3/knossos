@@ -1369,7 +1369,7 @@ QByteArray ObjectInventoryView::stateJson() const {
     return objinv::Inventory::singleton().stateJson();
 }
 
-void ObjectInventoryView::importStateJson(const QByteArray & json) {
-    objinv::Inventory::singleton().importStateJson(json);
+void ObjectInventoryView::importStateJson(const QByteArray & json, const bool merge) {
+    objinv::Inventory::singleton().importStateJson(json, merge);
     refreshStatus();
 }
