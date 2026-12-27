@@ -57,6 +57,7 @@
 #include <QWidget>
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 class ObjectInventoryView;
@@ -75,7 +76,11 @@ public:
 
     const objinv::Record * recordAt(int row) const;
     std::size_t recordIndexAt(int row) const;
-    int rowOfRecord(std::size_t recordIndex) const;
+    int rowOfRecord(std::size_t recordIndex) const;// -1 if the filter hides it
+    /* Where a walk that was on a record the filter now hides goes on from: the first row
+     * after it, in scan order (rows.size() if none is). -1 in any other order, which has no
+     * "after" for a row it does not show, so the walk starts that order from the top. */
+    int resumeRowAfter(std::size_t recordIndex) const;
     bool visitedAt(int row) const;
     void markVisited(std::size_t recordIndex, bool);
 
@@ -90,7 +95,11 @@ public:
     std::size_t visitedCount() const;
     bool orderIsStale() const { return staleUnderOrder; }
 
-    void rebuild();
+    /* With keepOrder, a rebuild the data asked for (a row taken away by undo, say) keeps
+     * rows in the order they had, with any new ones after them, as appending does: re-sorting
+     * would renumber the list under a walk, and under Route plan it again from wherever the
+     * view is. */
+    void rebuild(bool keepOrder = false);
     /* Re-plans the route over the rows the filter shows now, from where the view is now,
      * re-filtering first so objects marked visited since the last rebuild drop out. */
     void reroute();
@@ -109,6 +118,8 @@ private:
 
     std::vector<std::uint32_t> rows;// view row -> record index; strictly increasing in natural order
     std::vector<bool> visited;
+    std::vector<std::uint64_t> previousIds;// record index -> id as of the last rebuild or append, for rebuild(true)
+    void rememberIds();
     objinv::Filter activeFilter;
     int sortColumn{Ordinal};
     Qt::SortOrder sortOrder{Qt::AscendingOrder};
@@ -193,6 +204,17 @@ private:
     void rebuildMagCombo();
     void showContextMenu(const QPoint &);
     int currentRow() const;
+    /* Puts the walk back on a record after the rows were rebuilt: its row if it is shown,
+     * else no current row and `resumeRow` where . and , go on from (resumeRowAfter). */
+    struct Anchor {
+        std::size_t record;
+        bool on;// the walk was on it, rather than about to go on from it (resumeRow)
+    };
+    std::optional<Anchor> anchor() const;
+    void anchorOn(const std::optional<Anchor> &, QAbstractItemView::ScrollHint hint);
+    int resumeRow{-1};
+    // the current row's and resumeRow's object, as (id, record index) when last set: read after the records changed
+    std::optional<std::pair<std::uint64_t, std::size_t>> currentId, resumeId;
     void prefetchAfter(int row);
     static constexpr int PREFETCH_AHEAD = 2;
     bool walkingForward{true};
