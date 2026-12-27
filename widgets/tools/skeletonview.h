@@ -35,6 +35,7 @@
 #include <QDoubleSpinBox>
 #include <QGridLayout>
 #include <QGroupBox>
+#include <QDateTime>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -148,6 +149,11 @@ class SkeletonView : public QWidget {
     QLabel watershedDilationLabel{tr("Seed dilation:")};
     QSpinBox watershedDilationSpin;
     QLabel watershedStatusLabel;
+    /* The undo step the report under the buttons is about, by when it was made and its name;
+     * when it is null there is none. Once that step is undone the report goes. */
+    QDateTime watershedReportWhen;
+    QString watershedReportStep;
+    void clearWatershedReport();
     // tree comment filter
     QHBoxLayout treeCommentLayout;
     QLineEdit treeCommentFilter;
