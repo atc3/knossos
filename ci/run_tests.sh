@@ -11,16 +11,19 @@
 #   --fixtures  skeletonwatershed_test's generated fixtures (see tests/README.md). Without
 #               them it runs only the checks that need none.
 # snappy (segcode_test) comes from Homebrew on macOS and from the system elsewhere.
-cd "$(dirname "$0")/../tests" || exit 2
 toml11=""
 fixtures=""
+# Relative paths are the caller's: made absolute here, before the cd below. CI's macOS job passes
+# build/_deps/..., which read from tests/ pointed nowhere and failed datasetmaxid_test there.
+absolute() { case $1 in /*) echo "$1";; *) echo "$PWD/$1";; esac; }
 while [ $# -gt 0 ]; do
     case $1 in
-        --toml11) toml11=$2; shift 2;;
-        --fixtures) fixtures=$2; shift 2;;
+        --toml11) toml11=$(absolute "$2"); shift 2;;
+        --fixtures) fixtures=$(absolute "$2"); shift 2;;
         *) echo "unknown argument: $1" >&2; exit 2;;
     esac
 done
+cd "$(dirname "$0")/../tests" || exit 2
 brew=$(brew --prefix 2>/dev/null)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
