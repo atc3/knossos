@@ -192,6 +192,8 @@ signals:
 
 protected:
     void showEvent(QShowEvent *) override;
+    // Space in the list: goes to the highlighted object
+    bool eventFilter(QObject * watched, QEvent * event) override;
 
 private:
     void applyFilterFromControls();

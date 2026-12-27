@@ -31,6 +31,7 @@
 #include "widgets/GuiConstants.h"
 
 #include <QBrush>
+#include <QKeyEvent>
 #include <QHeaderView>
 #include <QRegularExpressionValidator>
 #include <QSignalBlocker>
@@ -793,6 +794,8 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
         shortcut->setAutoRepeat(false);
         QObject::connect(shortcut, &QShortcut::activated, this, &ObjectInventoryView::eraseCurrentEntry);
     }
+    // Space goes to the highlighted object; see eventFilter()
+    table.installEventFilter(this);
     QObject::connect(&magCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
         refreshControls();// Resume becomes Scan at another level
         refreshStatus();
@@ -901,6 +904,26 @@ void ObjectInventoryView::showEvent(QShowEvent * event) {
     // the magnification choices need probing, which is network work — so it waits until the
     // tab is actually looked at rather than happening on every dataset load
     objinv::Inventory::singleton().ensureProbed();
+}
+
+/* Space in the list goes to the highlighted object, as a double-click does: the arrow keys
+ * pick a row and Space looks at it, without the mouse. Caught before the list sees it, which
+ * would take Space to select the current row. Bare Space only, and not its auto-repeat. */
+bool ObjectInventoryView::eventFilter(QObject * watched, QEvent * event) {
+    if (watched == &table && event->type() == QEvent::KeyPress) {
+        const auto * key = static_cast<QKeyEvent *>(event);
+        if (key->key() == Qt::Key_Space && key->modifiers() == Qt::NoModifier) {
+            if (!key->isAutoRepeat()) {
+                if (model.recordAt(currentRow()) != nullptr) {
+                    jumpToRow(currentRow());
+                } else {
+                    emit message(tr("Go to: highlight an object in the inventory first."));
+                }
+            }
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 int ObjectInventoryView::currentRow() const {
