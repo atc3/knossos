@@ -429,6 +429,10 @@ Exercises `segmentation/skeletonwatershed.h`, the skeleton watershed (neck cut),
   - Two seed moves in one round that both overrun a third tree: four balls in a row, three
     single-node trees. The third tree keeps its part and is not reported as a sliver. Taking
     back only the move blamed first used to leave it 31 of its 9705 voxels.
+  - A line seed at Seed dilation 0 on a ball's flank, shallower than the neck to the next
+    ball, where another tree's seed moves: the line's tree keeps its ball (anchored at the
+    top its seed climbs to), and the other tree still moves and keeps the next ball. Before,
+    the moved flood took the whole ball and left the line's tree 105 of its 5575 voxels.
   - Also binned, and on 120 random two-cell objects: the invariants hold, a split with no
     seed moved is the offline one, and a moved tree's piece grows. The 300 random objects
     above check the same.

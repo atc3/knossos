@@ -72,6 +72,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -715,6 +716,81 @@ inline bool reseedIslands(const Grid & grid, const std::vector<float> & level, s
         gaveUp[k] = 1;
     };
     const auto originalDeepest = deepest;
+    /* Each tree's home: the top its seed climbs to, where its piece in the first flood held it.
+     * A climb can carry another tree's home off without making that tree a candidate: the
+     * flood never goes deeper than the voxel it came from, so a seed on a basin's flank, a line
+     * at Seed dilation 0 say, loses the whole basin to a marker that reaches it through a neck
+     * deeper than the seed, and keeps what lies above the seed, which can be just over a
+     * sliver. Such a tree is anchored instead: its ascent home becomes markers of its own.
+     * Not where another tree's seed climbs to the same top, with a piece of its own: the two
+     * contest that basin, and which wins it is the flood's to say, as offline — an anchor would
+     * hand it to one outright. */
+    std::vector<std::size_t> home(count + 1, NO_VOXEL);
+    {
+        std::vector<std::size_t> rise(count + 1, NO_VOXEL);
+        std::vector<char> sliver(count + 1, 0);
+        for (const auto & f : found) {
+            sliver[f.piece] = 1;
+        }
+        for (std::size_t k = 1; k <= count; ++k) {
+            if (deepest[k] != NO_VOXEL) {
+                rise[k] = ascend(deepest[k], level, labels, offsets).back();
+            }
+        }
+        for (std::size_t k = 1; k <= count; ++k) {
+            if (rise[k] == NO_VOXEL || labels[rise[k]] != static_cast<Label>(k)) {
+                continue;
+            }
+            std::unordered_set<std::size_t> top;
+            plateau(rise[k], level, labels, offsets, top);
+            bool shared = false;// with a tree that has a piece of its own: a sliver contests nothing
+            for (std::size_t j = 1; j <= count && !shared; ++j) {
+                shared = j != k && rise[j] != NO_VOXEL && sliver[j] == 0 && top.count(rise[j]) != 0;
+            }
+            home[k] = shared ? NO_VOXEL : rise[k];
+        }
+    }
+    std::vector<Label> anchoredBy(count + 1, 0);              // the tree whose flood took its home
+    std::vector<std::vector<std::size_t>> anchor(count + 1);// the markers that anchor it
+    std::vector<char> unanchorable(count + 1, 0);           // its anchor overran another tree: never again
+    bool tookBackInRound = false;
+    const auto dropAnchor = [&](const std::size_t k){
+        for (const auto v : anchor[k]) {
+            owner.erase(v);
+        }
+        anchor[k].clear();
+        anchoredBy[k] = 0;
+    };
+    /* Anchors the trees, unmoved, whose home another tree holds now. Where another tree's markers
+     * lie on the way home, the holder's climb is blamed instead, if it is one of `climbing`. */
+    const auto anchorHomes = [&](const std::function<bool(Label)> & climbing, std::vector<Label> * culprits){
+        bool any = false;
+        for (std::size_t k = 1; k <= count; ++k) {
+            const auto by = home[k] != NO_VOXEL ? labels[home[k]] : static_cast<Label>(k);
+            if (by == k || by == 0 || by == OUTSIDE || !added[k].empty() || anchoredBy[k] != 0 || unanchorable[k] != 0) {
+                continue;
+            }
+            const auto path = ascend(originalDeepest[k], level, labels, offsets);
+            const bool blocked = std::any_of(std::begin(path), std::end(path), [&](const std::size_t v){
+                const auto o = owner.find(v);
+                return o != std::end(owner) && o->second != k;
+            });
+            if (blocked) {
+                if (culprits != nullptr && climbing(by)) {
+                    culprits->push_back(by);
+                }
+                continue;
+            }
+            for (const auto v : path) {
+                if (owner.emplace(v, static_cast<Label>(k)).second) {
+                    anchor[k].push_back(v);
+                }
+            }
+            anchoredBy[k] = by;
+            any = true;
+        }
+        return any;
+    };
     for (int round = 0; round < ISLAND_ROUNDS && !found.empty(); ++round) {
         std::vector<char> candidate(count + 1, 0);
         for (const auto & f : found) {
@@ -795,7 +871,7 @@ inline bool reseedIslands(const Grid & grid, const std::vector<float> & level, s
          * other with its part — or with the whole object, once the first is gone. A climb
          * taken back is out of the running (gaveUp), so this ends. */
         while (true) {
-            std::vector<Label> culprits;
+            std::vector<Label> culprits, overrunBy;
             for (const auto & n : next) {
                 if (candidate[n.piece] != 0) {
                     continue;
@@ -808,6 +884,10 @@ inline bool reseedIslands(const Grid & grid, const std::vector<float> & level, s
                     continue;
                 }
                 const auto culprit = labels[n.uphill.front()];
+                if (anchoredBy[culprit] != 0) {
+                    overrunBy.push_back(culprit);// an anchor did it, not a climb: the anchor goes
+                    continue;
+                }
                 const bool climbedNow = std::any_of(std::begin(climbs), std::end(climbs), [&](const Climb & c){
                     return c.tree == culprit && gaveUp[c.tree] == 0;
                 });
@@ -817,12 +897,39 @@ inline bool reseedIslands(const Grid & grid, const std::vector<float> & level, s
                     }
                 }
             }
+            if (!overrunBy.empty()) {
+                for (const auto k : overrunBy) {
+                    if (anchoredBy[k] != 0) {
+                        dropAnchor(k);
+                        unanchorable[k] = 1;
+                    }
+                }
+                if (!refloodFromMarkers()) {
+                    return false;
+                }
+                next = findCandidates(level, labels, sizes, seedSizes, offsets);
+                continue;
+            }
             if (culprits.empty()) {
-                break;
+                // none overrun into a sliver: anchor the trees whose home a flood carried off
+                const auto climbing = [&](const Label t){
+                    return std::any_of(std::begin(climbs), std::end(climbs), [&](const Climb & c){ return c.tree == t && gaveUp[t] == 0; });
+                };
+                if (anchorHomes(climbing, &culprits) && culprits.empty()) {
+                    if (!refloodFromMarkers()) {
+                        return false;
+                    }
+                    next = findCandidates(level, labels, sizes, seedSizes, offsets);
+                    continue;
+                }
+                if (culprits.empty()) {
+                    break;
+                }
             }
             for (const auto & c : climbs) {
                 if (gaveUp[c.tree] == 0 && std::find(std::begin(culprits), std::end(culprits), c.tree) != std::end(culprits)) {
                     takeBack(c.tree, c.addedBefore, c.deepestBefore);
+                    tookBackInRound = true;
                 }
             }
             if (!refloodFromMarkers()) {
@@ -833,7 +940,7 @@ inline bool reseedIslands(const Grid & grid, const std::vector<float> & level, s
         found = std::move(next);
     }
     /* Undone: a climb that did not at least double its piece, which moved the cut for little,
-     * and one whose cut is no neck (ISLAND_CUT). Measured on the flood, before the cut lines,
+     * one that rescued only another tree's home (below), and one whose cut is no neck (ISLAND_CUT). Measured on the flood, before the cut lines,
      * for each piece the moved one meets: the area between them against π·depth² at the deepest
      * of the moved piece's voxels on it, both in the finest axis's units. The area is the
      * geometric mean of the faces between the two and the moved piece's voxels on them: whatever
@@ -881,15 +988,62 @@ inline bool reseedIslands(const Grid & grid, const std::vector<float> & level, s
             fissure[pieces.first] = 1;
         }
     }
+    /* and one that took another tree's home and, with that anchored back, is left a sliver
+     * still: what it rescued was the other tree's */
+    const auto stillSliver = [&](const std::size_t k){
+        const bool tookHome = std::find(std::begin(anchoredBy), std::end(anchoredBy), static_cast<Label>(k)) != std::end(anchoredBy);
+        return tookHome && sizes[k] <= std::max(ISLAND_SEED_FACTOR * seedSizes[k], ISLAND_MIN_VOXELS);
+    };
     bool undone = false;
     for (std::size_t k = 1; k <= count; ++k) {
-        if (!added[k].empty() && (sizes[k] < ISLAND_GROWTH * firstSizes[k] || fissure[k] != 0)) {
+        if (!added[k].empty() && (sizes[k] < ISLAND_GROWTH * firstSizes[k] || fissure[k] != 0 || stillSliver(k))) {
             takeBack(static_cast<Label>(k), 0, originalDeepest[k]);
             undone = true;
         }
     }
-    if (undone && !refloodFromMarkers()) {
-        return false;
+    /* Anchors answer moves. With any move taken back, here or in a round, they all go, and the
+     * homes are looked at again against the moves that are left. */
+    bool anyAnchor = false;
+    for (std::size_t k = 1; k <= count; ++k) {
+        anyAnchor = anyAnchor || anchoredBy[k] != 0;
+    }
+    if (anyAnchor && (undone || tookBackInRound)) {
+        for (std::size_t k = 1; k <= count; ++k) {
+            if (anchoredBy[k] != 0) {
+                dropAnchor(k);
+            }
+        }
+        undone = true;
+    }
+    if (undone) {
+        if (!refloodFromMarkers()) {
+            return false;
+        }
+        /* Anchored again where a move that is left took a home; an anchor that leaves a tree
+         * a sliver it was not goes again, as in the rounds. */
+        while (true) {
+            std::vector<char> was(count + 1, 0);
+            for (const auto & f : findCandidates(level, labels, sizes, seedSizes, offsets)) {
+                was[f.piece] = 1;
+            }
+            if (!anchorHomes([](Label){ return false; }, nullptr)) {
+                break;
+            }
+            for (bool dropping = true; dropping;) {
+                if (!refloodFromMarkers()) {
+                    return false;
+                }
+                dropping = false;
+                for (const auto & f : findCandidates(level, labels, sizes, seedSizes, offsets)) {
+                    const auto by = labels[f.uphill.front()];
+                    if (was[f.piece] == 0 && anchoredBy[by] != 0) {
+                        dropAnchor(by);
+                        unanchorable[by] = 1;
+                        dropping = true;
+                    }
+                }
+            }
+        }
     }
     for (std::size_t k = 1; k <= count; ++k) {
         if (!added[k].empty()) {
