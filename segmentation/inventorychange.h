@@ -68,9 +68,17 @@ struct Change {
      * was gained in the block that gained the most. gainRepVoxels is that block's count. */
     std::int32_t gainRep[3]{};
     std::uint64_t gainRepVoxels{0};
+    /* The same for what was lost: its box, and a lost voxel chosen the same way. An undo
+     * gives back what the edit took (reversed()), and an object that comes back that way may
+     * have no row to come back to — a rescan in between did not find it — so these are what
+     * a new one is made from. */
+    std::int32_t lostMin[3]{std::numeric_limits<std::int32_t>::max(), std::numeric_limits<std::int32_t>::max(), std::numeric_limits<std::int32_t>::max()};
+    std::int32_t lostMax[3]{std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::min()};
+    std::int32_t lostRep[3]{};
+    std::uint64_t lostRepVoxels{0};
 
-    // Adds another change in: `sign` -1 takes it back out. Only an addition widens the box
-    // or offers a jump target; taking a change out leaves both, as either stays true enough.
+    // Adds another change in: `sign` -1 takes it back out. Only an addition widens the boxes
+    // or offers jump targets; taking a change out leaves them, as they stay true enough.
     void add(const Change & other, const int sign = 1) {
         voxels += sign * other.voxels;
         for (int a = 0; a < 3; ++a) {
@@ -83,20 +91,52 @@ struct Change {
             for (int a = 0; a < 3; ++a) {
                 gainMin[a] = std::min(gainMin[a], other.gainMin[a]);
                 gainMax[a] = std::max(gainMax[a], other.gainMax[a]);
+                lostMin[a] = std::min(lostMin[a], other.lostMin[a]);
+                lostMax[a] = std::max(lostMax[a], other.lostMax[a]);
             }
             offerRep(other.gainRep, other.gainRepVoxels);
+            offerLostRep(other.lostRep, other.lostRepVoxels);
         }
     }
     void offerRep(const std::int32_t (& candidate)[3], const std::uint64_t blockVoxels) {
+        offer(gainRep, gainRepVoxels, candidate, blockVoxels);
+    }
+    void offerLostRep(const std::int32_t (& candidate)[3], const std::uint64_t blockVoxels) {
+        offer(lostRep, lostRepVoxels, candidate, blockVoxels);
+    }
+private:
+    static void offer(std::int32_t (& rep)[3], std::uint64_t & repVoxels, const std::int32_t (& candidate)[3], const std::uint64_t blockVoxels) {
         if (blockVoxels == 0) {
             return;
         }
-        if (blockVoxels > gainRepVoxels || (blockVoxels == gainRepVoxels && std::lexicographical_compare(candidate, candidate + 3, gainRep, gainRep + 3))) {
-            gainRepVoxels = blockVoxels;
-            std::copy(candidate, candidate + 3, gainRep);
+        if (blockVoxels > repVoxels || (blockVoxels == repVoxels && std::lexicographical_compare(candidate, candidate + 3, rep, rep + 3))) {
+            repVoxels = blockVoxels;
+            std::copy(candidate, candidate + 3, rep);
         }
     }
 };
+
+/* A change taken back out, as a change of its own: what an undo does. What was lost is
+ * gained and the other way round, boxes and jump targets included. */
+inline Change reversed(const Change & c) {
+    Change r;
+    r.voxels = -c.voxels;
+    for (int a = 0; a < 3; ++a) {
+        r.sum[a] = -c.sum[a];
+        r.faces[a] = -c.faces[a];
+        r.gainMin[a] = c.lostMin[a];
+        r.gainMax[a] = c.lostMax[a];
+        r.lostMin[a] = c.gainMin[a];
+        r.lostMax[a] = c.gainMax[a];
+        r.gainRep[a] = c.lostRep[a];
+        r.lostRep[a] = c.gainRep[a];
+    }
+    r.gained = c.lost;
+    r.lost = c.gained;
+    r.gainRepVoxels = c.lostRepVoxels;
+    r.lostRepVoxels = c.gainRepVoxels;
+    return r;
+}
 using Changes = std::unordered_map<std::uint64_t, Change>;
 
 namespace detail {
@@ -108,6 +148,11 @@ struct BlockStats {
     int hi[3]{std::numeric_limits<int>::min(), std::numeric_limits<int>::min(), std::numeric_limits<int>::min()};
     int best[3]{};
     double bestDist2{std::numeric_limits<double>::max()};
+    // the same for the voxels lost
+    int lostLo[3]{std::numeric_limits<int>::max(), std::numeric_limits<int>::max(), std::numeric_limits<int>::max()};
+    int lostHi[3]{std::numeric_limits<int>::min(), std::numeric_limits<int>::min(), std::numeric_limits<int>::min()};
+    int lostBest[3]{};
+    double lostBestDist2{std::numeric_limits<double>::max()};
 };
 
 /* The few ids a block's changes involve, by voxel value. A changed voxel touches up to a
@@ -182,7 +227,11 @@ void diffBlock(const V * const before, const V * const after, const CubeGeometry
         if (was != background) {
             auto & s = stats[detail::keyOf(was)];
             ++s.lost;
-            for (int a = 0; a < 3; ++a) { s.lostSum[a] += at[a]; }
+            for (int a = 0; a < 3; ++a) {
+                s.lostSum[a] += at[a];
+                s.lostLo[a] = std::min(s.lostLo[a], at[a]);
+                s.lostHi[a] = std::max(s.lostHi[a], at[a]);
+            }
         }
         if (now != background) {
             auto & s = stats[detail::keyOf(now)];
@@ -208,22 +257,29 @@ void diffBlock(const V * const before, const V * const after, const CubeGeometry
             }
         }
     }
-    // the jump target, per id: the gained voxel nearest the middle of what it gained here
-    for (const auto i : changed) {
-        const auto now = after[i];
-        if (now == background) {
-            continue;
-        }
-        auto & s = stats[detail::keyOf(now)];
-        const int at[3]{static_cast<int>(i % stride[1]), static_cast<int>((i / stride[1]) % static_cast<std::size_t>(sy)), static_cast<int>(i / stride[2])};
+    /* The jump target, per id: the gained voxel nearest the middle of what it gained here.
+     * And the lost voxel nearest the middle of what it lost, for an undo to jump to. */
+    const auto nearer = [&geom](const int (& at)[3], const std::int64_t (& sum)[3], const std::int64_t count, int (& best)[3], double & bestDist2) {
         double d2 = 0;
         for (int a = 0; a < 3; ++a) {
-            const auto d = (at[a] - static_cast<double>(s.gainSum[a]) / static_cast<double>(s.gained)) * geom.nmPerVoxel[a];
+            const auto d = (at[a] - static_cast<double>(sum[a]) / static_cast<double>(count)) * geom.nmPerVoxel[a];
             d2 += d * d;
         }
-        if (d2 < s.bestDist2 || (d2 == s.bestDist2 && std::lexicographical_compare(at, at + 3, s.best, s.best + 3))) {
-            s.bestDist2 = d2;
-            std::copy(at, at + 3, s.best);
+        if (d2 < bestDist2 || (d2 == bestDist2 && std::lexicographical_compare(at, at + 3, best, best + 3))) {
+            bestDist2 = d2;
+            std::copy(at, at + 3, best);
+        }
+    };
+    for (const auto i : changed) {
+        const auto was = before[i], now = after[i];
+        const int at[3]{static_cast<int>(i % stride[1]), static_cast<int>((i / stride[1]) % static_cast<std::size_t>(sy)), static_cast<int>(i / stride[2])};
+        if (now != background) {
+            auto & s = stats[detail::keyOf(now)];
+            nearer(at, s.gainSum, s.gained, s.best, s.bestDist2);
+        }
+        if (was != background) {
+            auto & s = stats[detail::keyOf(was)];
+            nearer(at, s.lostSum, s.lost, s.lostBest, s.lostBestDist2);
         }
     }
     const std::int64_t weight = static_cast<std::int64_t>(geom.step[0]) * geom.step[1] * geom.step[2];
@@ -236,6 +292,15 @@ void diffBlock(const V * const before, const V * const after, const CubeGeometry
             c.faces[a] += patch * s.faces[a];
         }
         c.lost = c.lost || s.lost != 0;
+        if (s.lost != 0) {
+            std::int32_t rep[3];
+            for (int a = 0; a < 3; ++a) {
+                c.lostMin[a] = std::min(c.lostMin[a], geom.origin[a] + geom.step[a] * s.lostLo[a]);
+                c.lostMax[a] = std::max(c.lostMax[a], geom.origin[a] + geom.step[a] * s.lostHi[a]);
+                rep[a] = geom.origin[a] + geom.step[a] * s.lostBest[a];
+            }
+            c.offerLostRep(rep, static_cast<std::uint64_t>(s.lost));
+        }
         if (s.gained != 0) {
             c.gained = true;
             std::int32_t rep[3];
