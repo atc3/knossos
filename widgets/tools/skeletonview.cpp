@@ -30,6 +30,7 @@
 #include "segmentation/cubeloader.h"
 #include "segmentation/segmentation.h"
 #include "segmentation/skeletonwatershedrun.h"
+#include "segmentation/undostack.h"
 #include "skeleton/node.h"
 #include "skeleton/skeletonizer.h"
 #include "skeleton/tree.h"
@@ -669,6 +670,21 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
     QObject::connect(&goToButton, &QPushButton::clicked, [this](){ jumpToSelectedTree(); });
     goToObjectTimer.setSingleShot(true);
     QObject::connect(&goToObjectTimer, &QTimer::timeout, this, &SkeletonView::selectGoToObject);
+    /* The report says what the run split and how to undo it. Once its step is undone (or
+     * dropped from the history) it describes nothing that is there, and used to stay until
+     * the next Go to or run. Redo does not bring it back: the tree statuses say the same. */
+    QObject::connect(&UndoStack::singleton(), &UndoStack::changed, this, [this]() {
+        if (watershedReportWhen.isNull()) {
+            return;
+        }
+        const auto & past = UndoStack::singleton().undoEntries();
+        const bool held = std::any_of(past.rbegin(), past.rend(), [this](const UndoEntry & step) {
+            return step.when == watershedReportWhen && step.description == watershedReportStep;
+        });
+        if (!held) {
+            clearWatershedReport();
+        }
+    });
     // a tree stays selected while there is one, so this goes off only with the last tree deleted or the skeleton cleared
     const auto updateGoTo = [this](){ goToButton.setEnabled(!state->skeletonState->selectedTrees.empty()); };
     QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::treeSelectionChangedSignal, this, updateGoTo);
@@ -1171,10 +1187,16 @@ void SkeletonView::jumpToSelectedTree() {
     goToTree(trees.empty() ? nullptr : trees.front());
 }
 
-void SkeletonView::goToTree(treeListElement * const tree) {
-    // the last watershed's report is about that run; going to a tree moves on from it
+void SkeletonView::clearWatershedReport() {
+    watershedReportWhen = {};
+    watershedReportStep.clear();
     watershedStatusLabel.clear();
     watershedStatusLabel.hide();
+}
+
+void SkeletonView::goToTree(treeListElement * const tree) {
+    // the last watershed's report is about that run; going to a tree moves on from it
+    clearWatershedReport();
     if (tree == nullptr || tree->nodes.empty()) {
         return;
     }
@@ -1296,11 +1318,18 @@ QString SkeletonView::runWatershed(const bool all) {
     request.iterations = watershedDilationSpin.value();
     watershedButton.setEnabled(false);
     watershedAllButton.setEnabled(false);
+    const auto & undo = UndoStack::singleton();
+    const auto pushesBefore = undo.pushCount();
     const auto report = runSkeletonWatershed(request, this);
     watershedButton.setEnabled(true);
     watershedAllButton.setEnabled(true);
+    clearWatershedReport();
     watershedStatusLabel.setText(report.message);
     watershedStatusLabel.setVisible(!report.message.isEmpty());
+    if (undo.pushCount() != pushesBefore && undo.canUndo()) {// the run's step, named as the run left it
+        watershedReportWhen = undo.undoEntries().back().when;
+        watershedReportStep = undo.undoEntries().back().description;
+    }
     /* The trees were selected to be split, and now they are: let them go, so the next New
      * Tree pairs afresh and a second Shift+W cannot run on them by accident. The active tree
      * stays selected, since one always is. A run that split nothing keeps the selection, to
