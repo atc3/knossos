@@ -60,6 +60,7 @@
 #include <QMetaMethod>
 #include <QSaveFile>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QStandardPaths>
 #include <QTimer>
 
@@ -94,7 +95,6 @@ constexpr quint32 LEGACY_RECORD_SIZE = 80;// versions 1 and 2
 constexpr int CACHE_HEADER_BYTES = 128;
 constexpr quint64 BYTES_PER_CUBE_GUESS = 150 * 1024;// what a compressed overlay block runs to
 constexpr int GIVE_UP_AFTER = 3;                    // retries per block
-constexpr int STALL_AFTER = 3;                      // consecutive blocks given up on
 constexpr qint64 FLUSH_INTERVAL_MS = 250;
 constexpr qint64 PROGRESS_INTERVAL_MS = 100;
 constexpr qint64 CHECKPOINT_MIN_MS = 30000;
@@ -531,7 +531,6 @@ void Scanner::startScan(ScanSpec s) {
     emitted = 0;
     dirty.clear();
     attempts.clear();
-    consecutiveGiveUps = 0;
     scheduledRetries = 0;
     ++scanGeneration;// retries scheduled by an earlier scan must not count against this one
     warnedAllAbsent = false;
@@ -750,13 +749,11 @@ void Scanner::requestRemote(const CoordOfCube & cube, const std::uint64_t code) 
         if (error == QNetworkReply::ContentNotFoundError || status == 404) {
             // absent is normal: a sparse volume simply has no file there
             deliver(cube, Fetch::Absent);
-            consecutiveGiveUps = 0;
             completeCube(code, false);
         } else if (error == QNetworkReply::NoError) {
             // Absent here is a shard that does not hold this chunk: the precomputed form of a 404
             const auto fetched = decode(cube, payload, decodeBuffer);
             deliver(cube, fetched);
-            consecutiveGiveUps = 0;
             completeCube(code, fetched == Fetch::Decoded);
         } else {
             /* Transient. Retried with backoff, and if it keeps failing the sweep stalls
@@ -782,13 +779,15 @@ void Scanner::requestRemote(const CoordOfCube & cube, const std::uint64_t code) 
                 });
                 return;
             }
+            /* Given up on: the sweep stalls here, with the block not done, so resuming fetches
+             * it again. It used to be recorded as empty unless two more failed straight after —
+             * so when the network dropped with several blocks in flight, the first two were
+             * saved as having no objects, the list later said Complete without them, and a
+             * resume never read them again. */
             attempts.erase(code);
-            if (++consecutiveGiveUps >= STALL_AFTER) {
-                stop(State::Stalled, QObject::tr("the network stopped answering — resuming continues from block %1").arg(sweep.position()));
-                return;
-            }
-            deliver(cube, Fetch::Absent);
-            completeCube(code, false);
+            stop(State::Stalled, QObject::tr("block %1, %2, %3 would not load: the network stopped answering — resuming tries it again")
+                 .arg(cube.x).arg(cube.y).arg(cube.z));
+            return;
         }
         step();
     });
@@ -1124,6 +1123,7 @@ Inventory::Inventory() {
             index.clear();
             scanCount = 0;
             adjusted.clear();// the scan reads the voxels as edited
+            liveEdited = false;
         }
         if (first != scanCount) {
             return;// out of step with the worker; the next full start will resynchronise
@@ -1187,6 +1187,15 @@ Inventory::Inventory() {
         if (had) {
             emit tagsChanged();
         }
+        /* Visited, painted, erased and skeleton marks are the annotation's too. Kept, they
+         * carried over into the next one — keyed by id, so on another crop "hide visited"
+         * hid objects nobody had looked at, and saving wrote them into it. An annotation
+         * being opened puts its own back (importStateJson) after this. */
+        if (!flags.empty()) {
+            flags.clear();
+            emit flagsChanged();
+        }
+        skeletonTimer.start();// whatever skeleton the next annotation brings
     });
     /* Which objects carry a node changes with every node placed, moved onto another object
      * or deleted, and every tree deleted or merged: refreshed shortly after any of them. */
@@ -1530,7 +1539,19 @@ std::shared_ptr<const PaintedBlocks> Inventory::paintedBlocks() {
 }
 
 void Inventory::onDatasetChanged() {
-    QMetaObject::invokeMethod(worker.get(), "cancel", Qt::QueuedConnection);
+    /* Cancelled and waited for, then its last batches taken in, before the list is cleared:
+     * queued, they used to arrive after the new layer's list was loaded and were written into
+     * it — another layer's records under this one's ids. */
+    if (workerThread.isRunning()) {// after suspend() there is no event loop to wait on
+        QMetaObject::invokeMethod(worker.get(), "cancel", Qt::BlockingQueuedConnection);
+        QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
+    }
+    /* Edits since the scan live only in these rows; the cache below was written before them.
+     * The list it loads is then out of date, and the undo history's changes no longer apply
+     * to it (rowsEpoch, ChangesSide). */
+    const bool hadEdits = liveEdited && !recs.empty();
+    ++rowsEpoch;
+    liveEdited = false;
     recs.clear();
     index.clear();
     scanCount = 0;
@@ -1553,6 +1574,11 @@ void Inventory::onDatasetChanged() {
         buildMagOptions();
         emit magOptionsChanged();
         loadCache();// local, cheap, and tells the user a list already exists
+        if (hadEdits && !recs.empty()) {
+            liveEdited = true;
+            listPainted = true;
+            markStale();
+        }
     } else {
         setState(State::Unsupported, why);
     }
@@ -1599,8 +1625,13 @@ void Inventory::scanAnnotation(QWidget * const parent, const QString & why) {
     const auto background = Segmentation::singleton().getBackgroundId();
     std::vector<std::uint64_t> buffer(voxels, 0);
 
+    /* The guard holds the painted cache's lock while the dialog below pumps events, and an
+     * autosave fired from in there asks the loader to flush into that same cache, which waits
+     * for the lock this thread holds: a hang. The autosave is skipped instead and comes round
+     * again at its next interval. */
+    const QSignalBlocker noAutosave(Annotation::singleton().autoSaveTimer);
     QProgressDialog progress(tr("Reading the annotation…"), tr("Cancel"), 0, static_cast<int>(total), parent);
-    progress.setWindowModality(Qt::WindowModal);
+    progress.setWindowModality(Qt::ApplicationModal);
     progress.setMinimumDuration(400);
     int donePieces = 0;
     bool cancelled = false;
@@ -1620,7 +1651,7 @@ void Inventory::scanAnnotation(QWidget * const parent, const QString & why) {
 
         for (const auto & entry : byMag[magIndex]) {
             progress.setValue(donePieces++);
-            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 5);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 5);// the dialog is modal: only Cancel can be clicked
             if (progress.wasCanceled()) {
                 cancelled = true;
                 break;
@@ -1695,8 +1726,12 @@ bool Inventory::eraseObject(const quint64 soid, QWidget * const parent) {
                                        * std::max(1, (cubeEnd.z - cubeBegin.z)));
 
     const UndoScope undoScope(tr("Erase object %1").arg(soid));
+    /* Input is let through while blocks load, so that Cancel can be clicked — excluded, the
+     * click waited until the erase was over. The dialog is application modal, so Cancel is all
+     * that can be clicked; an autosave would save the object half erased, so it waits. */
+    const QSignalBlocker noAutosave(Annotation::singleton().autoSaveTimer);
     QProgressDialog progress(tr("Erasing object %1…").arg(soid), tr("Cancel"), 0, blocks, parent);
-    progress.setWindowModality(Qt::WindowModal);
+    progress.setWindowModality(Qt::ApplicationModal);
     progress.setMinimumDuration(400);
     const LabelOnlyLoading labelOnly;// the image data is irrelevant here
 
@@ -1727,7 +1762,7 @@ bool Inventory::eraseObject(const quint64 soid, QWidget * const parent) {
         QElapsedTimer waited;
         waited.start();
         while (!Loader::Controller::singleton().isFinished() && waited.elapsed() < 30000) {
-            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 20);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
             if (progress.wasCanceled()) {
                 return false;
             }
@@ -1764,7 +1799,7 @@ bool Inventory::eraseObject(const quint64 soid, QWidget * const parent) {
     }
     for (const auto & window : tour) {
         progress.setValue(visited);
-        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 5);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
         if (progress.wasCanceled()) {
             cancelled = true;
             break;
@@ -1811,7 +1846,10 @@ bool Inventory::eraseObject(const quint64 soid, QWidget * const parent) {
 }
 
 void Inventory::ensureProbed() {
-    if (probedThisDataset || currentState == State::Probing || currentState == State::Scanning) {
+    /* Not over a scan that exists, running or not: probing ends in Idle, which took a paused
+     * scan's Resume away, and a stalled one's, and left the worker paused for good. */
+    if (probedThisDataset || currentState == State::Probing || currentState == State::Scanning
+            || currentState == State::Paused || currentState == State::Stalled) {
         return;
     }
     probe();
@@ -1931,6 +1969,9 @@ void Inventory::setFlag(const std::uint64_t soid, const Flag flag, const bool on
         flags.erase(soid);// `bits` refers into the map, so it is not read after this
     }
     if (after != before) {
+        if (flag == Flag::Visited) {
+            Annotation::singleton().setUnsavedChanges(true);// saved with the annotation, so worth a prompt and an autosave
+        }
         emit flagsChanged();
     }
 }
@@ -2241,6 +2282,7 @@ bool sameRecord(const Record & a, const Record & b) {
 void Inventory::adoptScanRecords() {
     scanCount = recs.size();
     adjusted.clear();// rows read now include every edit so far
+    liveEdited = false;
     index.clear();
     for (std::size_t i = 0; i < recs.size(); ++i) {
         index.emplace(recs[i].id, i);
@@ -2341,6 +2383,10 @@ Record Inventory::presented(const Adjusted & a) const {
     if (a.jumpSet) {
         std::copy(a.jump, a.jump + 3, r.rep);
     }
+    if (a.boxSet) {
+        std::copy(a.boxMin, a.boxMin + 3, r.bboxMin);
+        std::copy(a.boxMax, a.boxMax + 3, r.bboxMax);
+    }
     /* At a coarse scan level the counts are estimates — a scan voxel stands for several
      * edited ones, and the scan's own count came from downsampled data — so an object partly
      * erased can come out at none. When the edit saw some of it left, it is not shown as gone. */
@@ -2377,7 +2423,14 @@ public:
     using Target = std::array<std::int32_t, 3>;
     Changes changes;
     std::vector<std::uint64_t> created;
+    using Box = std::array<std::int32_t, 6>;// min x y z, max x y z
     std::unordered_map<std::uint64_t, std::pair<Target, Target>> moved;
+    std::unordered_map<std::uint64_t, std::pair<Box, Box>> boxes;// rows' boxes before and after, where the step grew them
+    /* Which rows the change was made to. A change is only right for rows that went on from
+     * the ones it was applied to — a rescan qualifies, since it read the edited voxels, but
+     * not rows reloaded from a cache made before the edit, nor another layer's. */
+    std::uint64_t epoch{0};
+    std::size_t layerId{0};
     int sign{-1};// what restore() does with the change: -1 is undo
     std::shared_ptr<const UndoSide> current() const override {
         auto opposite = std::make_shared<ChangesSide>(*this);
@@ -2386,17 +2439,50 @@ public:
     }
     void restore() const override {
         auto & inventory = Inventory::singleton();
+        if (epoch != inventory.rowsEpoch || layerId != Segmentation::singleton().layerId) {
+            return;// those rows are gone; the list says it is out of date (onDatasetChanged)
+        }
         inventory.replayChanges(changes, created, sign);
         for (const auto & [id, targets] : moved) {
             const auto & at = sign < 0 ? targets.first : targets.second;
             inventory.setJumpTarget(id, {at[0], at[1], at[2]});
         }
+        inventory.restoreBoxes(boxes, sign);
     }
     std::size_t bytes() const override {
         return changes.size() * (sizeof(Change) + 4 * sizeof(std::uint64_t)) + created.capacity() * sizeof(std::uint64_t)
-                + moved.size() * (sizeof(std::uint64_t) + 2 * sizeof(Target) + 2 * sizeof(void *));
+                + moved.size() * (sizeof(std::uint64_t) + 2 * sizeof(Target) + 2 * sizeof(void *))
+                + boxes.size() * (sizeof(std::uint64_t) + 2 * sizeof(Box) + 2 * sizeof(void *));
     }
 };
+
+void Inventory::restoreBoxes(const std::unordered_map<std::uint64_t, std::pair<std::array<std::int32_t, 6>, std::array<std::int32_t, 6>>> & boxes, const int sign) {
+    std::size_t lo = recs.size(), hi = 0;
+    bool extrasChanged = false;
+    for (const auto & [id, both] : boxes) {
+        const auto & box = sign < 0 ? both.first : both.second;
+        if (const auto row = scanRowOf(id); row && !scanOwnsRows()) {
+            auto & a = adjusted.try_emplace(id, Adjusted{recs[*row], {}, false, {}, false}).first->second;
+            a.boxSet = true;
+            std::copy(std::begin(box), std::begin(box) + 3, a.boxMin);
+            std::copy(std::begin(box) + 3, std::end(box), a.boxMax);
+            recs[*row] = presented(a);
+            lo = std::min(lo, *row);
+            hi = std::max(hi, *row);
+        }
+        if (const auto e = extraOf(id)) {
+            std::copy(std::begin(box), std::begin(box) + 3, extras[*e].bboxMin);
+            std::copy(std::begin(box) + 3, std::end(box), extras[*e].bboxMax);
+            extrasChanged = true;
+        }
+    }
+    if (lo <= hi) {
+        emit recordsRevised(lo, hi);
+    }
+    if (extrasChanged) {
+        attachExtras();
+    }
+}
 
 void Inventory::applyChanges(const Changes & changes, const int sign, const std::function<bool(std::uint64_t)> & mayCreate,
                              std::vector<std::uint64_t> * const created) {
@@ -2414,6 +2500,12 @@ void Inventory::applyChanges(const Changes & changes, const int sign, const std:
         if (row && !workerRows) {
             auto & a = adjusted.try_emplace(id, Adjusted{recs[*row], {}, false, {}, false}).first->second;
             a.since.add(change, sign);
+            if (a.boxSet && sign > 0 && change.gained) {
+                for (int axis = 0; axis < 3; ++axis) {
+                    a.boxMin[axis] = std::min(a.boxMin[axis], change.gainMin[axis]);
+                    a.boxMax[axis] = std::max(a.boxMax[axis], change.gainMax[axis]);
+                }
+            }
             recs[*row] = presented(a);
             lo = std::min(lo, *row);
             hi = std::max(hi, *row);
@@ -2436,6 +2528,7 @@ void Inventory::applyChanges(const Changes & changes, const int sign, const std:
         attachExtras();
     }
     listPainted = true;// the rows include painting now, so clearing it leaves them out of date
+    liveEdited = true;
 }
 
 void Inventory::replayChanges(const Changes & changes, const std::vector<std::uint64_t> & created, const int sign) {
@@ -2562,7 +2655,32 @@ void Inventory::noteStep(const UndoEntry & step) {
      * it. With none, only what this edit made from nothing — an object the dataset already
      * has would otherwise be listed with only the part that was painted. */
     std::vector<std::uint64_t> created;
+    // the boxes this step grows, before and after, for undo and redo to put back exactly
+    std::unordered_map<std::uint64_t, std::pair<ChangesSide::Box, ChangesSide::Box>> boxes;
+    const auto boxOf = [this](const std::uint64_t id) -> std::optional<ChangesSide::Box> {
+        const auto i = indexOfId(id);
+        if (!i || *i >= recs.size() || scanOwnsRows()) {
+            return std::nullopt;
+        }
+        const auto & r = recs[*i];
+        return ChangesSide::Box{r.bboxMin[0], r.bboxMin[1], r.bboxMin[2], r.bboxMax[0], r.bboxMax[1], r.bboxMax[2]};
+    };
+    for (const auto & [id, change] : changes) {
+        if (change.gained) {
+            if (const auto box = boxOf(id)) {
+                boxes[id].first = *box;
+            }
+        }
+    }
     applyChanges(changes, 1, [&](const std::uint64_t id){ return listed || wasThere.count(id) == 0; }, &created);
+    for (auto it = std::begin(boxes); it != std::end(boxes);) {
+        if (const auto box = boxOf(it->first)) {
+            it->second.second = *box;
+            ++it;
+        } else {
+            it = boxes.erase(it);
+        }
+    }
 
     /* Jump targets the edit took, where the block that held one kept none of the object —
      * a whole block painted over, say. In order: the nearest voxel the edit left alone in
@@ -2687,6 +2805,9 @@ void Inventory::noteStep(const UndoEntry & step) {
     side->changes = std::move(changes);
     side->created = std::move(created);
     side->moved = std::move(moved);
+    side->boxes = std::move(boxes);
+    side->epoch = rowsEpoch;
+    side->layerId = layerId;
     for (const auto & [id, change] : side->changes) {
         if (change.gained) {
             setFlag(id, Flag::Painted, true);
@@ -2698,6 +2819,7 @@ void Inventory::noteStep(const UndoEntry & step) {
     UndoStack::singleton().addPendingSide(side);
     if (unreadable != 0) {
         qWarning() << "object inventory:" << unreadable << "block(s) of" << step.description << "could not be compared; their rows may be off";
+        markStale();// rather than rows that quietly disagree with the voxels
     }
     if (clock.elapsed() > 50) {
         qDebug() << "object inventory:" << step.description << "—" << step.cubes.size() << "block(s) compared in" << clock.elapsed() << "ms";

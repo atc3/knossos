@@ -248,7 +248,6 @@ private:
     bool readPainting{false};     // the records include painting, this run's or the cache's
     std::unordered_map<std::uint64_t, QNetworkReply *> inFlight;
     std::unordered_map<std::uint64_t, int> attempts;
-    int consecutiveGiveUps{0};
     bool warnedAllAbsent{false};
     int scheduledRetries{0};      // blocks waiting out a backoff, so the walk is not yet done
     std::uint64_t scanGeneration{0};// tags retry timers with their scan; see requestRemote()
@@ -433,6 +432,7 @@ private:
                       std::vector<std::uint64_t> * created);
     // what ChangesSide restores
     void replayChanges(const Changes & changes, const std::vector<std::uint64_t> & created, int sign);
+    void restoreBoxes(const std::unordered_map<std::uint64_t, std::pair<std::array<std::int32_t, 6>, std::array<std::int32_t, 6>>> & boxes, int sign);
     friend class ChangesSide;
     // whether the worker owns the scan's rows, so edits cannot be added to them
     bool scanOwnsRows() const { return currentState == State::Scanning || currentState == State::Paused; }
@@ -470,6 +470,12 @@ private:
         std::int32_t jump[3]{};
         // an edit left some of it in the blocks it changed; see noteStep()
         bool keptSome{false};
+        /* Its box as undo or redo last put it back (ChangesSide); grown by edits since. A
+         * change taken back out cannot shrink a union of boxes, so the box from before the
+         * step is restored instead. */
+        bool boxSet{false};
+        std::int32_t boxMin[3]{};
+        std::int32_t boxMax[3]{};
     };
     std::unordered_map<std::uint64_t, Adjusted> adjusted;
     Record presented(const Adjusted &) const;
@@ -500,6 +506,8 @@ private:
     bool fromAnnotation{false};// the list came from the annotation alone: the dataset stores none
     bool partial{false};       // the list is a scan an earlier session left partway
     bool paintedSince{false};  // painted, or another annotation opened, after the scan read it
+    bool liveEdited{false};    // edits changed the rows since the scan that made them (noteStep)
+    std::uint64_t rowsEpoch{0};// moves when the rows are replaced by ones edits did not reach; see ChangesSide
     bool listPainted{false};   // the list includes an annotation's painting
     QString annotationOnlyWhy; // why the list is the annotation alone, when it is
     bool warnedTruncated{false};
