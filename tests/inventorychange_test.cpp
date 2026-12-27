@@ -296,6 +296,158 @@ void testKeptVoxel() {
           "holds() finds what is there and only that");
 }
 
+// A 16³ magnification-1 volume of a few overlapping boxes, and its 8³ magnification-2 block.
+std::vector<std::uint64_t> fineVolume() {
+    std::vector<std::uint64_t> f(16 * 16 * 16, 0);
+    const auto put = [&](int x0, int y0, int z0, int x1, int y1, int z1, std::uint64_t id) {
+        for (int z = z0; z <= z1; ++z) for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x) f[(z * 16 + y) * 16 + x] = id;
+    };
+    put(1, 1, 1, 10, 9, 12, 1);// odd edges, so a coarse voxel straddles them
+    put(7, 3, 2, 14, 14, 9, 2);
+    put(3, 11, 5, 9, 15, 15, 3);
+    put(12, 0, 11, 15, 6, 15, 4);
+    return f;
+}
+std::uint64_t at16(const std::vector<std::uint64_t> & f, int x, int y, int z) { return f[(z * 16 + y) * 16 + x]; }
+std::vector<std::uint64_t> downsample(const std::vector<std::uint64_t> & f, const bool majority) {
+    std::vector<std::uint64_t> c(8 * 8 * 8);
+    for (int z = 0; z < 8; ++z) for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) {
+        if (!majority) {
+            c[(z * 8 + y) * 8 + x] = at16(f, 2 * x, 2 * y, 2 * z);
+            continue;
+        }
+        std::map<std::uint64_t, int> votes;
+        for (int dz = 0; dz < 2; ++dz) for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) ++votes[at16(f, 2 * x + dx, 2 * y + dy, 2 * z + dz)];
+        c[(z * 8 + y) * 8 + x] = std::max_element(votes.begin(), votes.end(), [](auto & l, auto & r){ return l.second < r.second; })->first;
+    }
+    return c;
+}
+// the 8³ magnification-1 block of a 16³ volume at (ox, oy, oz)
+std::vector<std::uint64_t> subBlock(const std::vector<std::uint64_t> & f, int ox, int oy, int oz) {
+    std::vector<std::uint64_t> b(512);
+    for (int z = 0; z < 8; ++z) for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) b[(z * 8 + y) * 8 + x] = at16(f, ox + x, oy + y, oz + z);
+    return b;
+}
+
+void testOverlayCoarserPaint() {
+    for (const bool majority : {false, true}) {
+        std::printf("painting at 2× over a 1× scan (%s pyramid)\n", majority ? "majority" : "sampled");
+        const auto fine = fineVolume();
+        const auto stored = downsample(fine, majority);
+        auto painted = stored;
+        for (int z = 1; z <= 2; ++z) for (int y = 1; y <= 2; ++y) for (int x = 1; x <= 2; ++x) painted[(z * 8 + y) * 8 + x] = 99;// a new object inside 1
+        for (int z = 2; z <= 3; ++z) for (int y = 3; y <= 5; ++y) painted[(z * 8 + y) * 8 + 5] = 0;// part of 2 erased
+        std::size_t untouchedChanged = 0, oldChanged = 0, paintedInside = 0, paintedLaid = 0;
+        std::map<std::uint64_t, long> countNew, countOld, countBefore;
+        const std::int32_t shape[3]{8, 8, 8}, step[3]{1, 1, 1}, base[3]{0, 0, 0}, s[3]{2, 2, 2}, from[3]{0, 0, 0}, to[3]{7, 7, 7};
+        for (int oz = 0; oz < 16; oz += 8) for (int oy = 0; oy < 16; oy += 8) for (int ox = 0; ox < 16; ox += 8) {
+            auto block = subBlock(fine, ox, oy, oz);
+            const auto original = block;
+            const std::int32_t o[3]{ox, oy, oz};
+            objinv::overlayPaintedLevel(block, painted, shape, o, step, base, s, from, to, true);
+            for (int z = 0; z < 8; ++z) for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) {
+                const auto i = (z * 8 + y) * 8 + x;
+                const auto c = ((oz + z) / 2 * 8 + (oy + y) / 2) * 8 + (ox + x) / 2;
+                ++countBefore[original[i]];
+                ++countNew[block[i]];
+                ++countOld[painted[c]];// laid whole, as before
+                oldChanged += painted[c] != original[i];
+                if (painted[c] == stored[c]) {
+                    untouchedChanged += block[i] != original[i];
+                } else if (painted[c] == 99) {
+                    ++paintedInside;
+                    paintedLaid += block[i] == 99;
+                }
+            }
+        }
+        check(untouchedChanged == 0, "no voxel under an unpainted coarse voxel changes (" + std::to_string(untouchedChanged)
+              + "; laid whole, " + std::to_string(oldChanged) + " voxels changed)");
+        check(paintedLaid == paintedInside && paintedInside == 64, "the new object is laid where painted: " + std::to_string(paintedLaid) + " of " + std::to_string(paintedInside));
+        check(countNew[3] == countBefore[3] && countNew[4] == countBefore[4], "objects the painting missed keep their counts ("
+              + std::to_string(countNew[3]) + "/" + std::to_string(countBefore[3]) + ", " + std::to_string(countNew[4]) + "/" + std::to_string(countBefore[4])
+              + "; laid whole " + std::to_string(countOld[3]) + ", " + std::to_string(countOld[4]) + ")");
+        check(countNew[2] < countBefore[2], "the erased part of 2 is gone (" + std::to_string(countNew[2]) + " of " + std::to_string(countBefore[2]) + ")");
+    }
+}
+
+void testOverlayFinerPaint() {
+    for (const bool majority : {false, true}) {
+        std::printf("painting at 1× over a 2× scan (%s pyramid)\n", majority ? "majority" : "sampled");
+        const auto fine = fineVolume();
+        auto edited = fine;
+        for (int z = 2; z <= 5; ++z) for (int y = 2; y <= 5; ++y) for (int x = 2; x <= 5; ++x) edited[(z * 16 + y) * 16 + x] = 99;
+        auto block = downsample(fine, majority);
+        const auto stored = block;
+        const std::int32_t shape[3]{8, 8, 8}, o[3]{0, 0, 0}, step[3]{2, 2, 2}, s[3]{1, 1, 1};
+        // only the 1× block at the origin was painted: it covers coarse voxels 0–3 on each axis
+        const auto painted = subBlock(edited, 0, 0, 0);
+        const std::int32_t base[3]{0, 0, 0}, from[3]{0, 0, 0}, to[3]{3, 3, 3};
+        objinv::overlayPaintedLevel(block, painted, shape, o, step, base, s, from, to, true);
+        std::size_t untouchedChanged = 0, inside = 0, laid = 0;
+        for (int z = 0; z < 8; ++z) for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) {
+            const auto i = (z * 8 + y) * 8 + x;
+            bool touched = false;
+            for (int dz = 0; dz < 2; ++dz) for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) {
+                touched = touched || edited[((2 * z + dz) * 16 + 2 * y + dy) * 16 + 2 * x + dx] != fine[((2 * z + dz) * 16 + 2 * y + dy) * 16 + 2 * x + dx];
+            }
+            if (!touched) {
+                untouchedChanged += block[i] != stored[i];
+            } else if (x >= 1 && x <= 2 && y >= 1 && y <= 2 && z >= 1 && z <= 2) {
+                ++inside;
+                laid += block[i] == 99;
+            }
+        }
+        check(untouchedChanged == 0, "no coarse voxel over unpainted ones changes (" + std::to_string(untouchedChanged) + ")");
+        check(laid == inside && inside == 8, "the coarse voxels painted through take the paint: " + std::to_string(laid) + " of " + std::to_string(inside));
+    }
+}
+
+void testOverlayNothingStored() {
+    std::puts("over a block with nothing stored, the painting is laid whole");
+    const auto fine = fineVolume();
+    const auto painted = downsample(fine, false);
+    std::vector<std::uint64_t> block(512, 0);
+    const std::int32_t shape[3]{8, 8, 8}, o[3]{8, 0, 8}, step[3]{1, 1, 1}, base[3]{0, 0, 0}, s[3]{2, 2, 2}, from[3]{0, 0, 0}, to[3]{7, 7, 7};
+    objinv::overlayPaintedLevel(block, painted, shape, o, step, base, s, from, to, false);
+    bool all = true;
+    for (int z = 0; z < 8; ++z) for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) {
+        all = all && block[(z * 8 + y) * 8 + x] == painted[((8 + z) / 2 * 8 + y / 2) * 8 + (8 + x) / 2];
+    }
+    check(all, "every voxel takes the painted one at its place");
+}
+
+void testTakeToNone() {
+    std::puts("an object erased whole at a coarse scan level reads none, and undo puts it back");
+    const double faceRatio[3]{4, 4, 4};
+    Record base;
+    base.voxels = 50;// at 2×: about 400 magnification-1 voxels by the scan's count
+    base.faces[0] = 20;
+    Change since;
+    since.voxels = -300;// edits so far
+    since.faces[0] = -40;
+    Change last;
+    last.voxels = -50;// the edit that took the rest: only 350 there were, by this level's voxels
+    last.faces[0] = -20;
+    last.lost = true;
+    auto total = since;
+    total.add(last);
+    const auto roughly = objinv::adjusted(base, total, 8, faceRatio);
+    check(roughly.voxels == 6, "without: " + std::to_string(roughly.voxels) + " voxels left, never \"erased\"");
+    objinv::takeToNone(last, base, since, 8, faceRatio);
+    total = since;
+    total.add(last);
+    const auto none = objinv::adjusted(base, total, 8, faceRatio);
+    check(none.voxels == 0 && none.faces[0] == 0, "with: none (" + std::to_string(none.voxels) + " voxels, " + std::to_string(none.faces[0]) + " faces)");
+    total.add(last, -1);
+    const auto back = objinv::adjusted(base, total, 8, faceRatio);
+    const auto before = objinv::adjusted(base, since, 8, faceRatio);
+    check(back.voxels == before.voxels && back.faces[0] == before.faces[0], "undo: " + std::to_string(back.voxels) + " again");
+    Change already;
+    already.voxels = -900;
+    objinv::takeToNone(already, base, since, 8, faceRatio);
+    check(already.voxels == -900, "a change that already reaches none is left as it is");
+}
+
 void testUnchangedBlock() {
     std::puts("an unchanged block contributes nothing");
     const std::int32_t origin[3]{0, 0, 0};
@@ -314,6 +466,10 @@ int main() {
     testCoarseScan();
     testKeptVoxel();
     testUnchangedBlock();
+    testOverlayCoarserPaint();
+    testOverlayFinerPaint();
+    testOverlayNothingStored();
+    testTakeToNone();
     std::printf("%s\n", failures == 0 ? "all passed" : "FAILURES");
     return failures == 0 ? 0 : 1;
 }

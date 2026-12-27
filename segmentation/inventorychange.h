@@ -342,4 +342,108 @@ inline void applyTo(Record & r, const Change & c, const int sign) {
     }
 }
 
+/* Makes `change` take a row scanned at a coarse level to no voxels and no faces: `base` as
+ * the scan tallied it, `since` the edits already added (adjusted()). Only ever adds loss, so a
+ * change that already reaches none is left as it is, and taking it back out with add(…, -1)
+ * restores the row exactly. */
+inline void takeToNone(Change & change, const Record & base, const Change & since, const double voxelRatio, const double (& faceRatio)[3]) {
+    const auto toNone = [](const std::uint64_t scanUnits, const double ratio, const std::int64_t sinceUnits) {
+        return -static_cast<std::int64_t>(std::ceil(static_cast<double>(scanUnits) * ratio)) - sinceUnits;
+    };
+    change.voxels = std::min(change.voxels, toNone(base.voxels, voxelRatio, since.voxels));
+    for (int a = 0; a < 3; ++a) {
+        change.faces[a] = std::min(change.faces[a], toNone(base.faces[a], faceRatio[a], since.faces[a]));
+    }
+}
+
+/* Lays a block painted at another level over a block being scanned, where the painting
+ * changed it. `voxels` is the scanned block (shape `shape`, origin `o`, voxel step `step`, in
+ * magnification-1 units); `painted` the other level's block, the same shape, at origin `base`
+ * with voxel step `s`; `from`–`to` the scanned block's voxels it covers.
+ *
+ * The painted block holds the whole block at its level: the strokes and everything the
+ * strokes did not touch. Laid over whole, as it used to be, the untouched part replaced
+ * this level's voxels with the other level's, so one stroke at 2× moved the count of every
+ * object in a 256³ region of a 1× list, and the same at a coarse level for painting at 1×.
+ *
+ * Which of its voxels were painted is not recorded, but where the painting left a voxel as
+ * it was, its value is still among the finer voxels it stands for: a magnification is made
+ * by sampling or by majority, and either picks one of them. So a stored voxel is kept where
+ * the voxels covering it at the other level still include its value, and takes the painted
+ * one where they do not. Exact away from the strokes; along their edges a voxel painted
+ * the colour of a neighbour can be missed. With nothing stored, the painting is all there
+ * is, and is laid whole. */
+template<typename V>
+void overlayPaintedLevel(std::vector<V> & voxels, const std::vector<V> & painted,
+                         const std::int32_t (& shape)[3], const std::int32_t (& o)[3], const std::int32_t (& step)[3],
+                         const std::int32_t (& base)[3], const std::int32_t (& s)[3],
+                         const std::int32_t (& from)[3], const std::int32_t (& to)[3], const bool stored) {
+    const auto here = [&](const std::int32_t x, const std::int32_t y, const std::int32_t z) -> V & {
+        return voxels[(static_cast<std::size_t>(z) * shape[1] + y) * shape[0] + x];
+    };
+    const auto there = [&](const std::int32_t x, const std::int32_t y, const std::int32_t z) {
+        return painted[(static_cast<std::size_t>(z) * shape[1] + y) * shape[0] + x];
+    };
+    const bool coarser = s[0] >= step[0] && s[1] >= step[1] && s[2] >= step[2];
+    if (coarser) {
+        // each painted voxel stands for a box of this block's voxels; it replaces them all, or none
+        std::int32_t pFrom[3], pTo[3];
+        for (int a = 0; a < 3; ++a) {
+            pFrom[a] = (o[a] + from[a] * step[a] - base[a]) / s[a];
+            pTo[a] = (o[a] + to[a] * step[a] - base[a]) / s[a];
+        }
+        for (std::int32_t pz = pFrom[2]; pz <= pTo[2]; ++pz)
+        for (std::int32_t py = pFrom[1]; py <= pTo[1]; ++py)
+        for (std::int32_t px = pFrom[0]; px <= pTo[0]; ++px) {
+            const std::int32_t p[3]{px, py, pz};
+            std::int32_t lo[3], hi[3];// this block's voxels inside that painted one
+            for (int a = 0; a < 3; ++a) {
+                lo[a] = std::max(from[a], (base[a] + p[a] * s[a] - o[a] + step[a] - 1) / step[a]);
+                hi[a] = std::min(to[a], (base[a] + (p[a] + 1) * s[a] - 1 - o[a]) / step[a]);
+            }
+            const auto value = there(px, py, pz);
+            bool keep = false;
+            for (std::int32_t z = lo[2]; stored && !keep && z <= hi[2]; ++z)
+            for (std::int32_t y = lo[1]; !keep && y <= hi[1]; ++y)
+            for (std::int32_t x = lo[0]; !keep && x <= hi[0]; ++x) {
+                keep = here(x, y, z) == value;
+            }
+            if (keep) {
+                continue;
+            }
+            for (std::int32_t z = lo[2]; z <= hi[2]; ++z)
+            for (std::int32_t y = lo[1]; y <= hi[1]; ++y)
+            for (std::int32_t x = lo[0]; x <= hi[0]; ++x) {
+                here(x, y, z) = value;
+            }
+        }
+        return;
+    }
+    // finer: each of this block's voxels stands for a box of painted ones
+    std::int32_t q[3];
+    for (int a = 0; a < 3; ++a) {
+        q[a] = std::max(1, step[a] / std::max(1, s[a]));
+    }
+    for (std::int32_t z = from[2]; z <= to[2]; ++z)
+    for (std::int32_t y = from[1]; y <= to[1]; ++y)
+    for (std::int32_t x = from[0]; x <= to[0]; ++x) {
+        const std::int32_t g[3]{o[0] + x * step[0], o[1] + y * step[1], o[2] + z * step[2]};
+        std::int32_t p[3], pEnd[3];
+        for (int a = 0; a < 3; ++a) {
+            p[a] = (g[a] - base[a]) / s[a];
+            pEnd[a] = std::min(shape[a], p[a] + q[a]);
+        }
+        auto & voxel = here(x, y, z);
+        bool keep = false;
+        for (std::int32_t pz = p[2]; stored && !keep && pz < pEnd[2]; ++pz)
+        for (std::int32_t py = p[1]; !keep && py < pEnd[1]; ++py)
+        for (std::int32_t px = p[0]; !keep && px < pEnd[0]; ++px) {
+            keep = there(px, py, pz) == voxel;
+        }
+        if (!keep) {
+            voxel = there(p[0], p[1], p[2]);// the painted voxel at the same place, as a sample would take
+        }
+    }
+}
+
 }

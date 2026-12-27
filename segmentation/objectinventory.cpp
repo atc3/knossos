@@ -915,21 +915,14 @@ bool Scanner::overlayPainted(const CoordOfCube & cube, std::vector<std::uint64_t
                 std::fill(std::begin(voxels), std::end(voxels), 0);// nothing stored here: background
             }
             any = true;
-            // every voxel of this block inside that one takes the painted voxel at the same place
             const std::int32_t base[3]{cx * span[0], cy * span[1], cz * span[2]};
             std::int32_t from[3], to[3];// this block's voxels it covers
             for (int a = 0; a < 3; ++a) {
                 from[a] = std::max(0, (base[a] - o[a] + step[a] - 1) / step[a]);
                 to[a] = std::min(shape[a] - 1, (base[a] + span[a] - 1 - o[a]) / step[a]);
             }
-            for (std::int32_t z = from[2]; z <= to[2]; ++z)
-            for (std::int32_t y = from[1]; y <= to[1]; ++y)
-            for (std::int32_t x = from[0]; x <= to[0]; ++x) {
-                const std::int32_t g[3]{o[0] + x * step[0], o[1] + y * step[1], o[2] + z * step[2]};
-                const auto px = (g[0] - base[0]) / s[0], py = (g[1] - base[1]) / s[1], pz = (g[2] - base[2]) / s[2];
-                voxels[(static_cast<std::size_t>(z) * shape[1] + y) * shape[0] + x]
-                        = paintBuffer[(static_cast<std::size_t>(pz) * shape[1] + py) * shape[0] + px];
-            }
+            const std::int32_t levelStep[3]{s[0], s[1], s[2]};
+            overlayPaintedLevel(voxels, paintBuffer, shape, o, step, base, levelStep, from, to, stored);
         }
     }
     return any;
@@ -2717,6 +2710,26 @@ void Inventory::noteStep(const UndoEntry & step) {
             }
         }
     }
+    /* An object an edit left none of. At a coarse scan level a row counts the scan's voxels,
+     * which the edited ones convert into only roughly — the scan's count came from the
+     * downsampled data — so an object erased whole could go on showing a few, never
+     * "erased". When the blocks the edit changed hold none of it any more, and so do the
+     * others its box covers, read where they are in memory, the change takes the row to none
+     * exactly; undo takes the same change back out. Not for an edit at a coarser level than
+     * the scan's: a coarse voxel that is not the object says little about the finer ones. */
+    const auto scanLevel = static_cast<std::size_t>(std::lround(std::log2(std::max(1, mag))));
+    if (!exact && listed && !scanOwnsRows() && step.magIndex <= scanLevel) {
+        for (auto & [id, change] : changes) {
+            const auto keptIt = kept.find(id);
+            const auto row = scanRowOf(id);
+            if (!change.lost || keptIt == std::end(kept) || keptIt->second || !row || !noneLeftNear(id, recs[*row], level, step)) {
+                continue;
+            }
+            const auto a = adjusted.find(id);
+            const auto & base = a != std::end(adjusted) ? a->second.base : recs[*row];
+            takeToNone(change, base, a != std::end(adjusted) ? a->second.since : Change{}, voxelRatio, faceRatio);
+        }
+    }
     applyChanges(changes, 1, [&](const std::uint64_t id){ return listed || wasThere.count(id) == 0; }, &created);
     for (auto it = std::begin(boxes); it != std::end(boxes);) {
         if (const auto box = boxOf(it->first)) {
@@ -2869,6 +2882,42 @@ void Inventory::noteStep(const UndoEntry & step) {
     if (clock.elapsed() > 50) {
         qDebug() << "object inventory:" << step.description << "—" << step.cubes.size() << "block(s) compared in" << clock.elapsed() << "ms";
     }
+}
+
+/* Whether the blocks a row's box covers at `level` hold none of `id`, as they are now: every
+ * one read, resident or from the loader's cache of edited blocks, or the answer is no. The box
+ * gets a scan voxel more on every side, as Erase walks it (eraseObject()). At most 64 blocks:
+ * this runs while an edit closes, and a box that large is not worth the reads. */
+bool Inventory::noneLeftNear(const std::uint64_t id, const Record & r, const Dataset & level, const UndoEntry & step) const {
+    const auto layerId = step.layerId;
+    const auto pad = std::max(1, mag);
+    const auto & bound = level.boundary;
+    const Coordinate first{std::max(0, r.bboxMin[0] - pad), std::max(0, r.bboxMin[1] - pad), std::max(0, r.bboxMin[2] - pad)};
+    const Coordinate last{std::min(bound.x - 1, r.bboxMax[0] + 2 * pad - 1), std::min(bound.y - 1, r.bboxMax[1] + 2 * pad - 1),
+                          std::min(bound.z - 1, r.bboxMax[2] + 2 * pad - 1)};
+    const auto c0 = level.global2cube(first);
+    const auto c1 = level.global2cube(last);
+    if (static_cast<std::int64_t>(c1.x - c0.x + 1) * (c1.y - c0.y + 1) * (c1.z - c0.z + 1) > 64) {
+        return false;
+    }
+    const auto voxels = static_cast<std::size_t>(level.cubeShape.prod());
+    std::vector<SegCode> block(voxels);
+    const auto code = segcode::encode(id);
+    for (int z = c0.z; z <= c1.z; ++z)
+    for (int y = c0.y; y <= c1.y; ++y)
+    for (int x = c0.x; x <= c1.x; ++x) {
+        const CoordOfCube cube{x, y, z};
+        if (!copyResidentCube(layerId, step.magIndex, cube, block.data(), overlayCubeBytes(layerId))) {
+            const auto ids = Loader::Controller::singleton().paintedCube(layerId, step.magIndex, cube);
+            if (ids.empty() || !segcode::uncompressIds(ids.data(), ids.size(), block.data(), voxels)) {
+                return false;// not in memory: it may still be there
+            }
+        }
+        if (holds(block.data(), voxels, code)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 std::uint64_t Inventory::highestId() const {
