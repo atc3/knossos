@@ -36,7 +36,6 @@
  * few downloads. */
 class LabelOnlyLoading {
     std::vector<bool> previous;
-    bool switchedOff{false};// whether any layer actually stopped loading, so restoring matters
     unsigned int loadsAtStart{0};// the loader's request count, to tell whether it was moved
 
 public:
@@ -53,7 +52,15 @@ public:
      *
      * Only when the loader was in fact moved: a brush stroke reads its plane under this too,
      * loading nothing, and restarting the loader after every stroke would abort whatever it
-     * had in flight. Defined in the .cpp so this header need not include the loader. */
+     * had in flight. But then always, whether or not an image layer was switched off: with
+     * the image layers hidden, the label blocks around the crosshair were still pushed out.
+     *
+     * This is the operation's one reload, so a user must not reload itself while this is in
+     * scope. Watershed, Erase object and the slice adoption did: that reload ran with the
+     * image layers off, then this one repeated it, cancelling the label downloads the first
+     * had started outside the view only to ask for them again.
+     *
+     * Defined in the .cpp so this header need not include the loader. */
     ~LabelOnlyLoading();
     LabelOnlyLoading(const LabelOnlyLoading &) = delete;
     LabelOnlyLoading & operator=(const LabelOnlyLoading &) = delete;

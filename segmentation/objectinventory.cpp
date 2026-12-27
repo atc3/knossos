@@ -1783,7 +1783,6 @@ Inventory::Erased Inventory::eraseOne(const quint64 soid, QWidget * const parent
     const auto M = std::max(1, ::state->M);
     const auto here = layer.global2cube(::state->viewerState->currentPosition);
     auto tour = blocktour::plan(elsewhere, M, extentA);
-    bool moved = false;
     for (auto & window : tour) {
         blocktour::Block nearer;
         if (blocktour::centreNearest(window.blocks, {here.x, here.y, here.z}, M, extentA, nearer)) {
@@ -1804,7 +1803,6 @@ Inventory::Erased Inventory::eraseOne(const quint64 soid, QWidget * const parent
             }
             const auto centre = layer.cube2global(CoordOfCube{window.centre[0], window.centre[1], window.centre[2]}) + cubeExtent / 2;
             Loader::Controller::singleton().startLoading(centre, USERMOVE_NEUTRAL, {}, std::move(only));
-            moved = true;
             if (!awaitMove()) {
                 cancelled = true;
                 break;
@@ -1821,10 +1819,7 @@ Inventory::Erased Inventory::eraseOne(const quint64 soid, QWidget * const parent
         }
     }
     progress.setValue(blocks);
-    if (moved) {
-        // LabelOnlyLoading does this too, but only when it switched an image layer off
-        ::state->viewer->loader_notify();
-    }
+    // labelOnly sends the loader back around the user on the way out, if it moved
 
     return {erased, missing, cancelled, true};
 }
