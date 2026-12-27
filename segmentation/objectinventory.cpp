@@ -2778,7 +2778,8 @@ void Inventory::noteStep(const UndoEntry & step) {
         for (auto & [id, change] : changes) {
             const auto keptIt = kept.find(id);
             const auto row = scanRowOf(id);
-            if (!change.lost || keptIt == std::end(kept) || keptIt->second || !row || !noneLeftNear(id, recs[*row], level, step)) {
+            if (!change.lost || keptIt == std::end(kept) || keptIt->second || !row
+                    || (!saidLeftNothing(id, recs[*row]) && !noneLeftNear(id, recs[*row], level, step))) {
                 continue;
             }
             const auto a = adjusted.find(id);
@@ -2938,6 +2939,31 @@ void Inventory::noteStep(const UndoEntry & step) {
     if (clock.elapsed() > 50) {
         qDebug() << "object inventory:" << step.description << "—" << step.cubes.size() << "block(s) compared in" << clock.elapsed() << "ms";
     }
+}
+
+void Inventory::setLeftNothing(std::vector<std::uint64_t> ids, const Coordinate & first, const Coordinate & last) {
+    leftNothing = LeftNothing{{std::begin(ids), std::end(ids)}, first, last};
+}
+
+/* The row's box as the scan's own voxels cover it: a coarse scan's box is made of their
+ * corners, and the object reaches mag - 1 voxels past the last. Not a scan voxel further, as
+ * noneLeftNear() reads: the watershed's box reaches only a voxel or two past the object, so a
+ * row padded that far never fitted inside it. Whatever of the object the scan saw lies in
+ * this box. A piece too small for it to see could lie just outside, as such pieces can
+ * anywhere: a coarse scan misses them. */
+bool Inventory::saidLeftNothing(const std::uint64_t id, const Record & r) const {
+    if (!leftNothing || leftNothing->ids.count(id) == 0) {
+        return false;
+    }
+    const auto reach = std::max(1, mag) - 1;
+    const int first[3]{leftNothing->first.x, leftNothing->first.y, leftNothing->first.z};
+    const int last[3]{leftNothing->last.x, leftNothing->last.y, leftNothing->last.z};
+    for (int a = 0; a < 3; ++a) {
+        if (r.bboxMin[a] < first[a] || r.bboxMax[a] + reach > last[a]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /* Whether the blocks a row's box covers at `level` hold none of `id`, as they are now: every

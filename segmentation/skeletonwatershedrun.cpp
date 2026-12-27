@@ -1108,13 +1108,15 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         const Coordinate gatherLast = vol.toGlobal(fullOrigin[0] + fullDims[0], fullOrigin[1] + fullDims[1], fullOrigin[2] + fullDims[2]) - 1;
         /* Cut short by the movement area, as opposed to the dataset's own edge, past which
          * there is nothing to miss: the object reaches an edge of the area that is not one. */
+        bool cutShort = false;
         for (int a = 0; a < 3; ++a) {
             const int areaLo[3]{vol.areaMin.x, vol.areaMin.y, vol.areaMin.z};
             const int areaHi[3]{vol.areaMax.x, vol.areaMax.y, vol.areaMax.z};
             const int bound[3]{layer.boundary.x, layer.boundary.y, layer.boundary.z};
-            tally.truncated = tally.truncated || (areaLo[a] > 0 && ext.box.lo[a] * vol.step[a] <= areaLo[a])
+            cutShort = cutShort || (areaLo[a] > 0 && ext.box.lo[a] * vol.step[a] <= areaLo[a])
                     || (areaHi[a] < bound[a] - 1 && (ext.box.hi[a] + 1) * vol.step[a] - 1 >= areaHi[a]);
         }
+        tally.truncated = tally.truncated || cutShort;
 
         progress.setLabelText(QObject::tr("Reading object %1 (%2 of %3)…").arg(g.trees.front()->label).arg(gi + 1).arg(groups.size()));
         skelws::Grid grid(dims[0], dims[1], dims[2], skelws::Void);
@@ -1177,11 +1179,13 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
          * extent search never reached can put one there, and it is no seed's anyway. Its
          * voxels then count as background, which cannot change the depth of any voxel the
          * seeds reach: a part not touching theirs is never nearer than their own background. */
+        bool objectInFrame = false;// and so left with its id
         for (int z = 0; z < grid.nz; ++z)
         for (int y = 0; y < grid.ny; ++y)
         for (int x = 0; x < grid.nx; ++x) {
             if ((x == 0 || y == 0 || z == 0 || x == grid.nx - 1 || y == grid.ny - 1 || z == grid.nz - 1) && grid.state[grid.at(x, y, z)] == skelws::Object) {
                 grid.state[grid.at(x, y, z)] = skelws::Background;
+                objectInFrame = true;
             }
         }
 
@@ -1274,6 +1278,13 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         };
         const auto pushesBefore = undo.pushCount();
         std::vector<CoordOfCube> unwritten;
+        /* Every voxel of the object in the box read becomes a piece or the cut: no seed left a
+         * part unreached, none was in the frame, the area did not cut the box short. Then the
+         * inventory can tell that a row inside that box has nothing left, which it could
+         * otherwise only tell, on a coarse list, by reading every block of the row's box. */
+        if (result.unreached == 0 && !objectInFrame && !cutShort) {
+            inventory.setLeftNothing({std::begin(g.ids), std::end(g.ids)}, gatherFirst, gatherLast);
+        }
         {
             const UndoScope scope(QObject::tr("Skeleton watershed: object %1").arg(g.trees.front()->label));
             // the tour waits for blocks with events running: no autosave of a half-written object
@@ -1294,8 +1305,10 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
             if (tour.cancelled || !unwritten.empty()) {
                 // rolled back below, so kept to roll back with however large: dropped, it left the object half split
                 undo.keepNextStepWhateverItsSize();
+                inventory.clearLeftNothing();// not all of it was written
             }
         }
+        inventory.clearLeftNothing();
         const bool pushed = undo.pushCount() != pushesBefore;
         if (tour.cancelled || !unwritten.empty()) {
             // a part-written object is worse than none: roll this one back on its own
