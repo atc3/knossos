@@ -284,6 +284,9 @@ public:
     const QVector<MagOption> & magOptions() const { return mags; }
     QDateTime scannedAt() const { return timestamp; }
     bool complete() const { return currentState == State::Complete; }
+    /* The annotation's painting is gone but the rest of it stays: a merge load keeping only
+     * the skeleton, which clears the segmentation without clearedAnnotation. */
+    void segmentationDropped();
     quint64 cubesDone() const { return done; }
     quint64 cubesTotal() const { return total; }
     int percentDone() const { return total == 0 ? 0 : static_cast<int>(100 * done / total); }

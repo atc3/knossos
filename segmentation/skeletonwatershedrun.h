@@ -62,6 +62,7 @@
 #include <QString>
 
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 class QWidget;
@@ -104,5 +105,14 @@ inline const QString SeedSliver = QStringLiteral("sliver");// no other neck: the
 }
 
 class treeListElement;
-// A hash of a tree's nodes and edges, to tell whether it changed since it was split.
+/* A hash of a tree's nodes and edges, to tell whether it changed since it was split. Of each
+ * node's position and its place in the tree, not its id, because a merge load gives merged
+ * nodes new ids: hashed by id, every split tree of a merged file read as changed since. */
 QString skelwsSeedHash(const treeListElement & tree);
+/* For trees just loaded: a split record (skelws_nodes) written by an older version, a hash of
+ * node ids, becomes skelwsSeedHash's where it still matches. `fileIdOf` maps a merged node's
+ * new id back to the one in the file, which is what that hash was of. */
+void skelwsUpgradeSeedHashes(const std::vector<treeListElement *> & trees, const std::unordered_map<std::uint64_t, std::uint64_t> & fileIdOf);
+/* Forgets every tree's split record (the skelws_* properties): the painting they describe
+ * has been dropped, as a merge load keeping only the skeleton does. */
+void skelwsForgetSplits();
