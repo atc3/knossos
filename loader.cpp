@@ -71,6 +71,12 @@ auto insideCurrentSupercubeWrap = [](const Coordinate & center, const Dataset & 
         return insideCurrentSupercube(dataset.cube2global(coord), center, {state->M, state->M, state->M}, dataset.scaleFactor.componentMul(dataset.cubeShape));
     };
 };
+// a block wholly outside the layer: nothing is stored there, so nothing is fetched for it
+bool outsideDataset(const Dataset & dataset, const CoordOfCube & cubeCoord) {
+    const auto c = dataset.cube2global(cubeCoord);
+    const auto b = dataset.boundary;
+    return c.x < 0 || c.y < 0 || c.z < 0 || c.x >= b.x || c.y >= b.y || c.z >= b.z;
+}
 
 void Loader::Controller::suspendLoader() {
     ++loadingNr;
@@ -747,6 +753,8 @@ const QByteArray * Loader::Worker::payloadFind(const std::size_t layerId, const 
         for (std::size_t i = 0; i < datasets.size(); ++i) {
             payloadClear(i);
         }
+        prefetchFailed.clear();// the server may hold them now
+        prefetchDone.clear();
         payloadFreshness = Dataset::freshness;
     }
     const auto it = payloadIndex.find({layerId, loaderMagnification, cube});
@@ -801,9 +809,12 @@ auto Loader::Worker::dropPrefetch(decltype(prefetches)::iterator it) -> decltype
     reply->disconnect(this);
     if (reply->isFinished() && reply->error() == QNetworkReply::NoError) {
         payloadStore(key.layerId, key.mag, key.cube, reply->read(reply->bytesAvailable()));// arrived, not yet handled
+        prefetchDone.insert(key);
         ++fromPrefetch;
+    } else if (reply->isFinished() && reply->error() != QNetworkReply::OperationCanceledError) {
+        prefetchFailed.insert(key);
     } else {
-        reply->abort();
+        reply->abort();// cancelled before it arrived: asked for again on the next pass
     }
     reply->deleteLater();
     return it;
@@ -842,6 +853,7 @@ QNetworkReply * Loader::Worker::takePrefetch(const std::size_t layerId, const Co
  * path. */
 void Loader::Worker::prefetch(const std::vector<Coordinate> centres) {
     prefetchCentres = centres;
+    prefetchDone.clear();
     startPrefetches();
 }
 
@@ -850,7 +862,13 @@ void Loader::Worker::prefetch(const std::vector<Coordinate> centres) {
  * ahead of a move would hold up the blocks the user is looking at; a move therefore cancels
  * every prefetch it does not take over, and they resume from broadcastProgress() once the
  * move's downloads are done. What is no longer wanted at all is dropped straight away, so
- * skipping quickly through the list never leaves stale requests queued. */
+ * skipping quickly through the list never leaves stale requests queued.
+ *
+ * Each block is asked for at most once per call of prefetch(): one that arrived is in
+ * prefetchDone, one the server refused in prefetchFailed. A pass that finds nothing left to
+ * ask for and nothing on the way forgets the centres, so later moves start nothing. This
+ * used to go on for the rest of the session, without the boundary check: on a 192³ crop
+ * every move after walking the list sent 128 requests for blocks outside it, all 404s. */
 void Loader::Worker::startPrefetches() {
     if (datasets.empty()) {
         return;
@@ -867,7 +885,8 @@ void Loader::Worker::startPrefetches() {
             for (int y = lo.y; y <= hi.y; ++y) {
                 for (int z = lo.z; z <= hi.z; ++z) {
                     for (std::size_t layerId = 0; layerId < datasets.size(); ++layerId) {
-                        if (datasets[layerId].loadingEnabled) {// a hidden layer is not loaded, so not fetched ahead either
+                        // a hidden layer is not loaded, so not fetched ahead either
+                        if (datasets[layerId].loadingEnabled && !outsideDataset(datasets[layerId], {x, y, z})) {
                             wanted.insert({layerId, loaderMagnification, {x, y, z}});
                         }
                     }
@@ -883,6 +902,7 @@ void Loader::Worker::startPrefetches() {
         return;// the move under way first; broadcastProgress() comes back here
     }
     constexpr std::size_t MAX_IN_FLIGHT = 128;
+    std::size_t started{0};
     for (const auto & key : wanted) {
         if (prefetches.size() >= MAX_IN_FLIGHT) {
             break;
@@ -891,6 +911,7 @@ void Loader::Worker::startPrefetches() {
         if (dataset.url.scheme() == "file" || dataset.type == Dataset::CubeType::SNAPPY
                 || dataset.api == Dataset::API::WebKnossos || dataset.api == Dataset::API::GoogleBrainmaps
                 || prefetches.count(key) != 0 || payloadIndex.count(key) != 0
+                || prefetchDone.count(key) != 0 || prefetchFailed.count(key) != 0
                 || (key.layerId < slotDownload.size() && slotDownload[key.layerId].count(key.cube) != 0)) {
             continue;
         }
@@ -917,14 +938,30 @@ void Loader::Worker::startPrefetches() {
         request.setPriority(QNetworkRequest::LowPriority);
         auto * reply = qnam.get(request);
         prefetches.emplace(key, reply);
+        ++started;
         QObject::connect(reply, &QNetworkReply::finished, this, [this, key, reply](){
             prefetches.erase(key);
             if (reply->error() == QNetworkReply::NoError) {
                 payloadStore(key.layerId, key.mag, key.cube, reply->read(reply->bytesAvailable()));
+                prefetchDone.insert(key);
                 ++fromPrefetch;
+            } else if (reply->error() != QNetworkReply::OperationCanceledError) {
+                prefetchFailed.insert(key);// a 404, say: asking again would only get another
             }
             reply->deleteLater();
+            if (prefetches.empty()) {
+                // the next batch past MAX_IN_FLIGHT, or the pass that finds nothing left and stops
+                QTimer::singleShot(0, this, [this](){
+                    if (isFinished && !prefetchCentres.empty()) {
+                        startPrefetches();
+                    }
+                });
+            }
         });
+    }
+    if (started == 0 && prefetches.empty()) {
+        prefetchCentres.clear();// all of it is held, refused or not fetchable: nothing more to do for these
+        prefetchDone.clear();
     }
 }
 
@@ -952,6 +989,11 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                 || datasets[layerId].type != changedDatasets[layerId].type || datasets[layerId].cubeShape != changedDatasets[layerId].cubeShape) {
             payloadClear(layerId);
             abortPrefetches(layerId);
+            for (auto * keys : {&prefetchFailed, &prefetchDone}) {
+                for (auto it = std::begin(*keys); it != std::end(*keys);) {
+                    it = it->layerId == layerId ? keys->erase(it) : std::next(it);
+                }
+            }
         }
     }
     // slotPool[] holds the memory each layer's cubes are loaded into; see SlotPool.
@@ -1036,9 +1078,7 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
     auto startDownload = [this, center, loadingNr](const std::size_t layerId, const Dataset dataset, const CoordOfCube cubeCoord, decltype(slotDownload)::value_type & downloads
             , decltype(slotDecompression)::value_type & decompressions, SlotPool & pool, decltype(state->cube2Pointer)::value_type::value_type & cubeHash){
         auto & opens = slotOpen[layerId];
-        const auto c = dataset.cube2global(cubeCoord);
-        const auto b = dataset.boundary;
-        if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >= b.x || c.y >= b.y || c.z >= b.z) {
+        if (outsideDataset(dataset, cubeCoord)) {
             return;
         }
         if (dataset.isOverlay()) {
