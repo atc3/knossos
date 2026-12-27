@@ -159,6 +159,13 @@ object painted from nothing equals the scan of it. A change and its undo applied
 return it exactly. Coarser scans scale the change and never go below zero. The fallback jump
 position is a voxel the edit left alone. An unchanged block changes nothing.
 
+`overlayPaintedLevel()` lays a block painted at another level over a scanned one. Over a 16³
+volume of overlapping boxes, with its 2× level made by sampling and by majority, painting at
+2× changes no 1× voxel under an unpainted coarse voxel, and lays a new object where it was
+painted, so objects the strokes missed keep their counts exactly; painting at 1× under a 2×
+scan does the same the other way round. With nothing stored the painting is laid whole.
+`takeToNone()` takes a coarse row an edit left nothing of to none, and back on undo.
+
 ```bash
 c++ -std=c++17 -O2 -I .. -o /tmp/invchange_test inventorychange_test.cpp && /tmp/invchange_test
 ```
