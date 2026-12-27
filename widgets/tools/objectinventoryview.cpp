@@ -115,7 +115,7 @@ QVariant ObjectInventoryModel::headerData(const int section, const Qt::Orientati
                                    "KNOSSOS measured this: rescan.");
         case Mag1Voxels: return tr("Approximate size at magnification 1: the scanned voxel count times how many\n"
                                    "magnification-1 voxels one scanned voxel covers (8 per halving). An estimate —\n"
-                                   "nothing at magnification 1 is read. The same as Voxels for a 1× scan.");
+                                   "nothing at magnification 1 is read. Hidden while the list is a 1× scan, where it would repeat Voxels.");
         case Route: return tr("An order that keeps block loads down: from where the crosshair is, each next object is\n"
                               "the one whose surrounding blocks are mostly already loaded, and objects sharing\n"
                               "the same blocks come together. Sort by it to walk the list with . and , while\n"
@@ -881,6 +881,19 @@ void ObjectInventoryView::refreshTagCombo() {
     tagCombo.setEnabled(tagCombo.count() > 2 || tagCombo.currentIndex() != 0);
 }
 
+void ObjectInventoryView::refreshMag1Column() {
+    const bool hide = objinv::Inventory::singleton().scanMag() == 1;
+    if (table.isColumnHidden(ObjectInventoryModel::Mag1Voxels) == hide) {
+        return;
+    }
+    table.setColumnHidden(ObjectInventoryModel::Mag1Voxels, hide);
+    if (hide && table.header()->sortIndicatorSection() == ObjectInventoryModel::Mag1Voxels) {
+        // the same order at 1×, so only the arrow moves; the rows are not sorted again
+        const QSignalBlocker blocker(table.header());
+        table.header()->setSortIndicator(ObjectInventoryModel::Voxels, table.header()->sortIndicatorOrder());
+    }
+}
+
 void ObjectInventoryView::rerouteShown() {
     const auto anchor = model.recordIndexAt(currentRow());
     {
@@ -963,6 +976,9 @@ void ObjectInventoryView::refreshControls() {
 }
 
 void ObjectInventoryView::refreshStatus() {
+    /* Here because every change to the list ends here: one loaded, started over or scanned at
+     * another level, and the header state restored from the last session (loadSettings). */
+    refreshMag1Column();
     auto line = objinv::Inventory::singleton().statusLine();
     const auto shown = model.shownCount();
     const auto held = objinv::Inventory::singleton().records().size();

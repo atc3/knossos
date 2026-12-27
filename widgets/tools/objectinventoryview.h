@@ -189,6 +189,8 @@ private:
     bool continuesScan() const;
     void refreshTagCombo();
     void refreshStatus();
+    // hides "≈ Voxels at 1×" while the list is at 1×, where it repeats Voxels
+    void refreshMag1Column();
     void refreshVisibleRows();
     void rebuildMagCombo();
     void showContextMenu(const QPoint &);
