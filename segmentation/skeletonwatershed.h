@@ -789,30 +789,39 @@ inline bool reseedIslands(const Grid & grid, const std::vector<float> & level, s
             return false;
         }
         auto next = findCandidates(level, labels, sizes, seedSizes, offsets);
-        // a tree that was no candidate and is now one: the climb that took its part goes back
-        std::vector<Label> culprits;
-        for (const auto & n : next) {
-            if (candidate[n.piece] != 0) {
-                continue;
-            }
-            bool rises = false;
-            for (std::size_t s = 0; s < n.uphill.size() && s < ISLAND_STARTS && !rises; ++s) {
-                rises = !islandClimb(n, s, level, labels, offsets).path.empty();
-            }
-            if (!rises) {
-                continue;
-            }
-            const auto culprit = labels[n.uphill.front()];
-            const bool climbedNow = std::any_of(std::begin(climbs), std::end(climbs), [&](const Climb & c){ return c.tree == culprit; });
-            for (const auto & c : climbs) {
-                if (!climbedNow || c.tree == culprit) {
-                    culprits.push_back(c.tree);
+        /* A tree that was no candidate and is now one: the climb that took its part goes back.
+         * Checked again after each take-back, until none is left: two climbs can each have
+         * overrun the same tree, and taking back only the one blamed first would leave the
+         * other with its part — or with the whole object, once the first is gone. A climb
+         * taken back is out of the running (gaveUp), so this ends. */
+        while (true) {
+            std::vector<Label> culprits;
+            for (const auto & n : next) {
+                if (candidate[n.piece] != 0) {
+                    continue;
+                }
+                bool rises = false;
+                for (std::size_t s = 0; s < n.uphill.size() && s < ISLAND_STARTS && !rises; ++s) {
+                    rises = !islandClimb(n, s, level, labels, offsets).path.empty();
+                }
+                if (!rises) {
+                    continue;
+                }
+                const auto culprit = labels[n.uphill.front()];
+                const bool climbedNow = std::any_of(std::begin(climbs), std::end(climbs), [&](const Climb & c){
+                    return c.tree == culprit && gaveUp[c.tree] == 0;
+                });
+                for (const auto & c : climbs) {
+                    if (gaveUp[c.tree] == 0 && (!climbedNow || c.tree == culprit)) {
+                        culprits.push_back(c.tree);
+                    }
                 }
             }
-        }
-        if (!culprits.empty()) {
+            if (culprits.empty()) {
+                break;
+            }
             for (const auto & c : climbs) {
-                if (std::find(std::begin(culprits), std::end(culprits), c.tree) != std::end(culprits)) {
+                if (gaveUp[c.tree] == 0 && std::find(std::begin(culprits), std::end(culprits), c.tree) != std::end(culprits)) {
                     takeBack(c.tree, c.addedBefore, c.deepestBefore);
                 }
             }

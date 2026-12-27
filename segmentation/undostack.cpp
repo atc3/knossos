@@ -493,8 +493,12 @@ void UndoStack::applyEntry(UndoEntry & entry, std::deque<UndoEntry> & opposite, 
      * does not move it. */
     const bool paintingBackground = seg.paintingBackground();
     const auto paintSelection = selectedObjectIds();
-    for (const auto & side : entry.sides) {
-        inverse.sides.push_back(side->current());
+    /* Reversed: restore() below runs a list newest first, which is right for an undo, and
+     * the inverse of an undo is a redo, which must run oldest first. A side added after
+     * another can depend on it — the watershed's tags and jump targets need the inventory
+     * rows the step's ChangesSide brings back. */
+    for (auto it = entry.sides.rbegin(); it != entry.sides.rend(); ++it) {
+        inverse.sides.push_back((*it)->current());
     }
 
     // Cubes that are still in memory are restored in place, which is instant and covers

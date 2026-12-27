@@ -280,6 +280,7 @@ public:
     int scanMag() const { return mag; }
     const std::vector<Record> & records() const { return recs; }
     std::optional<std::size_t> indexOfId(std::uint64_t) const;
+    std::optional<Coordinate> jumpTargetOf(std::uint64_t id) const;// its row's, if it has one
     const QVector<MagOption> & magOptions() const { return mags; }
     QDateTime scannedAt() const { return timestamp; }
     bool complete() const { return currentState == State::Complete; }
