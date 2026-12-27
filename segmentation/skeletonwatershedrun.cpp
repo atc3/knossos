@@ -917,7 +917,10 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
     auto & undo = UndoStack::singleton();
     auto & inventory = objinv::Inventory::singleton();
     std::uint64_t batch = 0;
-    std::set<std::uint64_t> batches;
+    std::vector<std::uint64_t> objectBatches;// per object split, the run step it went into; 0 when it went into none
+    struct CloseBatch {
+        ~CloseBatch() { UndoStack::singleton().closeBatch(); }
+    } closeBatch;// however the run ends
     auto statusSide = std::make_shared<SkelwsSide>();
     const auto setStatus = [&](TreeRec & t, const QVariantHash & changes, SkelwsSide * side){
         if (auto * tree = Skeletonizer::singleton().findTreeByTreeID(t.treeId)) {
@@ -1235,6 +1238,10 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
                 last = {std::min(last.x, gatherLast.x), std::min(last.y, gatherLast.y), std::min(last.z, gatherLast.z)};
                 writeVoxelsFrom(first, last, valuer, true, false);
             });
+            if (tour.cancelled || !unwritten.empty()) {
+                // rolled back below, so kept to roll back with however large: dropped, it left the object half split
+                undo.keepNextStepWhateverItsSize();
+            }
         }
         const bool pushed = undo.pushCount() != pushesBefore;
         if (tour.cancelled || !unwritten.empty()) {
@@ -1302,8 +1309,10 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         }
         if (pushed) {
             batch = undo.foldIntoBatch(batch, QObject::tr("Skeleton watershed"));
-            batches.insert(batch);
             undo.addSide(side);
+        }
+        if (pushed || undo.droppedForSize()) {// a step that came out too large to keep still split it
+            objectBatches.push_back(pushed ? batch : 0);
         }
         for (const auto & [id, pos] : jumpTargets) {
             inventory.setJumpTarget(id, pos);
@@ -1427,13 +1436,30 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         parts << QObject::tr("An object reached past the movement area; only the part inside was split.");
     }
     if (report.changed) {
-        if (undo.droppedForSize()) {
-            parts << QObject::tr("It was too large to keep in the undo history.");
-        } else if (batches.size() > 1) {
-            parts << QObject::tr("It takes %n undo steps.", "", static_cast<int>(batches.size()));
+        /* What undo can still take back, asked of the history rather than assumed: an object's
+         * step over the size ceiling clears the history, and a run over a gigabyte goes on in a
+         * second step, which pushes the first out. Either way it is the earliest objects that
+         * go, so what is left is always the last ones. */
+        std::set<std::uint64_t> held;
+        std::size_t undoable = 0, inNewest = 0;
+        for (const auto b : objectBatches) {
+            if (undo.holdsBatch(b)) {
+                held.insert(b);
+                ++undoable;
+                inNewest += b == batch;
+            }
         }
-        if (!batches.empty()) {
-            undo.renameNewest(QObject::tr("Skeleton watershed: %n object(s)", "", static_cast<int>(tally.objects)));
+        if (undoable == 0) {
+            parts << QObject::tr("It was too large to keep in the undo history.");
+        } else if (undoable < objectBatches.size()) {
+            parts << QObject::tr("Undo takes back only the last %1 of the %n objects split: the others were more than the undo history holds.",
+                                 "", static_cast<int>(objectBatches.size())).arg(undoable);
+        }
+        if (held.size() > 1) {
+            parts << QObject::tr("It takes %n undo steps.", "", static_cast<int>(held.size()));
+        }
+        if (undo.holdsBatch(batch)) {
+            undo.renameNewest(QObject::tr("Skeleton watershed: %n object(s)", "", static_cast<int>(inNewest)));
         }
     }
     report.message = parts.join(QStringLiteral(" "));

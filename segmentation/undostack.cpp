@@ -43,6 +43,7 @@
 #include <snappy.h>
 
 #include <algorithm>
+#include <utility>
 
 namespace {
 /* Ceiling on a single step: one over it drops the whole history (see endScope()).
@@ -306,6 +307,7 @@ std::uint64_t UndoStack::foldIntoBatch(const std::uint64_t batch, const QString 
     const auto startBatch = [&](){
         newest.batch = ++lastBatch;
         newest.description = description;
+        openBatch = newest.batch;
         emit changed();
         return newest.batch;
     };
@@ -334,9 +336,15 @@ std::uint64_t UndoStack::foldIntoBatch(const std::uint64_t batch, const QString 
     into.ownBytes += added;
     into.description = description;
     past.pop_back();
+    openBatch = batch;
     enforceBudget();
     emit changed();
     return batch;
+}
+
+bool UndoStack::holdsBatch(const std::uint64_t batch) const {
+    const auto of = [batch](const UndoEntry & entry){ return entry.batch == batch; };
+    return batch != 0 && (std::any_of(std::begin(past), std::end(past), of) || std::any_of(std::begin(future), std::end(future), of));
 }
 
 void UndoStack::addSide(std::shared_ptr<const UndoSide> side) {
@@ -369,6 +377,7 @@ void UndoStack::endScope() {
     if (--depth != 0) {
         return;
     }
+    const bool keepWhateverSize = std::exchange(keepOversize, false);
     /* An operation that changed no voxels used to be dropped outright, which made merges
      * impossible to undo: a merge is purely a change to the object graph, and the graph is
      * already captured at scope start and restored by applyEntry(). So a voxel-less scope is
@@ -381,7 +390,7 @@ void UndoStack::endScope() {
         return;
     }
     accountForEntry(pending);
-    if (stepBytes(pending) > MAX_STEP_BYTES) {
+    if (stepBytes(pending) > MAX_STEP_BYTES && !keepWhateverSize) {
         // Being honest beats pretending: one operation too big to hold means the history
         // is gone, and the History window says so rather than showing stale entries.
         past.clear();
@@ -427,7 +436,14 @@ void UndoStack::enforceBudget() {
         sizes.push_back(entry.bytes);
     }
     const auto allowance = futureBytes < MAX_TOTAL_BYTES ? MAX_TOTAL_BYTES - futureBytes : 0;
-    for (auto evict = entriesToEvict(sizes, maxSteps, allowance); evict != 0; --evict) {
+    auto evict = entriesToEvict(sizes, maxSteps, allowance);
+    // nor a run's step while it is being built, nor anything after it (closeBatch())
+    for (std::size_t i = 0; openBatch != 0 && i < evict; ++i) {
+        if (past[i].batch == openBatch) {
+            evict = i;
+        }
+    }
+    for (; evict != 0; --evict) {
         past.pop_front();
     }
 }

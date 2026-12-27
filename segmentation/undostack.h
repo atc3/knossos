@@ -160,6 +160,17 @@ public:
      * a step over it is dropped outright, history and all. The new step starts a second
      * batch instead, and the id returned is that batch's. Pass 0 to start the first. */
     std::uint64_t foldIntoBatch(std::uint64_t batch, const QString & description);
+    /* Ends the run foldIntoBatch() was folding into. Until then the run's step is never
+     * evicted to make room: the newest object's step lands beside it before the fold, and
+     * the two together could pass the memory ceiling, which dropped the run's own step from
+     * under it while its report still offered to undo it. */
+    void closeBatch() { openBatch = 0; }
+    // whether a step of this batch is still in the history, to undo or to redo
+    bool holdsBatch(std::uint64_t batch) const;
+    /* Keeps the step the outermost scope closes next even if it is over the size ceiling,
+     * for a caller about to roll it straight back (undoDiscarding()): dropped, it would leave
+     * nothing to roll back with, and the edit half done. Older steps make room as usual. */
+    void keepNextStepWhateverItsSize() { keepOversize = true; }
     // how many steps endScope() has pushed, to tell whether a scope left one
     std::uint64_t pushCount() const { return pushes; }
     // attaches to the newest step; see UndoSide
@@ -208,6 +219,8 @@ private:
     std::uint64_t pushes{0};
     std::uint64_t scopes{0};
     std::uint64_t lastBatch{0};
+    std::uint64_t openBatch{0};// see closeBatch()
+    bool keepOversize{false};  // see keepNextStepWhateverItsSize()
     bool applying{false};// inside applyEntry()
 };
 
