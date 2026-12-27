@@ -151,7 +151,6 @@ void pumpEvents(const int ms) {
 struct Tour {
     const Volume & vol;
     QProgressDialog & progress;
-    bool moved{false};
     bool cancelled{false};
 
     bool resident(const CoordOfCube & b) const { return residentCubePointer(vol.layerId, b) != nullptr; }
@@ -209,7 +208,6 @@ struct Tour {
                 }
                 const auto centre = vol.layer->cube2global(CoordOfCube{window.centre[0], window.centre[1], window.centre[2]}) + extent / 2;
                 Loader::Controller::singleton().startLoading(centre, USERMOVE_NEUTRAL, {}, std::move(only));
-                moved = true;
                 if (!awaitMove()) {
                     cancelled = true;
                     return missing;
@@ -832,16 +830,10 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
     progress.setValue(0);
     progress.show();
     QCoreApplication::processEvents();// up now: see pumpEvents()
-    const LabelOnlyLoading labelOnly;
+    const LabelOnlyLoading labelOnly;// and on the way out, the one reload around the user
     Tour tour{vol, progress};
-    const auto finish = [&](){
-        if (tour.moved) {
-            ::state->viewer->loader_notify();
-        }
-    };
 
     if (!readLabels(initial, vol, tour)) {
-        finish();
         report.message = QObject::tr("Watershed cancelled; nothing was changed.");
         return report;
     }
@@ -892,7 +884,6 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
                                         "Scan the inventory first to rule that out.");
     if (request.all) {
         if (toSplit == 0) {
-            finish();
             report.message = QObject::tr("Watershed all: nothing to split. %1 tree(s) already split and not changed since, %2 alone on their object, %3 not on an object.")
                     .arg(already).arg(singles).arg(offObject.size());
             return report;
@@ -906,7 +897,6 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
                 + (idsSafe ? QString{} : QStringLiteral("\n\n") + idsWarning),
                 QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Ok);
         if (answer != QMessageBox::Ok) {
-            finish();
             report.message = QObject::tr("Watershed all cancelled; nothing was changed.");
             return report;
         }
@@ -1383,7 +1373,6 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
     if (batch != 0 && !statusSide->trees.empty()) {
         undo.addSide(statusSide);
     }
-    finish();
 
     // the report
     QStringList parts;

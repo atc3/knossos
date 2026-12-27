@@ -31,7 +31,6 @@ LabelOnlyLoading::LabelOnlyLoading() : loadsAtStart{Loader::Controller::singleto
     for (auto & dataset : Dataset::datasets) {
         previous.push_back(dataset.loadingEnabled);
         if (!dataset.isOverlay()) {
-            switchedOff = switchedOff || dataset.loadingEnabled;
             dataset.loadingEnabled = false;
         }
     }
@@ -43,7 +42,7 @@ LabelOnlyLoading::~LabelOnlyLoading() {
     }
     // every move of the loader goes through startLoading(), which bumps loadingNr
     const bool loaderMoved = Loader::Controller::singleton().loadingNr.load() != loadsAtStart;
-    if (switchedOff && loaderMoved && state != nullptr && state->viewer != nullptr) {
+    if (loaderMoved && state != nullptr && state->viewer != nullptr) {
         state->viewer->loader_notify();// back around the crosshair, image layers included
     }
 }
