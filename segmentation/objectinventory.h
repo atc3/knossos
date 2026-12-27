@@ -318,7 +318,8 @@ public:
     /* Everything the annotation carries for the inventory: the flags, the tags and the added
      * rows. Version 3; a version-2 file (flags only) still loads. */
     QByteArray stateJson() const;
-    void importStateJson(const QByteArray &);
+    // `merge` adds a merged file's state to the open annotation's instead of replacing it
+    void importStateJson(const QByteArray &, bool merge = false);
 
     /* A short label per id, set by whatever made the object — the skeleton watershed tags the
      * pieces it cuts — so that a batch of new objects can be listed on its own and walked.

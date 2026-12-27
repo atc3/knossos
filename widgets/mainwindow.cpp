@@ -1472,14 +1472,14 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
         const bool multiple = existingCount > 1;
         const auto * overrideAllButton = prompt.addButton(QObject::tr("&Overwrite%1").arg(multiple ? " All" : ""), QMessageBox::AcceptRole);
         const auto * keepAllButton = multiple ? prompt.addButton(QObject::tr("&Keep All"), QMessageBox::AcceptRole) : nullptr;
-        const auto * segmenationKeepButton = existingSegmentation ? prompt.addButton(QObject::tr("Keep%1 Seg&mentaion").arg(multiple ? " only" : ""), QMessageBox::AcceptRole) : nullptr;
+        const auto * segmentationKeepButton = existingSegmentation ? prompt.addButton(QObject::tr("Keep%1 Seg&mentation").arg(multiple ? " only" : ""), QMessageBox::AcceptRole) : nullptr;
         const auto * skeletonKeepButton = existingSkeleton ? prompt.addButton(QObject::tr("Keep%1 &Skeleton").arg(multiple ? " only" : ""), QMessageBox::AcceptRole) : nullptr;
         const auto * cancelButton = prompt.addButton(QMessageBox::Cancel);
         prompt.exec();
         if (prompt.clickedButton() == cancelButton) {
             return false;
         }
-        mergeSegmentation = prompt.clickedButton() == keepAllButton || prompt.clickedButton() == segmenationKeepButton;
+        mergeSegmentation = prompt.clickedButton() == keepAllButton || prompt.clickedButton() == segmentationKeepButton;
         mergeSkeleton = prompt.clickedButton() == keepAllButton || prompt.clickedButton() == skeletonKeepButton;
         if (prompt.clickedButton() == overrideAllButton) {
             Annotation::singleton().clearAnnotation();
@@ -1512,6 +1512,12 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
     auto swcs = std::vector<QString>(plyEndIt, swcEndIt);
     auto zips = std::vector<QString>(swcEndIt, std::end(fileNames));
 
+    /* The inventory's marks as each .k.zip opened carries them, in order. The open
+     * annotation's own entry is dropped first: it is from its last save (saving writes a fresh
+     * one from the live marks), and merging in a file that had none imported it back over
+     * them, undoing every mark made since. */
+    Annotation::singleton().extraFiles.remove(OBJECT_INVENTORY_FILE);
+    QList<QByteArray> inventoryStates;
     try {
         LoadingCursor loadingcursor;
         QSignalBlocker blocker{Skeletonizer::singleton()};
@@ -1534,6 +1540,9 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
         for (const auto & filename : zips) {
             const QString treeCmtOnMultiLoad = multipleFiles ? QFileInfo(filename).fileName() : "";
             annotationFileLoad(filename, mergeSkeleton, treeCmtOnMultiLoad);
+            if (Annotation::singleton().extraFiles.contains(OBJECT_INVENTORY_FILE)) {
+                inventoryStates << Annotation::singleton().extraFiles.take(OBJECT_INVENTORY_FILE);
+            }
             updateRecentFile(filename);
             mergeSkeleton |= multipleFiles;// multiple files have to be merged
         }
@@ -1572,9 +1581,11 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
         }
     }
 
-    if (Annotation::singleton().extraFiles.contains(OBJECT_INVENTORY_FILE)) {
-        // which objects have already been walked: a record of work, so it rides with the annotation
-        widgetContainer.annotationWidget.inventoryTab.importStateJson(Annotation::singleton().extraFiles[OBJECT_INVENTORY_FILE]);
+    /* Which objects have already been walked: a record of work, so it rides with the
+     * annotation. Added to the open annotation's marks when merging into it, and each
+     * further file's to the ones before; only a plain open replaces them. */
+    for (int i = 0; i < inventoryStates.size(); ++i) {
+        widgetContainer.annotationWidget.inventoryTab.importStateJson(inventoryStates[i], i > 0 || mergeSegmentation || mergeSkeleton);
     }
     // keyed by object id, which a merge into an open annotation can renumber, so only on a plain load
     if (!mergeSegmentation && Annotation::singleton().extraFiles.contains(OBJECT_COLOR_KEYS_FILE)) {
