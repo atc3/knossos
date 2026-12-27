@@ -439,6 +439,55 @@ void islands() {
               "island: two climbs overrun one tree, which is not reported as a sliver");
     }
     {
+        /* A line seed at Seed dilation 0 on the flank of ball 0, shallower than the neck to
+         * ball 1. Tree 2, a single node near ball 1's surface, is a sliver and climbs to ball
+         * 1's top; the flood from there crossed the neck before the line's own shallow seed got
+         * going and took all of ball 0, leaving the line's tree 107 voxels — just over a sliver,
+         * so nothing said so. The line's tree is now anchored at the top its seed climbs to, and
+         * keeps ball 0, while tree 2 keeps ball 1. Spacing 9 × 9 × 25, as the datasets. */
+        const int nx = 58, ny = 32, nz = 27;
+        const Ball balls[]{{{14, 17, 13}, 11}, {{32, 15, 15}, 10}, {{45, 14, 15}, 4}};
+        const double rod[]{3.2, 3.5};
+        skelws::Grid g(nx, ny, nz, skelws::Void);
+        for (int z = 1; z < nz - 1; ++z)
+        for (int y = 1; y < ny - 1; ++y)
+        for (int x = 1; x < nx - 1; ++x) {
+            bool in = std::any_of(std::begin(balls), std::end(balls), [&](const Ball & b){ return b.has(x, y, z); });
+            for (int b = 0; b < 2 && !in; ++b) {
+                const auto & p = balls[b];
+                const auto & q = balls[b + 1];
+                if (x >= p.c[0] && x <= q.c[0]) {
+                    const double t = static_cast<double>(x - p.c[0]) / (q.c[0] - p.c[0]);
+                    const double cy = p.c[1] + t * (q.c[1] - p.c[1]), cz = p.c[2] + t * (q.c[2] - p.c[2]);
+                    in = (y - cy) * (y - cy) + (z - cz) * (z - cz) <= rod[b] * rod[b];
+                }
+            }
+            g.state[g.at(x, y, z)] = in ? skelws::Object : skelws::Background;
+        }
+        const std::vector<skelws::Tree> trees{nodeAt({44, 13, 12}), nodeAt({35, 21, 14}), nodeAt({27, 21, 16}), nodeAt({13, 9, 8}),
+                                              lineFrom({12, 11, 10}, {26, 8, 17})};
+        skelws::Params p;
+        p.iterations = 0;
+        p.spacing[0] = 9;
+        p.spacing[1] = 9;
+        p.spacing[2] = 25;
+        const auto island = skelws::split(g, trees, p);
+        const std::string name = "island: a line seed's home";
+        checkSplit(g, skelws::seeds(g, trees, 0), island, name);
+        std::size_t ball0 = 0, kept = 0;
+        for (int z = 0; z < nz; ++z)
+        for (int y = 0; y < ny; ++y)
+        for (int x = 0; x < nx; ++x) {
+            if (balls[0].has(x, y, z) && g.state[g.at(x, y, z)] == skelws::Object) {
+                ++ball0;
+                kept += island.labels[g.at(x, y, z)] == 5;
+            }
+        }
+        check(kept * 10 >= ball0 * 9, name + ": the line's tree keeps ball 0 (" + std::to_string(kept) + " of " + std::to_string(ball0) + " voxels)");
+        check(std::find(std::begin(island.moved), std::end(island.moved), 2) != std::end(island.moved)
+              && island.labels[g.at(32, 15, 15)] == 2, name + ": tree 2's seed still moves, and it keeps ball 1's middle");
+    }
+    {
         /* Random two-cell objects with tree 2, and sometimes a tree 3, anywhere in the small
          * cell: whatever happens, a split's invariants hold, a split with no seed moved is the
          * offline one, and a moved tree's piece is bigger than it was. */
