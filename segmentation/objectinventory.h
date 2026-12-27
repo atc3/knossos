@@ -211,9 +211,10 @@ private:
      *
      * readPainted: the block as painted at the scan's own level, read instead of fetching the
      * stored one, which it replaces whole. overlayPainted: blocks painted at other levels,
-     * laid over the stored voxels — or over background, where nothing is stored — voxel by
-     * voxel at the same place; true when any covers this block. deliver: counts what the
-     * stored block read as, lays the paint over it and folds in whatever there is. */
+     * laid over the stored voxels where the painting changed them (overlayPaintedLevel()) — or whole
+     * over background, where nothing is stored; true when any covers this block. deliver:
+     * counts what the stored block read as, lays the paint over it and folds in whatever
+     * there is. */
     bool readPainted(const CoordOfCube &, std::vector<std::uint64_t> & out);
     bool overlayPainted(const CoordOfCube &, std::vector<std::uint64_t> & voxels, bool stored);
     void deliver(const CoordOfCube &, Fetch fetched);
@@ -443,6 +444,8 @@ private:
     std::optional<std::size_t> extraOf(std::uint64_t id) const;
     // how many magnification-1 voxels, and faces along each axis, one of the scan's covers
     void scanUnits(double & voxelRatio, double (& faceRatio)[3]) const;
+    // whether nothing of `id` is left in the blocks of its row's box; see noteStep()
+    bool noneLeftNear(std::uint64_t id, const Record & row, const Dataset & level, const UndoEntry & step) const;
     // the painting changed after the list read it; see mayBeStale()
     void markStale();
     bool layerUsable(QString & why) const;
