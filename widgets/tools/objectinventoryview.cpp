@@ -51,6 +51,20 @@
 #include <cmath>
 
 namespace {
+// "12, 34, 56" for a question or a status line; past ten ids, the first ten and a count
+QString idList(const std::vector<quint64> & ids) {
+    constexpr std::size_t shown = 10;
+    QStringList parts;
+    for (std::size_t i = 0; i < std::min(ids.size(), shown); ++i) {
+        parts << QString::number(ids[i]);
+    }
+    auto list = parts.join(", ");
+    if (ids.size() > shown) {
+        list += ObjectInventoryView::tr(" and %n more", "", static_cast<int>(ids.size() - shown));
+    }
+    return list;
+}
+
 /* Nanometres per voxel at the magnification the inventory was scanned at — the voxels its
  * counts are in, so the size sphericity has to be computed in. */
 void scanVoxelNm(double (& nm)[3]) {
@@ -612,7 +626,9 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     deleteButton.setToolTip(tr("Set every voxel of the selected object to background, for removing a\n"
                                "false positive outright. Walks the object's own bounding box and is\n"
                                "one undo step. Delete or Backspace does it while this list has focus, and\n"
-                               "%1 from anywhere, on the object . and , last moved to.").arg(QKeySequence(Qt::CTRL + Qt::Key_Backspace).toString(QKeySequence::NativeText)));
+                               "%1 from anywhere, on the object . and , last moved to.\n"
+                               "Backspace in a viewport erases the object selected there instead, every\n"
+                               "label of it, whether or not the list is on it.").arg(QKeySequence(Qt::CTRL + Qt::Key_Backspace).toString(QKeySequence::NativeText)));
     magCombo.setToolTip(tr("How much detail to read. Coarser is much faster but misses small objects."));
     minVoxelsSpin.setRange(0, 1000000000);
     minVoxelsSpin.setSingleStep(50);
@@ -1123,28 +1139,90 @@ void ObjectInventoryView::showContextMenu(const QPoint & pos) {
  * then Return. It is a chord rather than a bare key, it is confirmed, and it is one undo
  * step — three separate chances to stop a stray keypress taking an object with it. */
 void ObjectInventoryView::eraseCurrentEntry() {
-    auto & inv = objinv::Inventory::singleton();
     const auto * record = model.recordAt(currentRow());
     if (record == nullptr) {
         emit message(tr("Erase: select an object in the inventory first, or move to one with . and ,"));
         return;
     }
+    confirmAndErase({record->id});
+}
+
+/* Erase what is selected in the segmentation: Backspace in a viewport.
+ *
+ * The selection rather than the current row, because an object picked by clicking it in a
+ * viewport never moves the list, so ⌘⌫ would erase whatever row the list was last on. When
+ * the selection came from the list (. and , or z), the two are the same object anyway.
+ *
+ * Every label of every selected object: a merged object draws as one, and erasing only the
+ * label a stroke would write would leave the rest of it on screen. The labels need rows,
+ * because a row's box is what the erase walks; the question names any that have none.
+ *
+ * A bare key, unlike ⌘⌫, so the question matters more: it names the labels and counts the
+ * voxels, and Return erases. Delete (fn+⌫ on a Mac) is still node deletion in the viewports. */
+void ObjectInventoryView::eraseSelectedObjects() {
+    auto & inv = objinv::Inventory::singleton();
+    const auto selected = Segmentation::singleton().selectedSubobjectIds();
+    const auto background = Segmentation::singleton().getBackgroundId();
+    std::vector<quint64> listed, notListed;
+    for (const auto id : selected) {
+        if (id == background) {
+            continue;
+        }
+        (inv.indexOfId(id) ? listed : notListed).push_back(id);
+    }
+    if (listed.empty() && notListed.empty()) {
+        emit message(tr("Erase: nothing is selected."));
+        return;
+    }
+    if (listed.empty()) {
+        const auto ids = idList(notListed);
+        emit message(inv.records().empty() ? tr("Erase: scan in Annotation ▸ Inventory first — its list gives the extent to erase.")
+                     : !inv.complete()     ? tr("Erase: %1 is not in the inventory list yet — let the scan finish.").arg(ids)
+                     : inv.scanMag() > 1   ? tr("Erase: %1 is not in the inventory list, so its extent is not known. A finer scan may list it.").arg(ids)
+                                           : tr("Erase: %1 is not in the inventory list; the scan found none of its voxels.").arg(ids));
+        return;
+    }
+    confirmAndErase(listed, notListed);
+}
+
+void ObjectInventoryView::confirmAndErase(const std::vector<quint64> & ids, const std::vector<quint64> & notListed) {
+    auto & inv = objinv::Inventory::singleton();
     if (inv.state() == objinv::State::Scanning) {
         emit message(tr("Erase: pause the inventory scan first."));
         return;
     }
-    const auto soid = record->id;
-    const auto voxels = record->voxels;
+    std::uint64_t voxels = 0;
+    for (const auto id : ids) {
+        if (const auto at = inv.indexOfId(id)) {
+            voxels += inv.records()[*at].voxels;
+        }
+    }
     QMessageBox ask{QMessageBox::Question, tr("Erase object"),
-                    tr("Set every voxel of object %1 to background?").arg(soid),
+                    ids.size() == 1 ? tr("Set every voxel of object %1 to background?").arg(ids.front())
+                                    : tr("Set every voxel of these %n labels to background?", "", static_cast<int>(ids.size())),
                     QMessageBox::Cancel, this};
-    ask.setInformativeText(tr("About %1 voxels at the scanned magnification. This is one undo step.").arg(voxels));
+    QStringList detail;
+    if (ids.size() > 1) {
+        detail << idList(ids) + ".";
+    }
+    detail << tr("About %1 voxels at the scanned magnification. This is one undo step.").arg(voxels);
+    if (!notListed.empty()) {
+        detail << tr("Not in the inventory list, so left as they are: %1.").arg(idList(notListed));
+    }
+    ask.setInformativeText(detail.join("\n\n"));
     auto * erase = ask.addButton(tr("Erase"), QMessageBox::DestructiveRole);
-    ask.setDefaultButton(erase);
+    /* Return erases one label, so the false-positive loop stays a key and Return. Several
+     * are a merged object, which in Merge Tracing can be a whole traced cell, reached by
+     * Backspace from a habit of deleting nodes with it: Return keeps them. */
+    if (ids.size() == 1) {
+        ask.setDefaultButton(erase);
+    } else {
+        ask.setDefaultButton(QMessageBox::Cancel);
+    }
     ask.setEscapeButton(QMessageBox::Cancel);
     ask.exec();
     if (ask.clickedButton() == erase) {
-        inv.eraseObject(soid, this);
+        inv.eraseObjects(ids, this);
         refreshVisibleRows();
     }
 }

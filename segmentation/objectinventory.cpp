@@ -1688,21 +1688,21 @@ void Inventory::scanAnnotation(QWidget * const parent, const QString & why) {
     }
 }
 
-bool Inventory::eraseObject(const quint64 soid, QWidget * const parent) {
+Inventory::Erased Inventory::eraseOne(const quint64 soid, QWidget * const parent) {
     const auto at = indexOfId(soid);
     if (!at) {
         emit warning(tr("That object is not in the list."));
-        return false;
+        return {};
     }
     const auto layerId = Segmentation::singleton().layerId;
     if (layerId >= Dataset::datasets.size()) {
-        return false;
+        return {};
     }
     const auto & layer = Dataset::datasets[layerId];
     const auto background = Segmentation::singleton().getBackgroundId();
     if (soid == background) {
         emit warning(tr("That is the background id; there is nothing to erase."));
-        return false;
+        return {};
     }
     const auto record = recs[*at];// by value: the walk below moves the crosshair and loads blocks
     /* The stored box is in coarse voxels at the scan magnification: bboxMax is the *origin*
@@ -1833,16 +1833,53 @@ bool Inventory::eraseObject(const quint64 soid, QWidget * const parent) {
         ::state->viewer->loader_notify();
     }
 
-    if (missing != 0) {
-        // never silently: a skipped block means part of the object is still there
-        emit warning(tr("Erased %1 voxels of object %2, but %3 block(s) would not load and were skipped — "
-                        "some of it may remain.").arg(erased).arg(soid).arg(missing));
-    } else if (cancelled) {
-        emit warning(tr("Cancelled after erasing %1 voxels of object %2. What was erased is kept.").arg(erased).arg(soid));
-    } else {
-        emit warning(tr("Erased %1 voxels of object %2.").arg(erased).arg(soid));
+    return {erased, missing, cancelled, true};
+}
+
+bool Inventory::eraseObject(const quint64 soid, QWidget * const parent) {
+    return eraseObjects({soid}, parent);
+}
+
+bool Inventory::eraseObjects(const std::vector<quint64> & soids, QWidget * const parent) {
+    if (soids.empty()) {
+        return false;
     }
-    return erased != 0;
+    /* The step each walk opens collapses into this one (UndoScope nests), and the autosave
+     * is held between walks as well as during them: a save then would keep half the set. */
+    const UndoScope undoScope(soids.size() == 1 ? tr("Erase object %1").arg(soids.front())
+                                                : tr("Erase %n labels", "", static_cast<int>(soids.size())));
+    const QSignalBlocker noAutosave(Annotation::singleton().autoSaveTimer);
+    Erased total;
+    std::size_t walked = 0;
+    for (const auto soid : soids) {
+        const auto one = eraseOne(soid, parent);
+        total.voxels += one.voxels;
+        total.missing += one.missing;
+        total.ran |= one.ran;
+        walked += one.ran ? 1 : 0;
+        if (one.cancelled) {
+            total.cancelled = true;
+            break;
+        }
+    }
+    if (!total.ran) {
+        return false;// eraseOne() said why
+    }
+    const auto what = soids.size() == 1 ? tr("object %1").arg(soids.front())
+                                        : tr("%n labels", "", static_cast<int>(soids.size()));
+    if (total.missing != 0) {
+        // never silently: a skipped block means part of the object is still there
+        emit warning(tr("Erased %1 voxels of %2, but %3 block(s) would not load and were skipped — "
+                        "some of it may remain.").arg(total.voxels).arg(what).arg(total.missing));
+    } else if (total.cancelled) {
+        emit warning(soids.size() == 1
+                     ? tr("Cancelled after erasing %1 voxels of %2. What was erased is kept.").arg(total.voxels).arg(what)
+                     : tr("Cancelled during label %1 of %2, after erasing %3 voxels. What was erased is kept.")
+                       .arg(walked).arg(soids.size()).arg(total.voxels));
+    } else {
+        emit warning(tr("Erased %1 voxels of %2.").arg(total.voxels).arg(what));
+    }
+    return total.voxels != 0;
 }
 
 void Inventory::ensureProbed() {

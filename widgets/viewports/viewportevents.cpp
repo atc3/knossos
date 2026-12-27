@@ -977,6 +977,19 @@ void ViewportBase::handleKeyPress(const QKeyEvent *event) {
                 Skeletonizer::singleton().deleteSelectedNodes();
             }
         }
+    } else if (event->key() == Qt::Key_Backspace) {
+        /* Backspace, the Mac's delete key, erases the selected object after asking: the
+         * inventory's Erase button without going to its row. Delete (fn+⌫ on a Mac) stays
+         * node deletion, above. Not in shape interpolation, where Backspace removes a key
+         * slice in the viewport across the chain (handleShapeInterpolationKey()) and erasing
+         * the object being painted from either of the others would be a nasty surprise.
+         * Ctrl/Cmd+Backspace is the shortcut for the inventory's current row. */
+        const auto meta = event->modifiers().testFlag(Qt::MetaModifier);
+        if (!event->isAutoRepeat() && !ctrl && !alt && !meta
+                && !Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_ShapeInterpolation)
+                && Segmentation::singleton().selectedObjectsCount() > 0) {
+            state->viewer->mainWindow.widgetContainer.annotationWidget.inventoryTab.eraseSelectedObjects();
+        }
     } else if(event->key() == Qt::Key_Escape) {
         if (state->skeletonState->selectedNodes.size() > 1) {// active node is not allowed to be deselected
             QMessageBox prompt{QApplication::activeWindow()};
