@@ -175,6 +175,9 @@ public:
     void jumpToNextEntry(bool forward);
     // erase the current row's object, after asking — the Erase button and ⌘⌫ both land here
     void eraseCurrentEntry();
+    /* Erase what is selected in the segmentation, after asking: Backspace in a viewport.
+     * Every label of every selected object, as one undo step; see the definition. */
+    void eraseSelectedObjects();
     void jumpToRow(int row);
 
     void loadSettings();
@@ -205,6 +208,9 @@ private:
     void refreshVisibleRows();
     void rebuildMagCombo();
     void showContextMenu(const QPoint &);
+    /* Asks, then erases `ids` as one undo step. `notListed`: labels asked for that have no
+     * row, so no box to walk; named in the question so that nothing is left out silently. */
+    void confirmAndErase(const std::vector<quint64> & ids, const std::vector<quint64> & notListed = {});
     int currentRow() const;
     /* Puts the walk back on a record after the rows were rebuilt: its row if it is shown,
      * else no current row and `resumeRow` where . and , go on from (resumeRowAfter). */

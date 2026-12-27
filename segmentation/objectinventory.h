@@ -382,6 +382,9 @@ public slots:
      * resident first — the same discipline the interpolation commit uses, because a write
      * to a block that is not loaded is dropped without a word. Undoable as one step. */
     bool eraseObject(quint64 soid, QWidget * parent = nullptr);
+    /* Several labels as one undo step: those of a merged object, or of every object
+     * selected. Each walks its own box, as above; Cancel stops the rest. */
+    bool eraseObjects(const std::vector<quint64> & soids, QWidget * parent = nullptr);
     void pause();
     // a paused, stalled or partial scan, from where it stopped, unless the painting changed since
     void resume();
@@ -404,6 +407,14 @@ signals:
     void staleChanged();
 
 private:
+    struct Erased {
+        std::size_t voxels{0};
+        std::size_t missing{0};// blocks that would not load
+        bool cancelled{false};
+        bool ran{false};
+    };
+    // one object's walk, for eraseObjects(), which reports the outcome
+    Erased eraseOne(quint64 soid, QWidget * parent);
     // starts the sweep, or continues it from the cache when one is there; see scan()
     void startScan(int mag);
     /* Tallies only the annotation's painted blocks, for a dataset with nothing to sweep. Runs
