@@ -202,10 +202,15 @@ private:
     /* Downloads made ahead of need — see prefetch(). Their bytes only ever go into the
      * payload cache; nothing is decompressed or made resident until a move asks for it. */
     std::unordered_map<PayloadKey, QNetworkReply *, PayloadKeyHash> prefetches;
-    /* Where the last prefetch() asked to fetch for. Kept, not consumed: a move cancels what
-     * is in flight (see downloadAndLoadCubes), and the rest is asked for again once that
-     * move's own blocks are in. */
+    /* Where the last prefetch() asked to fetch for. Kept while there is something left to
+     * fetch: a move cancels what is in flight (see downloadAndLoadCubes), and the rest is
+     * asked for again once that move's own blocks are in. Cleared once nothing is: kept
+     * for good, every later move of the session restarted it (see startPrefetches). */
     std::vector<Coordinate> prefetchCentres;
+    // fetched ahead for these centres, so not fetched again even if the payload cache has dropped it
+    std::unordered_set<PayloadKey, PayloadKeyHash> prefetchDone;
+    // refused by the server (not cancelled): not asked for ahead again until the layer or its freshness changes
+    std::unordered_set<PayloadKey, PayloadKeyHash> prefetchFailed;
     void startPrefetches();
     // cancels one, keeping its bytes if it had already arrived
     decltype(prefetches)::iterator dropPrefetch(decltype(prefetches)::iterator it);

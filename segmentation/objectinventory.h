@@ -287,6 +287,11 @@ public:
     /* The annotation's painting is gone but the rest of it stays: a merge load keeping only
      * the skeleton, which clears the segmentation without clearedAnnotation. */
     void segmentationDropped();
+    /* Whether the list names every id the segmentation holds, so that an id above all of
+     * them is unused: a complete list at 1×, or one made from the annotation alone. A coarser
+     * scan misses small objects by design (2203 found at 1× against 1352 at 4×, on one crop),
+     * and the dataset's highest id may well be one of them. */
+    bool listsEveryId() const { return complete() && !recs.empty() && (mag == 1 || fromAnnotation); }
     quint64 cubesDone() const { return done; }
     quint64 cubesTotal() const { return total; }
     int percentDone() const { return total == 0 ? 0 : static_cast<int>(100 * done / total); }

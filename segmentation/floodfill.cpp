@@ -203,11 +203,10 @@ FloodFillReport runFloodFill(const FloodFillRequest & request, QWidget * const p
     options.pauseAfterMs = 0;// the load rounds below have their own Stop button
 
     // Optionally follow the fill into blocks that were not resident. Each round marks the
-    // cubes it wrote before the view moves — eviction only preserves a cube's edits if it
+    // cubes it wrote before the loader moves — eviction only preserves a cube's edits if it
     // is already queued as modified (loader.cpp), so the order matters.
     const bool mayLoad = request.mayLoadCubes && !request.threeDimensional && !report.stoppedEarly;
     if (mayLoad && !result.deferred.empty()) {
-        const auto startPosition = state->viewerState->currentPosition;
         const auto & dataset = Dataset::datasets[Segmentation::singleton().layerId];
         const auto cubeExtent = dataset.scaleFactor.componentMul(dataset.cubeShape);
 
@@ -216,14 +215,43 @@ FloodFillReport runFloodFill(const FloodFillRequest & request, QWidget * const p
         progress.setWindowModality(Qt::WindowModal);
         progress.setMinimumDuration(400);
 
+        bool moved = false;
         while (!result.deferred.empty() && !result.pendingCubes.empty() && report.loadRounds < MAX_LOAD_ROUNDS) {
             progress.setValue(static_cast<int>(report.loadRounds));
             if (progress.wasCanceled()) {
                 break;
             }
             ++report.loadRounds;
-            const auto target = dataset.cube2global(*std::begin(result.pendingCubes)) + cubeExtent / 2;
-            state->viewer->setPosition(target, USERMOVE_NEUTRAL);
+            /* The fill's plane through a supercube around a block it is waiting for: M×M
+             * blocks, the only ones of the supercube a 2D fill in xy, xz or zy can enter. Only they are
+             * loaded, and the view stays where it is. This used to move the view there,
+             * which loaded the whole supercube (M³ blocks) and then moved it back, loading
+             * the user's own surroundings again: filling a 1096×2554 plane took 775 blocks
+             * from the network and 757 decoded again from the payload cache in 20 rounds,
+             * against 155 and 24 in 18 now. Loading only the pending blocks would need
+             * more than twice the rounds, and MAX_LOAD_ROUNDS would stop larger fills early. */
+            const auto first = *std::begin(result.pendingCubes);
+            const int reach = (std::max(1, state->M) - 1) / 2;
+            auto only = std::make_shared<std::unordered_set<CoordOfCube>>();
+            // an arbitrary view's "2D" fill steps along all three axes (floodFill), so it gets the whole supercube
+            const auto view = request.view;
+            const int rx = view == brush_t::view_t::zy ? 0 : reach;
+            const int ry = view == brush_t::view_t::xz ? 0 : reach;
+            const int rz = view == brush_t::view_t::xy ? 0 : reach;
+            for (int dx = -rx; dx <= rx; ++dx) {
+                for (int dy = -ry; dy <= ry; ++dy) {
+                    for (int dz = -rz; dz <= rz; ++dz) {
+                        const CoordOfCube cube{first.x + dx, first.y + dy, first.z + dz};
+                        const auto corner = dataset.cube2global(cube);
+                        if (corner.x >= 0 && corner.y >= 0 && corner.z >= 0
+                                && corner.x < dataset.boundary.x && corner.y < dataset.boundary.y && corner.z < dataset.boundary.z) {
+                            only->insert(cube);
+                        }
+                    }
+                }
+            }
+            Loader::Controller::singleton().startLoading(dataset.cube2global(first) + cubeExtent / 2, USERMOVE_NEUTRAL, {}, std::move(only));
+            moved = true;
             if (!awaitLoader(progress)) {
                 break;
             }
@@ -235,7 +263,9 @@ FloodFillReport runFloodFill(const FloodFillRequest & request, QWidget * const p
             }
         }
         progress.setValue(MAX_LOAD_ROUNDS);
-        state->viewer->setPosition(startPosition, USERMOVE_NEUTRAL);
+        if (moved) {
+            state->viewer->loader_notify();// whatever those moves pushed out around the user comes back
+        }
     }
     report.boundaryStops = result.deferred.size();
 

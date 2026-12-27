@@ -301,9 +301,7 @@ bool ShapeInterpolation::seedSliceFromPlane(SISlice & slice, const Coordinate & 
     progress.setValue(static_cast<int>(MAX_BLOCKS));
 
     scan.blocks = processed - scan.unreachable;
-    if (mayLoad) {
-        state->viewer->loader_notify();// bring the user's own surroundings back
-    }
+    // labelOnly brings the user's own surroundings back on the way out, if the loader moved
     slice.shrinkToFit();
     return !slice.empty();
 }

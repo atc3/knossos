@@ -151,7 +151,6 @@ void pumpEvents(const int ms) {
 struct Tour {
     const Volume & vol;
     QProgressDialog & progress;
-    bool moved{false};
     bool cancelled{false};
 
     bool resident(const CoordOfCube & b) const { return residentCubePointer(vol.layerId, b) != nullptr; }
@@ -209,7 +208,6 @@ struct Tour {
                 }
                 const auto centre = vol.layer->cube2global(CoordOfCube{window.centre[0], window.centre[1], window.centre[2]}) + extent / 2;
                 Loader::Controller::singleton().startLoading(centre, USERMOVE_NEUTRAL, {}, std::move(only));
-                moved = true;
                 if (!awaitMove()) {
                     cancelled = true;
                     return missing;
@@ -889,16 +887,10 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
     progress.setValue(0);
     progress.show();
     QCoreApplication::processEvents();// up now: see pumpEvents()
-    const LabelOnlyLoading labelOnly;
+    const LabelOnlyLoading labelOnly;// and on the way out, the one reload around the user
     Tour tour{vol, progress};
-    const auto finish = [&](){
-        if (tour.moved) {
-            ::state->viewer->loader_notify();
-        }
-    };
 
     if (!readLabels(initial, vol, tour)) {
-        finish();
         report.message = QObject::tr("Watershed cancelled; nothing was changed.");
         return report;
     }
@@ -940,16 +932,21 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
             treesOnThem += g.trees.size();
         }
     }
-    /* New ids go above every id in the objects' regions and in the inventory. Only a complete
-     * list makes that every id in the dataset: without one, an object elsewhere may already
-     * have one of them, and the two would then act as one. */
-    const bool idsSafe = objinv::Inventory::singleton().complete() && !objinv::Inventory::singleton().records().empty();
-    const auto idsWarning = QObject::tr("The object inventory has no complete list of this dataset's objects, so the new ids are only known "
-                                        "to be unused around the objects split; one may already belong to an object elsewhere. "
-                                        "Scan the inventory first to rule that out.");
+    /* New ids go above every id in the objects' regions and in the inventory. Only a list of
+     * every id makes that every id in the dataset: without one, an object elsewhere may
+     * already have one of them, and the two would then act as one. A complete coarse list is
+     * not one (see listsEveryId), though it used to count as one. */
+    const auto & listed = objinv::Inventory::singleton();
+    const bool idsSafe = listed.listsEveryId();
+    const auto idsWarning = listed.complete() && !listed.records().empty() && listed.scanMag() > 1
+            ? QObject::tr("The object inventory's list is a %1× scan, which misses small objects, so the new ids are only known "
+                          "to be unused around the objects split and in the list; one may already belong to a small object "
+                          "elsewhere. Scan the inventory at 1× first to rule that out.").arg(listed.scanMag())
+            : QObject::tr("The object inventory has no complete list of this dataset's objects, so the new ids are only known "
+                          "to be unused around the objects split; one may already belong to an object elsewhere. "
+                          "Scan the inventory first to rule that out.");
     if (request.all) {
         if (toSplit == 0) {
-            finish();
             report.message = QObject::tr("Watershed all: nothing to split. %1 tree(s) already split and not changed since, %2 alone on their object, %3 not on an object.")
                     .arg(already).arg(singles).arg(offObject.size());
             return report;
@@ -963,7 +960,6 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
                 + (idsSafe ? QString{} : QStringLiteral("\n\n") + idsWarning),
                 QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Ok);
         if (answer != QMessageBox::Ok) {
-            finish();
             report.message = QObject::tr("Watershed all cancelled; nothing was changed.");
             return report;
         }
@@ -1440,7 +1436,6 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
     if (batch != 0 && !statusSide->trees.empty()) {
         undo.addSide(statusSide);
     }
-    finish();
 
     // the report
     QStringList parts;
