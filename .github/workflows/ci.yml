@@ -2,17 +2,20 @@
 #
 # Every push and pull request gets the two Linux jobs, which GitHub picks up within seconds:
 # the unit tests, and a full build of the app with an offscreen smoke test. The macOS build,
-# the platform releases are made for, runs on pushes to master and when started by hand
-# (Actions > CI > Run workflow, on any branch). It is kept off pull requests because GitHub
-# is short of Apple Silicon runners: in December 2026 most macOS jobs here waited the full
-# 15 minutes and were cancelled as "not acquired", and GitHub's own note on them read "Due to
-# capacity constraints, jobs targeting macOS arm64 runners may experience longer queue
-# times." Intel macOS runners are no way round it: Homebrew no longer has bottles for them.
+# the platform releases are made for, runs for release tags (v*) and when started by hand
+# (Actions > CI > Run workflow, on any branch). It is kept off pull requests and ordinary
+# pushes because GitHub is short of Apple Silicon runners: in December 2026 six of eight
+# master pushes waited the full 15 minutes for one and were cancelled as "not acquired",
+# under GitHub's note "Due to capacity constraints, jobs targeting macOS arm64 runners may
+# experience longer queue times." Each of those turned master red, and the noise hid a real
+# macOS failure for three days. Intel macOS runners are no way round it: Homebrew no longer
+# has bottles for them.
 name: CI
 
 on:
   push:
     branches: [master]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -143,7 +146,7 @@ jobs:
 
   build:
     name: Build, unit tests and smoke test (macOS)
-    if: github.event_name != 'pull_request'  # see the top of this file
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')  # see the top of this file
     # macOS 26, GitHub's current standard Apple Silicon image
     runs-on: macos-26
     timeout-minutes: 60  # a cold run, dependencies included, takes about 5
