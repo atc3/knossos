@@ -8,6 +8,7 @@
 
 #include "segmentation/skeletonwatershed.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
@@ -398,6 +399,44 @@ void islands() {
         const std::vector<skelws::Tree> trees{nodeAt({17 / 2, 18 / 2, 18 / 2}), nodeAt({58 / 2, 18 / 2, 18 / 2})};
         const auto s = splitBoth(half, trees, "island: binned");
         check(s.island.moved == std::vector<skelws::Label>{2} && s.island.sizes[2] > 10 * s.offline.sizes[2], "island: binned, the seed moves too");
+    }
+    {
+        /* Two climbs in one round that both overrun a third tree. Taking back only the climb
+         * blamed first used to leave the other one with the third tree's part: here tree 2,
+         * drawn near the surface of ball 2, ended up with the middle of all four balls, and
+         * tree 1, drawn in ball 0, was reported as a sliver of 31 voxels. Each take-back is
+         * now checked again until no tree is left overrun. Four balls in a row joined by
+         * slanted rods, three single-node trees, default parameters. */
+        const int nx = 69, ny = 32, nz = 25;
+        const Ball balls[]{{{8, 14, 12}, 5}, {{20, 18, 12}, 8}, {{33, 16, 14}, 9}, {{51, 17, 10}, 10}};
+        const double rod[]{3.7, 4.0, 4.3};
+        skelws::Grid g(nx, ny, nz, skelws::Void);
+        for (int z = 1; z < nz - 1; ++z)
+        for (int y = 1; y < ny - 1; ++y)
+        for (int x = 1; x < nx - 1; ++x) {
+            bool in = std::any_of(std::begin(balls), std::end(balls), [&](const Ball & b){ return b.has(x, y, z); });
+            for (int b = 0; b < 3 && !in; ++b) {
+                const auto & p = balls[b];
+                const auto & q = balls[b + 1];
+                if (x >= p.c[0] && x <= q.c[0]) {
+                    const double t = static_cast<double>(x - p.c[0]) / (q.c[0] - p.c[0]);
+                    const double cy = p.c[1] + t * (q.c[1] - p.c[1]), cz = p.c[2] + t * (q.c[2] - p.c[2]);
+                    in = (y - cy) * (y - cy) + (z - cz) * (z - cz) <= rod[b] * rod[b];
+                }
+            }
+            g.state[g.at(x, y, z)] = in ? skelws::Object : skelws::Background;
+        }
+        const std::vector<skelws::Tree> trees{nodeAt({9, 14, 8}), nodeAt({46, 9, 13}), nodeAt({26, 12, 18})};
+        const auto s = splitBoth(g, trees, "island: two climbs overrun one tree");
+        bool ownBall = true;
+        for (const auto & b : balls) {
+            ownBall = ownBall && s.island.labels[g.at(b.c[0], b.c[1], b.c[2])] == s.offline.labels[g.at(b.c[0], b.c[1], b.c[2])];
+        }
+        check(s.island.sizes[1] * 10 >= s.offline.sizes[1] * 9, "island: two climbs overrun one tree, which keeps its part ("
+              + std::to_string(s.island.sizes[1]) + " of " + std::to_string(s.offline.sizes[1]) + " voxels)");
+        check(ownBall, "island: two climbs overrun one tree, so no ball's middle changes hands");
+        check(std::find(std::begin(s.island.islands), std::end(s.island.islands), 1) == std::end(s.island.islands),
+              "island: two climbs overrun one tree, which is not reported as a sliver");
     }
     {
         /* Random two-cell objects with tree 2, and sometimes a tree 3, anywhere in the small

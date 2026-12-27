@@ -1262,6 +1262,13 @@ std::optional<std::size_t> Inventory::indexOfId(const std::uint64_t id) const {
     return it == std::end(index) ? std::nullopt : std::optional<std::size_t>{it->second};
 }
 
+std::optional<Coordinate> Inventory::jumpTargetOf(const std::uint64_t id) const {
+    if (const auto i = indexOfId(id); i && *i < recs.size()) {
+        return Coordinate{recs[*i].rep[0], recs[*i].rep[1], recs[*i].rep[2]};
+    }
+    return std::nullopt;
+}
+
 bool Inventory::layerUsable(QString & why) const {
     const auto layerId = Segmentation::singleton().layerId;
     if (layerId >= Dataset::datasets.size()) {

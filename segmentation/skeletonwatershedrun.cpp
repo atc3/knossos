@@ -138,6 +138,14 @@ struct Volume {
     }
 };
 
+/* Events while the run waits on the loader or the split, user input included. The progress
+ * dialog is application modal, so the only input that reaches anything is the dialog's own:
+ * its Cancel button and Esc. Input used to be left out instead, which held a click on Cancel
+ * in the queue until the run was over, so Cancel never cancelled anything. */
+void pumpEvents(const int ms) {
+    QCoreApplication::processEvents(QEventLoop::AllEvents, ms);
+}
+
 /* Visits blocks once each is in memory, moving the loader to the ones that are not — the
  * same supercube-at-a-time tour Inventory::eraseObject() makes (blocktour.h). */
 struct Tour {
@@ -152,7 +160,7 @@ struct Tour {
         QElapsedTimer waited;
         waited.start();
         while (!Loader::Controller::singleton().isFinished() && waited.elapsed() < 30000) {
-            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 20);
+            pumpEvents(20);
             if (progress.wasCanceled()) {
                 return false;
             }
@@ -186,7 +194,7 @@ struct Tour {
             }
         }
         for (const auto & window : tour) {
-            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 5);
+            pumpEvents(5);
             if (progress.wasCanceled()) {
                 cancelled = true;
                 return missing;
@@ -584,13 +592,43 @@ void setFragment(nodeListElement & node, const std::optional<std::uint64_t> to) 
     emit Skeletonizer::singleton().nodeChangedSignal(node);
 }
 
-/* Tree properties, node fragments and inventory tags as they were before a step, for undo.
- * See UndoSide. The inventory's rows go back by themselves: the step's voxels carry them. */
+/* Tree properties, node fragments, inventory tags and jump targets as they were before a
+ * step, for undo. See UndoSide. The inventory's rows go back by themselves: the step's voxels
+ * carry them (Inventory::noteStep), and redo brings them back before this side runs.
+ *
+ * A node is found again by its id only while that id still names the same node — the same
+ * tree, at the same place. Node ids are reused: delete a node and the next one placed
+ * anywhere takes its id, and putting a fragment back on that one would make merge tracing
+ * merge an unrelated object into its tree. Failing that it is looked for by place in its
+ * tree, and left alone if it is gone. */
 class SkelwsSide : public UndoSide {
 public:
+    struct NodeRef {
+        std::uint64_t nodeId;
+        std::uint64_t treeId;
+        Coordinate position;
+        std::optional<std::uint64_t> fragment;
+    };
     std::vector<std::pair<std::uint64_t, QVariantHash>> trees;// skelws* properties only
-    std::vector<std::pair<std::uint64_t, std::optional<std::uint64_t>>> nodes;// node id, fragment
+    std::vector<NodeRef> nodes;
     std::vector<std::pair<std::uint64_t, QString>> tags;
+    std::vector<std::pair<std::uint64_t, std::optional<Coordinate>>> jumps;// the pieces' rows' jump targets
+
+    static nodeListElement * find(const NodeRef & ref) {
+        auto & skeleton = Skeletonizer::singleton();
+        if (auto * node = skeleton.findNodeByNodeID(ref.nodeId);
+                node != nullptr && node->correspondingTree != nullptr && node->correspondingTree->treeID == ref.treeId && node->position == ref.position) {
+            return node;
+        }
+        if (auto * tree = skeleton.findTreeByTreeID(ref.treeId)) {
+            for (auto & node : tree->nodes) {
+                if (node.position == ref.position) {
+                    return &node;
+                }
+            }
+        }
+        return nullptr;
+    }
 
     static QVariantHash ownProps(const QVariantHash & all) {
         QVariantHash own;
@@ -611,7 +649,11 @@ public:
         tags.emplace_back(id, objinv::Inventory::singleton().tagFor(id));
     }
     void captureNode(const nodeListElement & node) {
-        nodes.emplace_back(node.nodeID, fragmentOf(node));
+        const auto treeId = node.correspondingTree != nullptr ? node.correspondingTree->treeID : 0;
+        nodes.push_back({node.nodeID, treeId, node.position, fragmentOf(node)});
+    }
+    void captureJump(const std::uint64_t id) {
+        jumps.emplace_back(id, objinv::Inventory::singleton().jumpTargetOf(id));
     }
 
     std::shared_ptr<const UndoSide> current() const override {
@@ -619,13 +661,16 @@ public:
         for (const auto & [treeId, props] : trees) {
             now->captureTree(treeId);
         }
-        for (const auto & [nodeId, fragment] : nodes) {
-            if (const auto * node = Skeletonizer::singleton().findNodeByNodeID(nodeId)) {
+        for (const auto & ref : nodes) {
+            if (const auto * node = find(ref)) {
                 now->captureNode(*node);
             }
         }
         for (const auto & [id, tag] : tags) {
             now->tags.emplace_back(id, objinv::Inventory::singleton().tagFor(id));
+        }
+        for (const auto & [id, at] : jumps) {
+            now->captureJump(id);
         }
         return now;
     }
@@ -647,9 +692,9 @@ public:
             }
             Skeletonizer::singleton().setTreeProperties(*tree, changes);
         }
-        for (const auto & [nodeId, fragment] : nodes) {
-            if (auto * node = Skeletonizer::singleton().findNodeByNodeID(nodeId)) {
-                setFragment(*node, fragment);
+        for (const auto & ref : nodes) {
+            if (auto * node = find(ref)) {
+                setFragment(*node, ref.fragment);
             }
         }
         auto & inventory = objinv::Inventory::singleton();
@@ -658,10 +703,15 @@ public:
                 inventory.setTag(id, tag);
             }
         }
+        for (const auto & [id, at] : jumps) {
+            if (at) {
+                inventory.setJumpTarget(id, *at);// a row that is not there (yet) is left alone
+            }
+        }
     }
 
     std::size_t bytes() const override {
-        return trees.size() * 256 + tags.size() * 64;
+        return trees.size() * 256 + tags.size() * 64 + nodes.size() * sizeof(NodeRef) + jumps.size() * 32;
     }
 };
 
@@ -773,7 +823,7 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
     }
 
     QProgressDialog progress(QObject::tr("Reading the ids under the nodes…"), QObject::tr("Cancel"), 0, 0, parent);
-    progress.setWindowModality(Qt::WindowModal);
+    progress.setWindowModality(Qt::ApplicationModal);// see pumpEvents()
     /* Up at once, on every run. setMinimumDuration() alone does not do this: Qt arms the
      * dialog's show timer in its constructor at the default 4 s and re-arms it only from
      * setValue(). So the dialog used to appear 4 s into a run, or never in a short one, and
@@ -781,7 +831,7 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
     progress.setMinimumDuration(0);
     progress.setValue(0);
     progress.show();
-    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+    QCoreApplication::processEvents();// up now: see pumpEvents()
     const LabelOnlyLoading labelOnly;
     Tour tour{vol, progress};
     const auto finish = [&](){
@@ -833,6 +883,13 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
             treesOnThem += g.trees.size();
         }
     }
+    /* New ids go above every id in the objects' regions and in the inventory. Only a complete
+     * list makes that every id in the dataset: without one, an object elsewhere may already
+     * have one of them, and the two would then act as one. */
+    const bool idsSafe = objinv::Inventory::singleton().complete() && !objinv::Inventory::singleton().records().empty();
+    const auto idsWarning = QObject::tr("The object inventory has no complete list of this dataset's objects, so the new ids are only known "
+                                        "to be unused around the objects split; one may already belong to an object elsewhere. "
+                                        "Scan the inventory first to rule that out.");
     if (request.all) {
         if (toSplit == 0) {
             finish();
@@ -845,7 +902,8 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
                 QObject::tr("Split %n object(s) along the %1 trees on them?", "", static_cast<int>(toSplit)).arg(treesOnThem)
                 + QObject::tr("\n\nLeft as they are: %1 tree(s) already split and not changed since, %2 alone on their object, %3 not on any object.")
                   .arg(already).arg(singles).arg(offObject.size())
-                + QObject::tr("\n\nThe whole run is one step in the undo history."),
+                + QObject::tr("\n\nThe whole run is one step in the undo history.")
+                + (idsSafe ? QString{} : QStringLiteral("\n\n") + idsWarning),
                 QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Ok);
         if (answer != QMessageBox::Ok) {
             finish();
@@ -1109,7 +1167,7 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         };
         auto future = QtConcurrent::run([&result, &grid, &trees, params, &stop](){ result = skelws::split(std::move(grid), trees, params, &stop); });
         while (!future.isFinished()) {
-            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 30);
+            pumpEvents(30);
             if (progress.wasCanceled()) {
                 stop = true;
             }
@@ -1162,6 +1220,8 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         std::vector<CoordOfCube> unwritten;
         {
             const UndoScope scope(QObject::tr("Skeleton watershed: object %1").arg(g.trees.front()->label));
+            // the tour waits for blocks with events running: no autosave of a half-written object
+            const QSignalBlocker noAutosave(Annotation::singleton().autoSaveTimer);
             std::vector<CoordOfCube> blocks{std::begin(objectBlocks), std::end(objectBlocks)};
             std::sort(std::begin(blocks), std::end(blocks), [](const CoordOfCube & a, const CoordOfCube & b){
                 return std::tie(a.z, a.y, a.x) < std::tie(b.z, b.y, b.x);
@@ -1236,6 +1296,9 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
                     movedNodes.emplace_back(&node, piece);
                 }
             }
+        }
+        for (const auto & [id, pos] : jumpTargets) {
+            side->captureJump(id);// as undo leaves it; current() then keeps the tree's node for redo
         }
         if (pushed) {
             batch = undo.foldIntoBatch(batch, QObject::tr("Skeleton watershed"));
@@ -1320,6 +1383,9 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
                  + QObject::tr(" into %n piece(s)", "", static_cast<int>(tally.pieces))
                  + (tally.firstId != 0 ? QObject::tr(" (ids %1–%2)").arg(tally.firstId).arg(tally.lastId) : QString{})
                  + QObject::tr(", tagged “%1”.").arg(request.tag);
+        if (!idsSafe) {
+            parts << idsWarning;
+        }
     } else if (!cancelled) {
         parts << QObject::tr("Nothing was split.");
     }
