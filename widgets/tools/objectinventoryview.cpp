@@ -26,7 +26,6 @@
 #include "loader.h"
 #include "segmentation/inventoryroute.h"
 #include "segmentation/segmentation.h"
-#include "skeleton/skeletonizer.h"
 #include "stateInfo.h"
 #include "viewer.h"
 #include "widgets/GuiConstants.h"
@@ -47,6 +46,7 @@
 #include <QSettings>
 
 #include <algorithm>
+#include <optional>
 #include <unordered_map>
 #include <cmath>
 
@@ -156,7 +156,7 @@ bool ObjectInventoryModel::accepts(const std::size_t recordIndex) const {
                                 * never selects anything — hence the flags too. Read-only:
                                 * subobjectExists() is a plain find and creates nothing. */
                                const auto bits = objinv::Inventory::singleton().flagsFor(records[i].id);
-                               return (bits & (objinv::Flag::Painted | objinv::Flag::Erased)) != 0
+                               return (bits & (objinv::Flag::Painted | objinv::Flag::Overwritten)) != 0
                                        || Segmentation::singleton().subobjectExists(records[i].id);
                            },
                            [](const std::size_t i) {
@@ -165,9 +165,7 @@ bool ObjectInventoryModel::accepts(const std::size_t recordIndex) const {
                                        && (objinv::Inventory::singleton().flagsFor(recs[i].id) & objinv::Flag::Visited) != 0;
                            },
                            [&records](const std::size_t i) { return objinv::Inventory::singleton().tagIdFor(records[i].id); },
-                           [&records](const std::size_t i) {
-                               return (objinv::Inventory::singleton().flagsFor(records[i].id) & objinv::Flag::Erased) != 0;
-                           });
+                           [&records](const std::size_t i) { return objinv::Inventory::gone(records[i]); });
 }
 
 void ObjectInventoryModel::rebuild() {
@@ -176,7 +174,7 @@ void ObjectInventoryModel::rebuild() {
     rows = objinv::buildRows(records, activeFilter,
                              [&records](const std::size_t i) {
                                  const auto bits = objinv::Inventory::singleton().flagsFor(records[i].id);
-                                 return (bits & (objinv::Flag::Painted | objinv::Flag::Erased)) != 0
+                                 return (bits & (objinv::Flag::Painted | objinv::Flag::Overwritten)) != 0
                                          || Segmentation::singleton().subobjectExists(records[i].id);
                              },
                              [](const std::size_t i) {
@@ -185,9 +183,7 @@ void ObjectInventoryModel::rebuild() {
                                          && (objinv::Inventory::singleton().flagsFor(r[i].id) & objinv::Flag::Visited) != 0;
                              },
                              [&records](const std::size_t i) { return objinv::Inventory::singleton().tagIdFor(records[i].id); },
-                             [&records](const std::size_t i) {
-                                 return (objinv::Inventory::singleton().flagsFor(records[i].id) & objinv::Flag::Erased) != 0;
-                             });
+                             [&records](const std::size_t i) { return objinv::Inventory::gone(records[i]); });
     sortRows();
     staleUnderOrder = false;
     endResetModel();
@@ -327,7 +323,7 @@ void ObjectInventoryModel::sortRows() {
         }
         case StateCol: {
             const auto bits = objinv::Inventory::singleton().flagsFor(r.id);
-            const auto worked = (bits & (objinv::Flag::Painted | objinv::Flag::Erased | objinv::Flag::Skeleton)) != 0
+            const auto worked = (bits & (objinv::Flag::Painted | objinv::Flag::Overwritten | objinv::Flag::Skeleton)) != 0
                     || Segmentation::singleton().subobjectExists(r.id);
             value = (worked ? 2 : 0) + ((bits & objinv::Flag::Visited) != 0 ? 1 : 0);
             break;
@@ -477,7 +473,7 @@ QVariant ObjectInventoryModel::data(const QModelIndex & modelIndex, const int ro
     }
     const auto bitsNow = objinv::Inventory::singleton().flagsFor(r->id);
     const auto annotated = Segmentation::singleton().subobjectExists(r->id)
-            || (bitsNow & (objinv::Flag::Painted | objinv::Flag::Erased)) != 0;
+            || (bitsNow & (objinv::Flag::Painted | objinv::Flag::Overwritten)) != 0;
     const auto seen = visitedAt(modelIndex.row());
 
     if (role == Qt::TextAlignmentRole) {
@@ -531,11 +527,17 @@ QVariant ObjectInventoryModel::data(const QModelIndex & modelIndex, const int ro
     case Tag: return objinv::Inventory::singleton().tagFor(r->id);
     case StateCol: {
         /* What is known to have happened to it, in the order it is useful to scan: whether
-         * it has been worked on at all, then whether it has merely been looked at. */
+         * it has been worked on at all, then whether it has merely been looked at. Erased is
+         * whether any of it is left, which edits keep current; partly erased, that some of it
+         * was painted over or erased and some is left. */
         const auto bits = objinv::Inventory::singleton().flagsFor(r->id);
         QStringList what;
         if ((bits & objinv::Flag::Painted) != 0) { what << tr("painted"); }
-        if ((bits & objinv::Flag::Erased) != 0) { what << tr("erased"); }
+        if (objinv::Inventory::gone(*r)) {
+            what << tr("erased");
+        } else if ((bits & objinv::Flag::Overwritten) != 0) {
+            what << tr("partly erased");
+        }
         if ((bits & objinv::Flag::Skeleton) != 0) { what << tr("skeleton"); }
         if (annotated && what.isEmpty()) { what << tr("annotated"); }
         if (seen) { what << tr("visited"); }
@@ -568,9 +570,9 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     minVoxelsSpin.setToolTip(tr("Hide anything smaller than this, so the walk is not mostly specks."));
     hideKnownCheck.setToolTip(tr("Hide objects the annotation already has, so the list drains as you work."));
     hideVisitedCheck.setToolTip(tr("Hide objects you have already stepped to."));
-    hideErasedCheck.setToolTip(tr("Hide objects whose State says erased: erased from this list, or painted over, even in part.\n"
-                                  "Applies when ticked. One erased after that stays listed until the list is filtered or\n"
-                                  "rerouted again, so the . and , walk never skips an object."));
+    hideErasedCheck.setToolTip(tr("Hide objects whose State says erased: none of it is left, however it was removed.\n"
+                                  "One only partly erased stays listed. Applies when ticked: one erased after that stays\n"
+                                  "listed until the list is filtered or rerouted again, so the . and , walk never skips an object."));
     for (auto * edit : {&minIdEdit, &maxIdEdit}) {
         // ids are 64-bit, past what a spin box holds; empty means no bound on that side
         edit->setValidator(new QRegularExpressionValidator(QRegularExpression("\\d{0,20}"), edit));
@@ -743,8 +745,21 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     QObject::connect(&maxIdEdit, &QLineEdit::textChanged, this, [idRangeEdited](const QString & t) { if (t.isEmpty()) { idRangeEdited(); } });
     QObject::connect(&rerouteButton, &QPushButton::clicked, this, &ObjectInventoryView::rerouteShown);
 
-    QObject::connect(&inv, &objinv::Inventory::recordsAppended, this, [this](const quint64 first, const quint64 count) {
+    QObject::connect(&inv, &objinv::Inventory::recordsAppended, this, [this, &inv](const quint64 first, const quint64 count) {
+        /* A rebuild — an undo taking a row away, a scan starting over — would leave the walk
+         * at the top. It goes on from the object it was on, wherever that row is now. */
+        const auto * current = first == 0 ? model.recordAt(currentRow()) : nullptr;
+        const auto anchor = current != nullptr ? std::optional<std::uint64_t>{current->id} : std::nullopt;
         model.onAppended(first, count);
+        if (anchor) {
+            if (const auto index = inv.indexOfId(*anchor)) {
+                const auto row = model.rowOfRecord(*index);
+                if (row >= 0 && model.recordIndexAt(row) == *index) {
+                    table.setCurrentIndex(model.index(row, ObjectInventoryModel::Id));
+                    table.scrollTo(model.index(row, 0), QAbstractItemView::EnsureVisible);
+                }
+            }
+        }
         refreshStatus();
     });
     QObject::connect(&inv, &objinv::Inventory::recordsRevised, this, [this](const quint64 first, const quint64 last) {
@@ -787,15 +802,12 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
      * over a coalescing timer and only over what is on screen — a blanket repaint here would
      * be the one thing that makes a large table feel slow. */
     QObject::connect(&Segmentation::singleton(), &Segmentation::appendedRow, this, [this]() { repaintTimer.start(); });
+    QObject::connect(&Segmentation::singleton(), &Segmentation::removedRow, this, [this]() { repaintTimer.start(); });
     QObject::connect(&Segmentation::singleton(), &Segmentation::resetData, this, [this]() { repaintTimer.start(); });
     repaintTimer.setSingleShot(true);
     repaintTimer.setInterval(400);
-    QObject::connect(&repaintTimer, &QTimer::timeout, this, [this]() {
-        objinv::Inventory::singleton().refreshSkeletonFlags();
-        refreshVisibleRows();
-    });
-    QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::resetData, this, [this]() { repaintTimer.start(); });
-    QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::nodeAddedSignal, this, [this]() { repaintTimer.start(); });
+    // the skeleton marks are the Inventory's to keep (refreshSkeletonFlags), and arrive as flagsChanged
+    QObject::connect(&repaintTimer, &QTimer::timeout, this, [this]() { refreshVisibleRows(); });
 
     rebuildMagCombo();
     refreshControls();

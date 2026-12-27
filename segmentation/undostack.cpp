@@ -363,6 +363,9 @@ void UndoStack::renameNewest(const QString & description) {
 }
 
 void UndoStack::endScope() {
+    if (depth == 1 && !pending.cubes.empty()) {
+        emit stepClosing(pending);
+    }
     if (--depth != 0) {
         return;
     }
@@ -456,7 +459,16 @@ void UndoStack::chargeSharedSlices() {
 
 /* Restores `entry`, and fills `opposite` with what was there just before — so undo and
  * redo are the same operation pointed in different directions. */
+bool UndoStack::unpackSnapshot(const std::string & packed, void * const out, const std::size_t bytes) {
+    std::string snappyCube;
+    std::size_t length{0};
+    return unpack(packed, snappyCube) && snappy::GetUncompressedLength(snappyCube.data(), snappyCube.size(), &length)
+            && length == bytes && snappy::RawUncompress(snappyCube.data(), snappyCube.size(), static_cast<char *>(out));
+}
+
 void UndoStack::applyEntry(UndoEntry & entry, std::deque<UndoEntry> & opposite, QWidget * const) {
+    applying = true;
+    const struct Done { bool & flag; ~Done() { flag = false; } } done{applying};
     const auto & seg = Segmentation::singleton();
     const auto layerId = entry.layerId;
     const auto cubeBytes = overlayCubeBytes(layerId);

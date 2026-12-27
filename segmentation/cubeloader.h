@@ -94,6 +94,10 @@ std::pair<Coordinate, Coordinate> residentBoxAround(const Coordinate & pos);
 // Raw pointer to a resident overlay cube, or nullptr — for snapshotting a cube whole. It
 // holds a 32-bit code per voxel, not the id itself: see segcode.h.
 void * residentCubePointer(std::size_t layerId, const CoordOfCube &);
+/* Copies a block of the layer out of its slot, if it is resident at `magIndex` — which has to
+ * be the magnification the layer shows now, the only one with slots. Safe against the loader
+ * evicting it meanwhile, which residentCubePointer() alone is not. */
+bool copyResidentCube(std::size_t layerId, std::size_t magIndex, const CoordOfCube &, void * out, std::size_t bytes);
 // Uncompressed size of one resident overlay cube, in bytes.
 std::size_t overlayCubeBytes(std::size_t layerId);
 

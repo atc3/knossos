@@ -36,6 +36,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <limits>
 
@@ -169,6 +170,8 @@ auto wholeCubes = [](const Coordinate & globalFirst, const Coordinate & globalLa
         auto rawcube = getRawCube(globalCoord);
         if (rawcube.first) {
             auto cubeRef = getCubeRef(rawcube.second);
+            // what processRegion() does at a block's first change; without it a whole block filled could not be undone
+            UndoStack::singleton().recordCube(Segmentation::singleton().layerId, cubeCoord, rawcube.second);
             std::fill(cubeRef.data(), cubeRef.data() + cubeRef.num_elements(), segcode::encode(value));
             cubeChangeSet.emplace(cubeCoord);
         } else {
@@ -465,24 +468,13 @@ CubeCoordSet writeVoxelsWhere(const Coordinate & globalFirst, const Coordinate &
     const std::unique_ptr<const ForeignProximity> gap = guard.needsGap(value)
             ? std::make_unique<const ForeignProximity>(globalFirst, globalLast, value, Segmentation::singleton().getBackgroundId())
             : nullptr;
-    /* The distinct ids this write replaced, so an object can be recorded as worked on
-     * without ever having been selected — which is what happens when a false positive is
-     * removed with the bucket set to background. Only distinct ids, so the set stays tiny
-     * however many voxels are written. */
-    std::unordered_set<std::uint64_t> replaced;
-    const auto cubeChangeSet = processRegion(globalFirst, globalLast, [&inside, &replaced, value, guard, gapPtr = gap.get()](uint64_t & voxel, Coordinate globalPos){
+    const auto cubeChangeSet = processRegion(globalFirst, globalLast, [&inside, value, guard, gapPtr = gap.get()](uint64_t & voxel, Coordinate globalPos){
         if (guard.allows(voxel, value) && (gapPtr == nullptr || !gapPtr->blocked(globalPos)) && inside(globalPos)) {
-            if (voxel != value) {
-                replaced.insert(voxel);
-            }
             voxel = value;
         }
     });
     if (markChanged) {
         coordCubesMarkChanged(cubeChangeSet);
-    }
-    if (!cubeChangeSet.empty()) {
-        Segmentation::singleton().notePainted(value, replaced);
     }
     return cubeChangeSet;
 }
@@ -494,8 +486,6 @@ CubeCoordSet writeVoxelsFrom(const Coordinate & globalFirst, const Coordinate & 
      * costs a region scan, so the laziness matters: a dilate that turns out to write a
      * single fragment pays for one, and an erase — which never needs a gap — pays for none. */
     std::unordered_map<std::uint64_t, std::unique_ptr<const ForeignProximity>> gaps;
-    std::unordered_set<std::uint64_t> replaced;
-    std::unordered_set<std::uint64_t> written;
     const auto cubeChangeSet = processRegion(globalFirst, globalLast, [&](uint64_t & voxel, Coordinate globalPos){
         const auto wanted = value(globalPos);
         if (!wanted || *wanted == voxel) {
@@ -513,20 +503,10 @@ CubeCoordSet writeVoxelsFrom(const Coordinate & globalFirst, const Coordinate & 
                 return;
             }
         }
-        replaced.insert(voxel);
-        written.insert(*wanted);
         voxel = *wanted;
     });
     if (markChanged) {
         coordCubesMarkChanged(cubeChangeSet);
-    }
-    /* notePainted() takes one written id at a time, so a multi-fragment write reports each.
-     * The replaced set goes with the first: it is only used to mark the objects that lost
-     * voxels as worked on, and which of the written ids took them is not part of that. */
-    bool first = true;
-    for (const auto id : written) {
-        Segmentation::singleton().notePainted(id, first ? replaced : std::unordered_set<std::uint64_t>{});
-        first = false;
     }
     return cubeChangeSet;
 }
@@ -542,15 +522,26 @@ std::size_t processRegionReplacing(const Coordinate & globalFirst, const Coordin
     if (markChanged && changed != 0) {
         coordCubesMarkChanged(cubeChangeSet);
     }
-    if (changed != 0) {
-        Segmentation::singleton().notePainted(to, {from});
-    }
     return changed;
 }
 
 void * residentCubePointer(const std::size_t layerId, const CoordOfCube & cubeCoord) {
     QMutexLocker locker(&state->protectCube2Pointer);
     return cubeQuery(state->cube2Pointer, layerId, Dataset::datasets[layerId].magIndex, cubeCoord);
+}
+
+bool copyResidentCube(const std::size_t layerId, const std::size_t magIndex, const CoordOfCube & cubeCoord, void * const out, const std::size_t bytes) {
+    // held for the copy: the loader evicts under this lock, so the slot cannot be reused midway
+    QMutexLocker locker(&state->protectCube2Pointer);
+    if (magIndex != Dataset::datasets[layerId].magIndex) {
+        return false;
+    }
+    const auto * slot = cubeQuery(state->cube2Pointer, layerId, magIndex, cubeCoord);
+    if (slot == nullptr) {
+        return false;
+    }
+    std::memcpy(out, slot, bytes);
+    return true;
 }
 
 std::size_t overlayCubeBytes(const std::size_t layerId) {
@@ -744,11 +735,6 @@ FloodFillResult floodFillRun(const std::unordered_set<Coordinate> & seeds, std::
     }
 
     coordCubesMarkChanged(result.cubes);
-    if (!result.cubes.empty()) {
-        // the fill knows both ids outright, which is how erasing a false positive with the
-        // bucket on background gets recorded against the object it removed
-        Segmentation::singleton().notePainted(fillsoid, {targetSoid});
-    }
     return result;
 }
 }
