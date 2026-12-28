@@ -363,6 +363,15 @@ public:
      * than noteStep() would pick — the watershed knows the node of the piece's tree. Only
      * for an object with a row; a position that is not on it is the caller's mistake. */
     void setJumpTarget(std::uint64_t id, const Coordinate & pos);
+    /* From an edit that knows it left nothing of these ids between `first` and `last`
+     * (magnification-1 coordinates, inclusive): the watershed, which read that whole box and
+     * relabelled every voxel of the object in it. Said before the edit's undo step closes, for
+     * that step; the edit clears it once its scope is closed. On a coarse list a
+     * row then reads erased when its box lies inside, as noteStep() could otherwise only tell
+     * by reading every block of the box — at most 64, and only from memory, so a large object
+     * cut up whole was left showing a few voxels. */
+    void setLeftNothing(std::vector<std::uint64_t> ids, const Coordinate & first, const Coordinate & last);
+    void clearLeftNothing() { leftNothing.reset(); }
     std::size_t scanRecordCount() const { return scanCount; }
     // the largest id listed, scan rows and added rows alike, attached or not; 0 when none
     std::uint64_t highestId() const;
@@ -478,6 +487,13 @@ private:
     void scanUnits(double & voxelRatio, double (& faceRatio)[3]) const;
     // whether nothing of `id` is left in the blocks of its row's box; see noteStep()
     bool noneLeftNear(std::uint64_t id, const Record & row, const Dataset & level, const UndoEntry & step) const;
+    // whether the edit said it left nothing of `id` anywhere its row's box reaches; see setLeftNothing()
+    bool saidLeftNothing(std::uint64_t id, const Record & row) const;
+    struct LeftNothing {
+        std::unordered_set<std::uint64_t> ids;
+        Coordinate first, last;
+    };
+    std::optional<LeftNothing> leftNothing;
     // the painting changed after the list read it; see mayBeStale()
     void markStale();
     bool layerUsable(QString & why) const;
