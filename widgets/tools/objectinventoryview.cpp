@@ -48,6 +48,7 @@
 #include <algorithm>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <cmath>
 
 namespace {
@@ -625,10 +626,12 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
                              "another detail level."));
     deleteButton.setToolTip(tr("Set every voxel of the selected object to background, for removing a\n"
                                "false positive outright. Walks the object's own bounding box and is\n"
-                               "one undo step. Delete or Backspace does it while this list has focus, and\n"
+                               "one undo step. Select several rows (Shift- or %2-click) to erase them all\n"
+                               "in that one step. Delete or Backspace does it while this list has focus, and\n"
                                "%1 from anywhere, on the object . and , last moved to.\n"
                                "Backspace in a viewport erases the object selected there instead, every\n"
-                               "label of it, whether or not the list is on it.").arg(QKeySequence(Qt::CTRL + Qt::Key_Backspace).toString(QKeySequence::NativeText)));
+                               "label of it, whether or not the list is on it.").arg(QKeySequence(Qt::CTRL + Qt::Key_Backspace).toString(QKeySequence::NativeText))
+                                                                                .arg(QKeySequence(Qt::CTRL).toString(QKeySequence::NativeText).remove('+')));
     magCombo.setToolTip(tr("How much detail to read. Coarser is much faster but misses small objects."));
     minVoxelsSpin.setRange(0, 1000000000);
     minVoxelsSpin.setSingleStep(50);
@@ -681,10 +684,11 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     table.setContextMenuPolicy(Qt::CustomContextMenu);
     table.setUniformRowHeights(true);// perf hint from the doc, and it matters at this row count
     table.setRootIsDecorated(false);
-    /* Single selection on purpose. An extended selection over a few hundred thousand rows
-     * builds an item selection with that many ranges, and any future code that resolved the
-     * selected ids would create an object for each. */
-    table.setSelectionMode(QAbstractItemView::SingleSelection);
+    /* Several rows can be selected, to erase them together (eraseCurrentEntry). Shift-click
+     * and Select All make one range however many rows it spans, and the selected ids are
+     * read range by range (selectedRowIds), never as one index per row; resolving them
+     * creates no objects. The walk keys move the current row and select only it. */
+    table.setSelectionMode(QAbstractItemView::ExtendedSelection);
     table.setSelectionBehavior(QAbstractItemView::SelectRows);
     /* Click a header to sort by it, click again to reverse; the caret says which. Each click
      * sorts once (see ObjectInventoryModel::sort) — rows found afterwards join at the end —
@@ -731,6 +735,8 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
         }
         refreshControls();
     });
+    // the Erase button counts the rows it would erase
+    QObject::connect(table.selectionModel(), &QItemSelectionModel::selectionChanged, this, [this]() { refreshControls(); });
     QObject::connect(&model, &QAbstractItemModel::modelReset, this, [this]() { resumeRow = -1; });// row numbers changed; anchorOn sets it again
     QObject::connect(&inv, &objinv::Inventory::flagsChanged, this, [this]() { repaintTimer.start(); });
     // Resume turns into Scan, and the status line says the list is out of date
@@ -755,14 +761,21 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
         }
     });
     QObject::connect(jumpAction, &QAction::triggered, this, [this]() { jumpToRow(currentRow()); });
-    QObject::connect(markVisitedAction, &QAction::triggered, this, [this]() {
-        model.markVisited(model.recordIndexAt(currentRow()), true);
+    // every selected row, or the current one
+    const auto markSelected = [this](const bool on) {
+        if (selectedRowCount() > 1) {
+            for (const auto & range : table.selectionModel()->selection()) {
+                for (int row = range.top(); row <= range.bottom(); ++row) {
+                    model.markVisited(model.recordIndexAt(row), on);
+                }
+            }
+        } else {
+            model.markVisited(model.recordIndexAt(currentRow()), on);
+        }
         refreshStatus();
-    });
-    QObject::connect(unmarkVisitedAction, &QAction::triggered, this, [this]() {
-        model.markVisited(model.recordIndexAt(currentRow()), false);
-        refreshStatus();
-    });
+    };
+    QObject::connect(markVisitedAction, &QAction::triggered, this, [markSelected]() { markSelected(true); });
+    QObject::connect(unmarkVisitedAction, &QAction::triggered, this, [markSelected]() { markSelected(false); });
     QObject::connect(markAboveAction, &QAction::triggered, this, [this]() {
         const auto row = currentRow();
         for (int r = 0; r <= row; ++r) {
@@ -1074,7 +1087,9 @@ void ObjectInventoryView::refreshControls() {
     // unsweepable is no reason to disable it: Scan then lists what the annotation painted
     scanButton.setText(scanning ? tr("Pause") : probing ? tr("Checking…") : continuesScan() ? tr("Resume") : tr("Scan"));
     scanButton.setEnabled(!probing);
-    deleteButton.setEnabled(!scanning && table.currentIndex().isValid());
+    const auto selected = selectedRowCount();
+    deleteButton.setText(selected > 1 ? tr("Erase %n objects", "", static_cast<int>(selected)) : tr("Erase object"));
+    deleteButton.setEnabled(!scanning && (table.currentIndex().isValid() || selected != 0));
     magCombo.setEnabled(usable && !scanning);
     progressBar.setVisible(scanning);
     if (scanning && progressBar.maximum() == 0) {
@@ -1117,13 +1132,43 @@ void ObjectInventoryView::refreshVisibleRows() {
     refreshStatus();
 }
 
+std::size_t ObjectInventoryView::selectedRowCount() const {
+    std::size_t rows = 0;
+    for (const auto & range : table.selectionModel()->selection()) {
+        rows += static_cast<std::size_t>(range.bottom() - range.top() + 1);
+    }
+    return rows;
+}
+
+std::vector<quint64> ObjectInventoryView::selectedRowIds() const {
+    std::vector<std::pair<int, quint64>> rows;
+    for (const auto & range : table.selectionModel()->selection()) {
+        for (int row = range.top(); row <= range.bottom(); ++row) {
+            if (const auto * record = model.recordAt(row)) {
+                rows.emplace_back(row, record->id);
+            }
+        }
+    }
+    std::sort(std::begin(rows), std::end(rows));// ranges come in the order they were selected
+    std::vector<quint64> ids;
+    ids.reserve(rows.size());
+    std::unordered_set<quint64> seen;
+    for (const auto & row : rows) {
+        if (seen.insert(row.second).second) {
+            ids.push_back(row.second);
+        }
+    }
+    return ids;
+}
+
 void ObjectInventoryView::showContextMenu(const QPoint & pos) {
     const auto row = currentRow();
     const auto have = row >= 0 && model.recordAt(row) != nullptr;
+    const bool several = selectedRowCount() > 1;
     // enabled by pointer, not by position in the menu, so inserting an item cannot break this
     jumpAction->setEnabled(have);
-    markVisitedAction->setEnabled(have && !model.visitedAt(row));
-    unmarkVisitedAction->setEnabled(have && model.visitedAt(row));
+    markVisitedAction->setEnabled(several || (have && !model.visitedAt(row)));
+    unmarkVisitedAction->setEnabled(several || (have && model.visitedAt(row)));
     markAboveAction->setEnabled(have);
     contextMenu.exec(table.viewport()->mapToGlobal(pos));
 }
@@ -1139,6 +1184,17 @@ void ObjectInventoryView::showContextMenu(const QPoint & pos) {
  * then Return. It is a chord rather than a bare key, it is confirmed, and it is one undo
  * step — three separate chances to stop a stray keypress taking an object with it. */
 void ObjectInventoryView::eraseCurrentEntry() {
+    /* Several rows selected: all of them, in one step. Only from the list's own Delete,
+     * Backspace and button in practice — the walk keys leave a single row selected — and
+     * several still default to Cancel (confirmAndErase), so a stray Select All and Delete
+     * then Return takes nothing. */
+    if (selectedRowCount() > 1) {
+        const auto ids = selectedRowIds();
+        if (!ids.empty()) {
+            confirmAndErase(ids);
+            return;
+        }
+    }
     const auto * record = model.recordAt(currentRow());
     if (record == nullptr) {
         emit message(tr("Erase: select an object in the inventory first, or move to one with . and ,"));
