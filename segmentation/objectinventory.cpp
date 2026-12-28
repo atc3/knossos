@@ -1134,6 +1134,7 @@ Inventory::Inventory() {
         if (first == 0) {
             recs.clear();
             index.clear();
+            extrasSync.valid = false;
             scanCount = 0;
             adjusted.clear();// the scan reads the voxels as edited
             liveEdited = false;
@@ -1238,7 +1239,7 @@ Inventory::Inventory() {
              * the painting as it is now and every block, so that one it did not find has no
              * voxel left: a coarser one misses small objects by design. */
             if (scanFoundAll && mag == 1 && !fromAnnotation && !paintedSince && !extras.empty()) {
-                extras.erase(std::remove_if(std::begin(extras), std::end(extras), [this](const Record & e){ return !scanRowOf(e.id); }), std::end(extras));
+                extras.eraseIf([this](const Record & e){ return !scanRowOf(e.id); });
             }
         }
         scanFoundAll = false;
@@ -1456,6 +1457,7 @@ void Inventory::startScan(const int requested) {
     paintedSince = false;
     recs.clear();
     index.clear();
+    extrasSync.valid = false;
     scanCount = 0;// the added rows wait for the scan to stop; see attachExtras()
     warnedTruncated = false;
     done = total = 0;
@@ -1651,6 +1653,7 @@ void Inventory::onDatasetChanged() {
     liveEdited = false;
     recs.clear();
     index.clear();
+    extrasSync.valid = false;
     scanCount = 0;
     adjusted.clear();
     mags.clear();
@@ -1771,6 +1774,8 @@ void Inventory::scanAnnotation(QWidget * const parent, const QString & why) {
     progress.setValue(static_cast<int>(total));
 
     recs = acc.records();
+
+    extrasSync.valid = false;
     adoptScanRecords();
     mag = 1;// annotation cubes carry their own magnification; the list is in mag-1 coordinates
     done = total;
@@ -2025,6 +2030,7 @@ void Inventory::loadCache() {
             continue;
         }
         recs = cached.records;
+        extrasSync.valid = false;
         adoptScanRecords();
         mag = candidate;
         timestamp = QDateTime::fromSecsSinceEpoch(cached.scannedAt);
@@ -2359,11 +2365,7 @@ void Inventory::importStateJson(const QByteArray & json, const bool merge) {
         have.insert(e.id);
     }
     added.erase(std::remove_if(std::begin(added), std::end(added), [&have](const Record & r) { return !have.insert(r.id).second; }), std::end(added));
-    if (extras.empty()) {
-        extras = std::move(added);
-    } else {
-        extras.insert(std::end(extras), std::begin(added), std::end(added));
-    }
+    extras.append(std::move(added));
     read.reset();
     attachExtras(true);
     emit flagsChanged();
@@ -2488,6 +2490,7 @@ void Inventory::adoptScanRecords() {
     adjusted.clear();// rows read now include every edit so far
     liveEdited = false;
     index.clear();
+    extrasSync.valid = false;
     for (std::size_t i = 0; i < recs.size(); ++i) {
         index.emplace(recs[i].id, i);
     }
@@ -2501,6 +2504,7 @@ void Inventory::detachExtras() {
         }
     }
     recs.resize(scanCount);
+    extrasSync.valid = false;
 }
 
 /* Brings the added rows on the end of recs in line with `extras`.
@@ -2511,8 +2515,12 @@ void Inventory::detachExtras() {
  * the tail and asks the table to rebuild too. */
 void Inventory::attachExtras(const bool forceReset) {
     if (!canAttach()) {
+        extrasSync.valid = false;
         return;
     }
+    const auto synced = qScopeGuard([this]() {
+        extrasSync = {true, extras.reshapes(), extras.size(), scanCount, recs.size(), mag};
+    });
     std::vector<Record> want;
     want.reserve(extras.size());
     std::unordered_set<std::uint64_t> wanted;// was a search of `want` for each extra
@@ -2564,14 +2572,64 @@ void Inventory::attachExtras(const bool forceReset) {
     emit recordsAppended(0, recs.size());
 }
 
+/* An edit that changed the added rows `revised` in place, and may have appended more: while
+ * recs holds the added rows as the last attach left them, only those rows are brought
+ * across. It was a pass over every added row at each edit: 50 ms a brush stroke with
+ * 278 679 of them, 160 ms with 1.1 million. Anything else goes the long way. */
+void Inventory::attachExtras(const std::vector<std::uint64_t> & revised) {
+    const auto & sync = extrasSync;
+    if (!canAttach() || !sync.valid || sync.reshapes != extras.reshapes() || sync.extras > extras.size() || sync.scanCount != scanCount
+            || sync.recs != recs.size() || sync.mag != mag) {
+        attachExtras();
+        return;
+    }
+    const auto scanMag = std::max(1, mag);
+    std::size_t lo = recs.size(), hi = 0;
+    for (const auto id : revised) {
+        const auto e = extras.find(id);
+        if (!e || *e >= sync.extras) {
+            continue;// appended since the last attach: below
+        }
+        const auto it = index.find(id);
+        if (it == std::end(index)) {
+            attachExtras();// an added row with no place on recs is not where the last attach left it
+            return;
+        }
+        if (it->second < scanCount) {
+            continue;// the scan has it, and the scan's count is the measured one
+        }
+        const auto r = inScanUnits(extras[*e], scanMag);
+        if (!sameRecord(recs[it->second], r)) {
+            recs[it->second] = r;
+            lo = std::min(lo, it->second);
+            hi = std::max(hi, it->second);
+        }
+    }
+    const auto first = recs.size();
+    for (std::size_t k = sync.extras; k < extras.size(); ++k) {
+        const auto & extra = extras[k];
+        if (index.count(extra.id) != 0) {
+            continue;// the scan's, or added already
+        }
+        index[extra.id] = recs.size();
+        recs.push_back(inScanUnits(extra, scanMag));
+    }
+    extrasSync = {true, extras.reshapes(), extras.size(), scanCount, recs.size(), mag};
+    if (lo <= hi) {
+        emit recordsRevised(lo, hi);
+    }
+    if (recs.size() > first) {
+        emit recordsAppended(first, recs.size() - first);
+    }
+}
+
 std::optional<std::size_t> Inventory::scanRowOf(const std::uint64_t id) const {
     const auto it = index.find(id);
     return it != std::end(index) && it->second < scanCount ? std::optional<std::size_t>{it->second} : std::nullopt;
 }
 
 std::optional<std::size_t> Inventory::extraOf(const std::uint64_t id) const {
-    const auto it = std::find_if(std::begin(extras), std::end(extras), [id](const Record & e){ return e.id == id; });
-    return it == std::end(extras) ? std::nullopt : std::optional<std::size_t>{static_cast<std::size_t>(it - std::begin(extras))};
+    return extras.find(id);
 }
 
 bool Inventory::haveList() const {
@@ -2603,19 +2661,12 @@ Record Inventory::presented(const Adjusted & a) const {
 }
 
 void Inventory::setJumpTargets(const std::vector<std::pair<std::uint64_t, Coordinate>> & targets, const bool scanRows) {
-    std::unordered_map<std::uint64_t, std::size_t> extraAt;// was a search of the extras for each target
-    if (!extras.empty()) {
-        extraAt.reserve(extras.size() * 2);
-        for (std::size_t i = 0; i < extras.size(); ++i) {
-            extraAt.emplace(extras[i].id, i);// the first, as extraOf() finds
-        }
-    }
-    bool extrasMoved = false;
+    std::vector<std::uint64_t> extrasMoved;
     for (const auto & [id, pos] : targets) {
         const std::int32_t at[3]{pos.x, pos.y, pos.z};
-        if (const auto e = extraAt.find(id); e != std::end(extraAt)) {
-            std::copy(at, at + 3, extras[e->second].rep);
-            extrasMoved = true;
+        if (const auto e = extraOf(id)) {
+            std::copy(at, at + 3, extras[*e].rep);
+            extrasMoved.push_back(id);
         }
         if (!scanRows) {
             continue;
@@ -2628,8 +2679,8 @@ void Inventory::setJumpTargets(const std::vector<std::pair<std::uint64_t, Coordi
             emit recordsRevised(*row, *row);
         }
     }
-    if (extrasMoved) {
-        attachExtras();
+    if (!extrasMoved.empty()) {
+        attachExtras(extrasMoved);
     }
 }
 
@@ -2704,7 +2755,7 @@ void Inventory::restoreTargets(const std::unordered_map<std::uint64_t, std::pair
 void Inventory::restoreBoxes(const std::unordered_map<std::uint64_t, std::pair<std::array<std::int32_t, 6>, std::array<std::int32_t, 6>>> & boxes, const int sign,
                              const bool scanRows) {
     std::size_t lo = recs.size(), hi = 0;
-    bool extrasChanged = false;
+    std::vector<std::uint64_t> extrasChanged;
     for (const auto & [id, both] : boxes) {
         const auto & box = sign < 0 ? both.first : both.second;
         if (const auto row = scanRowOf(id); scanRows && row && !scanOwnsRows()) {
@@ -2719,14 +2770,14 @@ void Inventory::restoreBoxes(const std::unordered_map<std::uint64_t, std::pair<s
         if (const auto e = extraOf(id)) {
             std::copy(std::begin(box), std::begin(box) + 3, extras[*e].bboxMin);
             std::copy(std::begin(box) + 3, std::end(box), extras[*e].bboxMax);
-            extrasChanged = true;
+            extrasChanged.push_back(id);
         }
     }
     if (lo <= hi) {
         emit recordsRevised(lo, hi);
     }
-    if (extrasChanged) {
-        attachExtras();
+    if (!extrasChanged.empty()) {
+        attachExtras(extrasChanged);
     }
 }
 
@@ -2740,7 +2791,7 @@ void Inventory::applyChanges(const Changes & changes, const int sign, const std:
         markStale();
     }
     std::size_t lo = recs.size(), hi = 0;
-    bool extrasChanged = false;
+    std::vector<std::uint64_t> extrasChanged;
     for (const auto & [id, change] : changes) {
         const auto row = scanRowOf(id);
         if (row && !workerRows && scanRows) {
@@ -2758,7 +2809,7 @@ void Inventory::applyChanges(const Changes & changes, const int sign, const std:
         }
         if (const auto e = extraOf(id)) {
             applyTo(extras[*e], change, sign);
-            extrasChanged = true;
+            extrasChanged.push_back(id);
         } else if (!row) {
             // what the change gives it: what it gained, or for an undo what the edit took from it
             const auto gives = sign > 0 ? change : reversed(change);
@@ -2767,15 +2818,15 @@ void Inventory::applyChanges(const Changes & changes, const int sign, const std:
                 if (created != nullptr) {
                     created->push_back(id);
                 }
-                extrasChanged = true;
+                extrasChanged.push_back(id);
             }
         }
     }
     if (lo <= hi) {
         emit recordsRevised(lo, hi);
     }
-    if (extrasChanged) {
-        attachExtras();
+    if (!extrasChanged.empty()) {
+        attachExtras(extrasChanged);
     }
     if (scanRows) {
         listPainted = true;// the rows include painting now, so clearing it leaves them out of date
@@ -2788,7 +2839,7 @@ void Inventory::replayChanges(const Changes & changes, const std::vector<std::ui
     const std::unordered_set<std::uint64_t> made{std::begin(created), std::end(created)};
     const auto removeRows = [this](const std::unordered_set<std::uint64_t> & ids) {
         if (!ids.empty()) {
-            extras.erase(std::remove_if(std::begin(extras), std::end(extras), [&](const Record & e){ return ids.count(e.id) != 0; }), std::end(extras));
+            extras.eraseIf([&](const Record & e){ return ids.count(e.id) != 0; });
             attachExtras();
         }
     };
@@ -3078,7 +3129,7 @@ void Inventory::noteStep(const UndoEntry & step) {
         }
     }
     std::unordered_map<std::uint64_t, std::pair<ChangesSide::Target, ChangesSide::Target>> moved;
-    bool extrasMoved = false;
+    std::vector<std::uint64_t> extrasMoved;
     for (const auto & [id, at] : jumpTo) {
         if (const auto row = scanRowOf(id)) {
             moved[id] = {{recs[*row].rep[0], recs[*row].rep[1], recs[*row].rep[2]}, at};
@@ -3095,14 +3146,14 @@ void Inventory::noteStep(const UndoEntry & step) {
         }
         if (const auto e = extraOf(id)) {
             std::copy(std::begin(at), std::end(at), extras[*e].rep);
-            extrasMoved = true;
+            extrasMoved.push_back(id);
         }
     }
     if (lo <= hi) {
         emit recordsRevised(lo, hi);
     }
-    if (extrasMoved) {
-        attachExtras();
+    if (!extrasMoved.empty()) {
+        attachExtras(extrasMoved);
     }
 
     auto side = std::make_shared<ChangesSide>();
@@ -3224,10 +3275,11 @@ std::unordered_set<std::uint64_t> Inventory::noneLeftNear(const std::vector<std:
 
 std::uint64_t Inventory::highestId() const {
     std::uint64_t highest{0};
-    for (const auto * list : {&recs, &extras}) {
-        for (const auto & r : *list) {
-            highest = std::max(highest, r.id);
-        }
+    for (const auto & r : recs) {
+        highest = std::max(highest, r.id);
+    }
+    for (const auto & r : extras) {
+        highest = std::max(highest, r.id);
     }
     return highest;
 }

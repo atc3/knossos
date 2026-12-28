@@ -71,6 +71,7 @@
 #include <QTimer>
 #include <QVector>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -162,6 +163,78 @@ struct ScanSpec {
 
 class EditFlagsSide;
 class ChangesSide;
+
+/* The added rows, magnification-1 units, in the order added, with a lookup by id.
+ *
+ * Looking a row up was a search of every row, and it is asked for each object an edit
+ * touches, block by block: with the few hundred thousand added rows a starter annotation can
+ * carry, that was most of what an edit cost. Any change but an append or an edit in place
+ * counts as a reshape, so Inventory::attachExtras() can tell a list it must go through again
+ * from one it can bring up to date row by row. Rows' ids are not to be changed in place. */
+class AddedRows {
+public:
+    using iterator = std::vector<Record>::iterator;
+    using const_iterator = std::vector<Record>::const_iterator;
+    std::size_t size() const { return rows.size(); }
+    bool empty() const { return rows.empty(); }
+    iterator begin() { return std::begin(rows); }
+    iterator end() { return std::end(rows); }
+    const_iterator begin() const { return std::begin(rows); }
+    const_iterator end() const { return std::end(rows); }
+    Record & operator[](const std::size_t i) { return rows[i]; }
+    const Record & operator[](const std::size_t i) const { return rows[i]; }
+    void reserve(const std::size_t n) { rows.reserve(n); }
+    void push_back(const Record & r) {
+        if (indexed) {
+            at.emplace(r.id, rows.size());// keeps the first of an id, as find() promises
+        }
+        rows.push_back(r);
+    }
+    void append(std::vector<Record> && more) {
+        if (rows.empty()) {
+            rows = std::move(more);
+        } else {
+            rows.insert(std::end(rows), std::begin(more), std::end(more));
+        }
+        reshaped();
+    }
+    void clear() {
+        rows.clear();
+        reshaped();
+    }
+    template<typename Pred>
+    void eraseIf(Pred && pred) {
+        const auto before = rows.size();
+        rows.erase(std::remove_if(std::begin(rows), std::end(rows), std::forward<Pred>(pred)), std::end(rows));
+        if (rows.size() != before) {
+            reshaped();
+        }
+    }
+    // the first row with this id
+    std::optional<std::size_t> find(const std::uint64_t id) const {
+        if (!indexed) {
+            at.clear();
+            at.reserve(rows.size() * 2);
+            for (std::size_t i = 0; i < rows.size(); ++i) {
+                at.emplace(rows[i].id, i);
+            }
+            indexed = true;
+        }
+        const auto it = at.find(id);
+        return it == std::end(at) ? std::nullopt : std::optional<std::size_t>{it->second};
+    }
+    std::uint64_t reshapes() const { return reshapeCount; }
+private:
+    void reshaped() {
+        indexed = false;
+        at.clear();
+        ++reshapeCount;
+    }
+    std::vector<Record> rows;
+    mutable std::unordered_map<std::uint64_t, std::size_t> at;// built on the first find()
+    mutable bool indexed{false};
+    std::uint64_t reshapeCount{0};
+};
 
 class Scanner : public QObject {
     Q_OBJECT
@@ -544,12 +617,23 @@ private:
     std::uint64_t undoFlagsScope{0};
     std::unordered_map<std::uint64_t, std::uint32_t> tags;// id -> interned tag
     std::vector<QString> tagNames;// interned tag k is tagNames[k - 1]
-    std::vector<Record> extras;// added rows, magnification-1 units, in the order added
+    AddedRows extras;
+    /* Where the last attachExtras() left the added rows on recs: while none of this has moved,
+     * an edit that changed added rows in place or appended to them is brought across row by
+     * row rather than by going through every added row. */
+    struct ExtrasSync {
+        bool valid{false};
+        std::uint64_t reshapes{0};
+        std::size_t extras{0}, scanCount{0}, recs{0};
+        int mag{0};
+    } extrasSync;
     // whether added rows may sit in recs now: not while a scan is still appending to it
     bool canAttach() const { return currentState != State::Scanning && currentState != State::Paused; }
     // take the added rows off the end of recs, or put them back (reporting the change)
     void detachExtras();
     void attachExtras(bool forceReset = false);
+    // the same, for an edit that changed `revised` in place and may have appended rows
+    void attachExtras(const std::vector<std::uint64_t> & revised);
     // the scan's rows were replaced wholesale: they are all the scan's, nothing attached
     void adoptScanRecords();
     std::uint32_t internTag(const QString &);
