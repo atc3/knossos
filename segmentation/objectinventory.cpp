@@ -59,6 +59,7 @@
 #include <QProgressDialog>
 #include <QMetaMethod>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QStandardPaths>
@@ -1939,6 +1940,13 @@ Inventory::Erased Inventory::eraseOne(const quint64 soid, QWidget * const parent
         }
     }
     progress.setValue(blocks);
+    /* Every block of the box was walked and every voxel of the object in it erased. Said so
+     * the step can take the row to none without reading the box again when it closes: by then
+     * the loader is on its way back, and a block of the box the erase did not change may be
+     * gone from memory. The row then kept a few voxels on a coarse list, instead of "erased". */
+    if (!cancelled && missing == 0) {
+        setLeftNothing({soid}, first, last);
+    }
     // labelOnly sends the loader back around the user on the way out, if it moved
 
     return {erased, missing, cancelled, true};
@@ -1953,7 +1961,9 @@ bool Inventory::eraseObjects(const std::vector<quint64> & soids, QWidget * const
         return false;
     }
     /* The step each walk opens collapses into this one (UndoScope nests), and the autosave
-     * is held between walks as well as during them: a save then would keep half the set. */
+     * is held between walks as well as during them: a save then would keep half the set.
+     * What the walks say they left nothing of is for this step: cleared once it has closed. */
+    const auto forThisStep = qScopeGuard([this](){ clearLeftNothing(); });
     const UndoScope undoScope(soids.size() == 1 ? tr("Erase object %1").arg(soids.front())
                                                 : tr("Erase %n labels", "", static_cast<int>(soids.size())));
     const QSignalBlocker noAutosave(Annotation::singleton().autoSaveTimer);
@@ -3079,7 +3089,9 @@ void Inventory::noteStep(const UndoEntry & step) {
 }
 
 void Inventory::setLeftNothing(std::vector<std::uint64_t> ids, const Coordinate & first, const Coordinate & last) {
-    leftNothing = LeftNothing{{std::begin(ids), std::end(ids)}, first, last};
+    for (const auto id : ids) {
+        leftNothing[id] = LeftNothing{first, last};
+    }
 }
 
 /* The row's box as the scan's own voxels cover it: a coarse scan's box is made of their
@@ -3089,12 +3101,13 @@ void Inventory::setLeftNothing(std::vector<std::uint64_t> ids, const Coordinate 
  * this box. A piece too small for it to see could lie just outside, as such pieces can
  * anywhere: a coarse scan misses them. */
 bool Inventory::saidLeftNothing(const std::uint64_t id, const Record & r) const {
-    if (!leftNothing || leftNothing->ids.count(id) == 0) {
+    const auto said = leftNothing.find(id);
+    if (said == std::end(leftNothing)) {
         return false;
     }
     const auto reach = std::max(1, mag) - 1;
-    const int first[3]{leftNothing->first.x, leftNothing->first.y, leftNothing->first.z};
-    const int last[3]{leftNothing->last.x, leftNothing->last.y, leftNothing->last.z};
+    const int first[3]{said->second.first.x, said->second.first.y, said->second.first.z};
+    const int last[3]{said->second.last.x, said->second.last.y, said->second.last.z};
     for (int a = 0; a < 3; ++a) {
         if (r.bboxMin[a] < first[a] || r.bboxMax[a] + reach > last[a]) {
             return false;
