@@ -147,6 +147,7 @@ struct PaintedBlocks {
  * to anything on the GUI thread; painted blocks are read from the loader, under its lock. */
 struct ScanSpec {
     Dataset layer;            // a private copy, magnification fields already overridden
+    std::size_t layerId{0};   // which of Dataset::datasets it is, for the loader's payload cache
     std::size_t magIndex{0};
     int magnification{1};
     std::uint64_t backgroundId{0};// a user setting, so it is read once and carried
