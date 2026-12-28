@@ -193,6 +193,9 @@ signals:
     void appended(quint64 firstIndex, std::vector<objinv::Record> records);
     void revised(std::vector<std::uint32_t> indices, std::vector<objinv::Record> records);
     void finished(objinv::State outcome, QString detail);
+    /* Just before finished(Complete): whether the list names every object in the blocks it
+     * read, with none unreadable and the id ceiling not reached. */
+    void completeness(bool everyObject);
     void warning(QString);
 
 private:
@@ -449,12 +452,20 @@ private:
      * While a scan is feeding the list its rows are the worker's, and an edit cannot be
      * added to them: it marks the list out of date instead, as it used to always. */
     void noteStep(const UndoEntry & step);
-    // adds the change to every row of each id, or with `sign` -1 takes it out; see noteStep()
+    /* Adds the change to every row of each id, or with `sign` -1 takes it out; see noteStep().
+     * An id with no row gets one, where `mayCreate` allows, from what the change gives it.
+     * With `scanRows` false only the added rows are touched: the scan's rows are not the ones
+     * the change was made to (ChangesSide). */
     void applyChanges(const Changes & changes, int sign, const std::function<bool(std::uint64_t)> & mayCreate,
-                      std::vector<std::uint64_t> * created);
-    // what ChangesSide restores
-    void replayChanges(const Changes & changes, const std::vector<std::uint64_t> & created, int sign);
-    void restoreBoxes(const std::unordered_map<std::uint64_t, std::pair<std::array<std::int32_t, 6>, std::array<std::int32_t, 6>>> & boxes, int sign);
+                      std::vector<std::uint64_t> * created, bool scanRows = true);
+    /* What ChangesSide restores. `restored` are the rows an undo made, for objects it brought
+     * back that had none; the redo after it removes them again. */
+    void replayChanges(const Changes & changes, const std::vector<std::uint64_t> & created, std::vector<std::uint64_t> & restored,
+                       int sign, bool scanRows);
+    void restoreBoxes(const std::unordered_map<std::uint64_t, std::pair<std::array<std::int32_t, 6>, std::array<std::int32_t, 6>>> & boxes, int sign,
+                      bool scanRows);
+    void restoreTargets(const std::unordered_map<std::uint64_t, std::pair<std::array<std::int32_t, 3>, std::array<std::int32_t, 3>>> & moved, int sign,
+                        bool scanRows);
     friend class ChangesSide;
     // whether the worker owns the scan's rows, so edits cannot be added to them
     bool scanOwnsRows() const { return currentState == State::Scanning || currentState == State::Paused; }
@@ -532,6 +543,7 @@ private:
     bool paintedSince{false};  // painted, or another annotation opened, after the scan read it
     bool liveEdited{false};    // edits changed the rows since the scan that made them (noteStep)
     std::uint64_t rowsEpoch{0};// moves when the rows are replaced by ones edits did not reach; see ChangesSide
+    bool scanFoundAll{false};  // the scan just finished read every block and listed every object it met (Scanner::completeness)
     bool listPainted{false};   // the list includes an annotation's painting
     QString annotationOnlyWhy; // why the list is the annotation alone, when it is
     bool warnedTruncated{false};

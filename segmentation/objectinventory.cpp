@@ -638,6 +638,9 @@ void Scanner::stop(const State outcome, const QString & detail) {
     reportProgress(true);
     writeCache(outcome == State::Complete);
     releaseDecodeBuffer();
+    if (outcome == State::Complete) {
+        emit completeness(!acc.truncated() && acc.records().size() < acc.idCap_() && cubesCorrupt == 0);
+    }
     emit finished(outcome, detail);
 }
 
@@ -1215,10 +1218,21 @@ Inventory::Inventory() {
     QObject::connect(&skeleton, &Skeletonizer::treeChangedSignal, this, skeletonChanged);
     QObject::connect(&skeleton, &Skeletonizer::treeRemovedSignal, this, skeletonChanged);
     QObject::connect(&skeleton, &Skeletonizer::resetData, this, skeletonChanged);
+    QObject::connect(worker.get(), &Scanner::completeness, this, [this](const bool everyObject) { scanFoundAll = everyObject; });
     QObject::connect(worker.get(), &Scanner::finished, this, [this](State outcome, QString detail) {
         if (outcome == State::Complete) {
             timestamp = QDateTime::currentDateTime();
+            /* Added rows for objects a scan has just shown are gone. An edit that empties
+             * one leaves it at none, which is right until a scan; an undo after the scan
+             * that took it away left it as it was (ChangesSide). Kept, they were saved into
+             * the annotation and the walk stopped on empty space. Only a scan at 1× that read
+             * the painting as it is now and every block, so that one it did not find has no
+             * voxel left: a coarser one misses small objects by design. */
+            if (scanFoundAll && mag == 1 && !fromAnnotation && !paintedSince && !extras.empty()) {
+                extras.erase(std::remove_if(std::begin(extras), std::end(extras), [this](const Record & e){ return !scanRowOf(e.id); }), std::end(extras));
+            }
         }
+        scanFoundAll = false;
         setState(outcome, detail);
         attachExtras();// the worker is done appending, so the added rows can go back on
         if (!detail.isEmpty()) {
@@ -2511,7 +2525,12 @@ void Inventory::setJumpTarget(const std::uint64_t id, const Coordinate & pos) {
  * `created` are the rows the step added, which undo removes rather than leaving at none.
  * `moved` are the jump targets the step replaced, before and after: undo and redo bring back
  * exactly the voxels each was chosen in, so the one that goes with them is still on the
- * object, where a target chosen since may not be. */
+ * object, where a target chosen since may not be.
+ *
+ * A scan in between can also have dropped a row: an object the step erased, or cut into
+ * pieces, is not there to be found. Undo brings its voxels back, so it gets a row again,
+ * made from what the step took (reversed()); `restored` lists those, and is shared with the
+ * redo side made from this one, which removes them again. */
 class ChangesSide : public UndoSide {
 public:
     using Target = std::array<std::int32_t, 3>;
@@ -2526,36 +2545,52 @@ public:
     std::uint64_t epoch{0};
     std::size_t layerId{0};
     int sign{-1};// what restore() does with the change: -1 is undo
+    std::shared_ptr<std::vector<std::uint64_t>> restored = std::make_shared<std::vector<std::uint64_t>>();
     std::shared_ptr<const UndoSide> current() const override {
-        auto opposite = std::make_shared<ChangesSide>(*this);
+        auto opposite = std::make_shared<ChangesSide>(*this);// shares `restored`
         opposite->sign = -sign;
         return opposite;
     }
     void restore() const override {
         auto & inventory = Inventory::singleton();
-        if (epoch != inventory.rowsEpoch || layerId != Segmentation::singleton().layerId) {
-            return;// those rows are gone; the list says it is out of date (onDatasetChanged)
-        }
-        inventory.replayChanges(changes, created, sign);
-        for (const auto & [id, targets] : moved) {
-            const auto & at = sign < 0 ? targets.first : targets.second;
-            inventory.setJumpTarget(id, {at[0], at[1], at[2]});
-        }
-        inventory.restoreBoxes(boxes, sign);
+        /* The scan's rows only when they are the ones the change was made to. When they are
+         * not — another layer's, or reloaded from a cache — the list says it is out of date
+         * (onDatasetChanged). The added rows are the annotation's, and went on from the ones
+         * the change was made to whatever happened to the scan's: left alone, a watershed's
+         * pieces kept their rows after the undo that took them away. */
+        const bool scanRows = epoch == inventory.rowsEpoch && layerId == Segmentation::singleton().layerId;
+        inventory.replayChanges(changes, created, *restored, sign, scanRows);
+        inventory.restoreTargets(moved, sign, scanRows);
+        inventory.restoreBoxes(boxes, sign, scanRows);
     }
     std::size_t bytes() const override {
         return changes.size() * (sizeof(Change) + 4 * sizeof(std::uint64_t)) + created.capacity() * sizeof(std::uint64_t)
+                + restored->capacity() * sizeof(std::uint64_t)
                 + moved.size() * (sizeof(std::uint64_t) + 2 * sizeof(Target) + 2 * sizeof(void *))
                 + boxes.size() * (sizeof(std::uint64_t) + 2 * sizeof(Box) + 2 * sizeof(void *));
     }
 };
 
-void Inventory::restoreBoxes(const std::unordered_map<std::uint64_t, std::pair<std::array<std::int32_t, 6>, std::array<std::int32_t, 6>>> & boxes, const int sign) {
+void Inventory::restoreTargets(const std::unordered_map<std::uint64_t, std::pair<std::array<std::int32_t, 3>, std::array<std::int32_t, 3>>> & moved,
+                               const int sign, const bool scanRows) {
+    for (const auto & [id, targets] : moved) {
+        const auto & at = sign < 0 ? targets.first : targets.second;
+        if (scanRows) {
+            setJumpTarget(id, {at[0], at[1], at[2]});
+        } else if (const auto e = extraOf(id)) {
+            std::copy(std::begin(at), std::end(at), extras[*e].rep);
+            attachExtras();
+        }
+    }
+}
+
+void Inventory::restoreBoxes(const std::unordered_map<std::uint64_t, std::pair<std::array<std::int32_t, 6>, std::array<std::int32_t, 6>>> & boxes, const int sign,
+                             const bool scanRows) {
     std::size_t lo = recs.size(), hi = 0;
     bool extrasChanged = false;
     for (const auto & [id, both] : boxes) {
         const auto & box = sign < 0 ? both.first : both.second;
-        if (const auto row = scanRowOf(id); row && !scanOwnsRows()) {
+        if (const auto row = scanRowOf(id); scanRows && row && !scanOwnsRows()) {
             auto & a = adjusted.try_emplace(id, Adjusted{recs[*row], {}, false, {}, false}).first->second;
             a.boxSet = true;
             std::copy(std::begin(box), std::begin(box) + 3, a.boxMin);
@@ -2579,9 +2614,9 @@ void Inventory::restoreBoxes(const std::unordered_map<std::uint64_t, std::pair<s
 }
 
 void Inventory::applyChanges(const Changes & changes, const int sign, const std::function<bool(std::uint64_t)> & mayCreate,
-                             std::vector<std::uint64_t> * const created) {
+                             std::vector<std::uint64_t> * const created, const bool scanRows) {
     const bool workerRows = scanOwnsRows();
-    if (workerRows || currentState == State::Stalled || partial) {
+    if (scanRows && (workerRows || currentState == State::Stalled || partial)) {
         /* A scan that will go on: its rows are the worker's, or will be once it resumes, and
          * it reads a block as it stands when it gets there. An edit cannot be added to that,
          * so the list is out of date, and the next Scan starts over. */
@@ -2591,7 +2626,7 @@ void Inventory::applyChanges(const Changes & changes, const int sign, const std:
     bool extrasChanged = false;
     for (const auto & [id, change] : changes) {
         const auto row = scanRowOf(id);
-        if (row && !workerRows) {
+        if (row && !workerRows && scanRows) {
             auto & a = adjusted.try_emplace(id, Adjusted{recs[*row], {}, false, {}, false}).first->second;
             a.since.add(change, sign);
             if (a.boxSet && sign > 0 && change.gained) {
@@ -2607,12 +2642,16 @@ void Inventory::applyChanges(const Changes & changes, const int sign, const std:
         if (const auto e = extraOf(id)) {
             applyTo(extras[*e], change, sign);
             extrasChanged = true;
-        } else if (!row && sign > 0 && change.gained && change.voxels > 0 && mayCreate(id)) {
-            extras.push_back(recordFrom(id, change));
-            if (created != nullptr) {
-                created->push_back(id);
+        } else if (!row) {
+            // what the change gives it: what it gained, or for an undo what the edit took from it
+            const auto gives = sign > 0 ? change : reversed(change);
+            if (gives.gained && gives.voxels > 0 && mayCreate(id)) {
+                extras.push_back(recordFrom(id, gives));
+                if (created != nullptr) {
+                    created->push_back(id);
+                }
+                extrasChanged = true;
             }
-            extrasChanged = true;
         }
     }
     if (lo <= hi) {
@@ -2621,21 +2660,35 @@ void Inventory::applyChanges(const Changes & changes, const int sign, const std:
     if (extrasChanged) {
         attachExtras();
     }
-    listPainted = true;// the rows include painting now, so clearing it leaves them out of date
-    liveEdited = true;
+    if (scanRows) {
+        listPainted = true;// the rows include painting now, so clearing it leaves them out of date
+        liveEdited = true;
+    }
 }
 
-void Inventory::replayChanges(const Changes & changes, const std::vector<std::uint64_t> & created, const int sign) {
-    if (sign < 0) {
-        applyChanges(changes, sign, [](std::uint64_t){ return false; }, nullptr);
-        if (!created.empty()) {
-            const std::unordered_set<std::uint64_t> made{std::begin(created), std::end(created)};
-            extras.erase(std::remove_if(std::begin(extras), std::end(extras), [&](const Record & e){ return made.count(e.id) != 0; }), std::end(extras));
+void Inventory::replayChanges(const Changes & changes, const std::vector<std::uint64_t> & created, std::vector<std::uint64_t> & restored,
+                              const int sign, const bool scanRows) {
+    const std::unordered_set<std::uint64_t> made{std::begin(created), std::end(created)};
+    const auto removeRows = [this](const std::unordered_set<std::uint64_t> & ids) {
+        if (!ids.empty()) {
+            extras.erase(std::remove_if(std::begin(extras), std::end(extras), [&](const Record & e){ return ids.count(e.id) != 0; }), std::end(extras));
             attachExtras();
         }
+    };
+    if (sign < 0) {
+        /* An object the undo brings back with no row to come back to: a scan since the step
+         * did not find it, because the step had erased it or cut it up. Only with a finished
+         * list, where anything not in it is new to it — a scan still going, or left partway,
+         * may just not have got there yet — and only where the scan's rows are the ones the
+         * change was made to. */
+        restored.clear();
+        const bool listed = scanRows && complete();
+        applyChanges(changes, sign, [&](const std::uint64_t id){ return listed && made.count(id) == 0; }, &restored, scanRows);
+        removeRows(made);
     } else {
-        const std::unordered_set<std::uint64_t> made{std::begin(created), std::end(created)};
-        applyChanges(changes, sign, [&made](const std::uint64_t id){ return made.count(id) != 0; }, nullptr);
+        removeRows({std::begin(restored), std::end(restored)});
+        restored.clear();
+        applyChanges(changes, sign, [&made](const std::uint64_t id){ return made.count(id) != 0; }, nullptr, scanRows);
     }
 }
 

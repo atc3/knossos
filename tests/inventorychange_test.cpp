@@ -142,6 +142,28 @@ bool addsUp(const std::vector<Block> & blocks, const std::uint64_t background, s
                 return false;
             }
         }
+        if (c.lost) {
+            // and the one for an undo is a voxel it lost, inside the box of what it lost
+            bool found = false, boxed = true;
+            for (const auto & blk : blocks) {
+                for (int z = 0; z < blk.geom.shape[2]; ++z)
+                for (int y = 0; y < blk.geom.shape[1]; ++y)
+                for (int x = 0; x < blk.geom.shape[0]; ++x) {
+                    if (blk.before[blk.at(x, y, z)] != id || blk.after[blk.at(x, y, z)] == id) {
+                        continue;
+                    }
+                    const std::int32_t g[3]{blk.geom.origin[0] + x * step, blk.geom.origin[1] + y * step, blk.geom.origin[2] + z * step};
+                    found = found || (g[0] == c.lostRep[0] && g[1] == c.lostRep[1] && g[2] == c.lostRep[2]);
+                    for (int ax = 0; ax < 3; ++ax) {
+                        boxed = boxed && g[ax] >= c.lostMin[ax] && g[ax] <= c.lostMax[ax];
+                    }
+                }
+            }
+            if (!found || !boxed) {
+                why = "id " + std::to_string(id) + (found ? "'s lost box misses a voxel it lost" : "'s undo jump target is not a voxel it lost");
+                return false;
+            }
+        }
     }
     return true;
 }
@@ -215,6 +237,68 @@ void testNewObject() {
     check(same, "voxels, sums, faces and box match the scan's");
     check(made.measures == objinv::Measure::Faces, "its faces count as measured");
     check(changes.at(77).gained && !changes.at(77).lost, "gained, nothing lost");
+}
+
+void testUndoneObject() {
+    std::puts("an object an edit took away, given back by undo, gets the row a scan would make of it");
+    std::vector<Block> blocks;
+    for (int k = 0; k < 2; ++k) {
+        const std::int32_t origin[3]{k * 10, 0, 0};
+        auto b = makeBlock(10, origin, 1);
+        // a slab across the seam, next to another object
+        for (int z = 2; z < 6; ++z)
+        for (int y = 3; y < 9; ++y)
+        for (int x = 0; x < 10; ++x) {
+            if (y < 8 && k * 10 + x >= 6 && k * 10 + x < 15) {
+                b.before[b.at(x, y, z)] = 55;
+            }
+            if (y == 8) {
+                b.before[b.at(x, y, z)] = 3;
+            }
+        }
+        // the edit: cut into two pieces, as a watershed does, and part of it erased
+        b.after = b.before;
+        for (std::size_t i = 0; i < b.after.size(); ++i) {
+            if (b.after[i] == 55) {
+                const int x = static_cast<int>(i % 10);
+                b.after[i] = k * 10 + x < 9 ? 61 : k * 10 + x < 13 ? 62 : 0;
+            }
+        }
+        blocks.push_back(std::move(b));
+    }
+    const auto changes = diff(blocks, 0);
+    const auto & c = changes.at(55);
+    check(c.lost && !c.gained && c.voxels < 0, "lost, nothing gained");
+    const auto back = objinv::reversed(c);
+    check(back.gained && !back.lost && back.voxels == -c.voxels, "reversed: gained what was lost");
+    const auto made = objinv::recordFrom(55, back);
+    const auto scanned = tally(blocks, false, 0).at(55);
+    bool same = made.voxels == scanned.voxels;
+    for (int a = 0; a < 3; ++a) {
+        same = same && made.sum[a] == scanned.sum[a] && made.faces[a] == scanned.faces[a]
+                && made.bboxMin[a] == scanned.bboxMin[a] && made.bboxMax[a] == scanned.bboxMax[a];
+    }
+    check(same, "voxels, sums, faces and box match the scan before the edit");
+    bool on = false;
+    for (const auto & b : blocks) {
+        for (int a = 0; a < 3; ++a) {
+            if (made.rep[a] < b.geom.origin[a] || made.rep[a] >= b.geom.origin[a] + b.geom.shape[a]) {
+                goto next;
+            }
+        }
+        on = on || b.before[b.at(made.rep[0] - b.geom.origin[0], made.rep[1] - b.geom.origin[1], made.rep[2] - b.geom.origin[2])] == 55;
+        next:;
+    }
+    check(on, "its jump target is one of its voxels");
+    const auto twice = objinv::reversed(back);
+    bool same2 = twice.voxels == c.voxels && twice.lost == c.lost && twice.gained == c.gained && twice.lostRepVoxels == c.lostRepVoxels;
+    for (int a = 0; a < 3; ++a) {
+        same2 = same2 && twice.sum[a] == c.sum[a] && twice.faces[a] == c.faces[a] && twice.lostMin[a] == c.lostMin[a]
+                && twice.lostMax[a] == c.lostMax[a] && twice.lostRep[a] == c.lostRep[a] && twice.gainMin[a] == c.gainMin[a];
+    }
+    check(same2, "reversed twice is the change again");
+    // the pieces go the other way: an undo takes them back to none
+    check(!objinv::reversed(changes.at(61)).gained && objinv::reversed(changes.at(61)).voxels < 0, "a piece's reversed change only loses");
 }
 
 void testAdjustedAndUndo() {
@@ -462,6 +546,7 @@ int main() {
     testRandomEdits();
     testNonzeroBackground();
     testNewObject();
+    testUndoneObject();
     testAdjustedAndUndo();
     testCoarseScan();
     testKeptVoxel();
