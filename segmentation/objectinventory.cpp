@@ -26,6 +26,7 @@
 #include "loader.h"
 #include "segmentation/blocktour.h"
 #include "segmentation/cubeloader.h"
+#include "segmentation/inventorystate.h"
 #include "segmentation/labelonlyloading.h"
 #include "segmentation/precomputed.h"
 #include "segmentation/segcode.h"
@@ -52,9 +53,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QCoreApplication>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QLockFile>
 #include <QProgressDialog>
 #include <QMetaMethod>
@@ -2219,29 +2217,6 @@ void appendJsonString(QByteArray & out, const QString & text) {
     }
     out += '"';
 }
-std::optional<Record> recordFromJson(const QJsonObject & o) {
-    Record r;
-    bool ok = false;
-    r.id = o["id"].toString().toULongLong(&ok);
-    if (!ok || r.id == 0) {
-        return std::nullopt;
-    }
-    r.voxels = o["voxels"].toString().toULongLong();
-    const auto sum = o["sum"].toArray(), rep = o["rep"].toArray(), lo = o["min"].toArray(), hi = o["max"].toArray(), faces = o["faces"].toArray();
-    if (sum.size() != 3 || rep.size() != 3 || lo.size() != 3 || hi.size() != 3) {
-        return std::nullopt;
-    }
-    for (int a = 0; a < 3; ++a) {
-        r.sum[a] = sum[a].toString().toLongLong();
-        r.rep[a] = rep[a].toInt();
-        r.bboxMin[a] = lo[a].toInt();
-        r.bboxMax[a] = hi[a].toInt();
-        r.faces[a] = faces.size() == 3 ? faces[a].toString().toULongLong() : 0;
-    }
-    r.bestCubeVoxels = static_cast<std::uint32_t>(o["best"].toDouble());
-    r.measures = static_cast<std::uint32_t>(o["measures"].toDouble());
-    return r;
-}
 }
 
 /* Written out as text. Built as a QJsonObject it took 2.4 s for a list of 278 679 added rows,
@@ -2346,8 +2321,10 @@ QByteArray Inventory::stateJson() const {
  * ones too — for the file's. Flags are a record of work, so either side's count; a tag or an
  * added row the open annotation already has for an id stays as it is. */
 void Inventory::importStateJson(const QByteArray & json, const bool merge) {
-    const auto document = QJsonDocument::fromJson(json);
-    if (!document.isObject()) {
+    /* In one pass over the text (inventorystate.h). Read through QJsonDocument it took 14
+     * times the file's size in memory at the peak: 3.9 GB for 1.1 million added rows. */
+    auto read = invstate::read(json.constData(), json.constData() + json.size());
+    if (!read) {
         return;
     }
     if (!merge) {
@@ -2355,50 +2332,39 @@ void Inventory::importStateJson(const QByteArray & json, const bool merge) {
         tags.clear();
         extras.clear();
     }
-    const auto root = document.object();
-    const auto bits = root["flags"].toObject();
-    for (auto it = bits.begin(); it != bits.end(); ++it) {
-        bool ok = false;
-        const auto soid = it.key().toULongLong(&ok);
-        const auto value = static_cast<quint8>(it.value().toInt());
-        if (ok && value != 0) {
+    for (const auto & [soid, number] : read->flags) {
+        const auto value = static_cast<quint8>(number);
+        if (value != 0) {
             flags[soid] |= value;
         }
     }
     // version 1 stored only the visited ids, as a list
-    for (const auto value : root["visited"].toArray()) {
-        bool ok = false;
-        const auto soid = value.toString().toULongLong(&ok);
-        if (ok) {
-            flags[soid] |= Flag::Visited;
-        }
+    for (const auto soid : read->visited) {
+        flags[soid] |= Flag::Visited;
     }
     // version 3: tags and added rows; absent before, which reads as none
-    const auto named = root["tags"].toObject();
-    for (auto it = named.begin(); it != named.end(); ++it) {
-        bool ok = false;
-        const auto soid = it.key().toULongLong(&ok);
-        const auto tag = it.value().toString();
-        if (ok && !tag.isEmpty() && tags.count(soid) == 0) {
+    for (const auto & [soid, name] : read->tags) {
+        const auto tag = QString::fromStdString(name);
+        if (!tag.isEmpty() && tags.count(soid) == 0) {
             tags[soid] = internTag(tag);
         }
     }
     /* By a set of the ids already added. It was a search of every added row for each one
      * read, so a file with 278 679 added rows took over a minute to open, with the
      * application frozen throughout. */
-    const auto added = root["added"].toArray();
+    auto & added = read->added;
     std::unordered_set<std::uint64_t> have;
-    have.reserve(2 * (extras.size() + static_cast<std::size_t>(added.size())));
+    have.reserve(2 * (extras.size() + added.size()));
     for (const auto & e : extras) {
         have.insert(e.id);
     }
-    extras.reserve(extras.size() + static_cast<std::size_t>(added.size()));
-    for (const auto value : added) {
-        const auto r = recordFromJson(value.toObject());
-        if (r && have.insert(r->id).second) {
-            extras.push_back(*r);
-        }
+    added.erase(std::remove_if(std::begin(added), std::end(added), [&have](const Record & r) { return !have.insert(r.id).second; }), std::end(added));
+    if (extras.empty()) {
+        extras = std::move(added);
+    } else {
+        extras.insert(std::end(extras), std::begin(added), std::end(added));
     }
+    read.reset();
     attachExtras(true);
     emit flagsChanged();
     emit tagsChanged();
