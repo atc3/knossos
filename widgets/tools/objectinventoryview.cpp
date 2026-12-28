@@ -306,9 +306,9 @@ void ObjectInventoryModel::reroute() {
     rebuild();
 }
 
-void ObjectInventoryModel::setFilter(const objinv::Filter & f) {
+void ObjectInventoryModel::setFilter(const objinv::Filter & f, const bool keepOrder) {
     activeFilter = f;
-    rebuild();
+    rebuild(keepOrder);
 }
 
 double ObjectInventoryModel::distanceOf(const objinv::Record & r) const {
@@ -406,7 +406,7 @@ void ObjectInventoryModel::sortRows() {
  * walking the list loads. Descending walks the same route backwards. */
 void ObjectInventoryModel::sortByRoute() {
     const auto & records = objinv::Inventory::singleton().records();
-    routeStep.assign(records.size(), 0);
+    routeStep.clear();
     if (Dataset::datasets.empty() || rows.empty()) {
         return;
     }
@@ -444,8 +444,9 @@ void ObjectInventoryModel::sortByRoute() {
         std::reverse(std::begin(routed), std::end(routed));
     }
     rows = std::move(routed);
+    routeStep.reserve(order.size());
     for (std::size_t k = 0; k < order.size(); ++k) {
-        routeStep[rows[sortOrder == Qt::DescendingOrder ? order.size() - 1 - k : k]] = static_cast<std::uint32_t>(k + 1);
+        routeStep[records[rows[sortOrder == Qt::DescendingOrder ? order.size() - 1 - k : k]].id] = static_cast<std::uint32_t>(k + 1);
     }
 }
 
@@ -498,8 +499,21 @@ int ObjectInventoryModel::rowOfRecord(const std::size_t recordIndex) const {
         const auto it = std::lower_bound(std::begin(rows), std::end(rows), static_cast<std::uint32_t>(recordIndex));
         return it != std::end(rows) && *it == recordIndex ? static_cast<int>(it - std::begin(rows)) : -1;
     }
-    const auto it = std::find(std::begin(rows), std::end(rows), static_cast<std::uint32_t>(recordIndex));
-    return it == std::end(rows) ? -1 : static_cast<int>(it - std::begin(rows));
+    const auto valid = [this, recordIndex](){
+        const auto row = recordIndex < rowIndex.size() ? rowIndex[recordIndex] : -1;
+        return row >= 0 && row < static_cast<int>(rows.size()) && rows[row] == recordIndex ? row : -1;
+    };
+    if (const auto row = valid(); row >= 0) {
+        return row;
+    }
+    // out of date, or the record is not shown: one pass sets every row
+    rowIndex.assign(objinv::Inventory::singleton().records().size(), -1);
+    for (int k = 0; k < static_cast<int>(rows.size()); ++k) {
+        if (rows[k] < rowIndex.size()) {
+            rowIndex[rows[k]] = k;
+        }
+    }
+    return valid();
 }
 
 int ObjectInventoryModel::resumeRowAfter(const std::size_t recordIndex) const {
@@ -574,8 +588,8 @@ QVariant ObjectInventoryModel::data(const QModelIndex & modelIndex, const int ro
         return psi < 0 ? QVariant{QStringLiteral("—")} : QVariant{QString::number(psi, 'f', 2)};
     }
     case Route: {
-        const auto recordIndex = recordIndexAt(modelIndex.row());
-        const auto step = recordIndex < routeStep.size() ? routeStep[recordIndex] : 0;
+        const auto it = routeStep.find(r->id);
+        const auto step = it != std::end(routeStep) ? it->second : 0;
         if (step == 0) {// not on the last route: never sorted by it, or found since
             return role == Qt::UserRole ? QVariant{} : QVariant{QStringLiteral("—")};
         }
@@ -739,6 +753,18 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     // the Erase button counts the rows it would erase
     QObject::connect(table.selectionModel(), &QItemSelectionModel::selectionChanged, this, [this]() { refreshControls(); });
     QObject::connect(&model, &QAbstractItemModel::modelReset, this, [this]() { resumeRow = -1; });// row numbers changed; anchorOn sets it again
+    /* A header sort moves every row, the current one with its object, but resumeRow is a bare
+     * number: . went to whatever object the sort put there. It follows its object instead,
+     * and with none to follow, . starts the new order from the top, as anchorOn does. */
+    QObject::connect(&model, &QAbstractItemModel::layoutChanged, this, [this]() {
+        if (resumeRow < 0) {
+            return;
+        }
+        resumeRow = resumeId ? model.rowOfRecord(resumeId->second) : -1;
+        if (resumeRow < 0) {
+            resumeId.reset();
+        }
+    });
     QObject::connect(&inv, &objinv::Inventory::flagsChanged, this, [this]() { repaintTimer.start(); });
     // Resume turns into Scan, and the status line says the list is out of date
     QObject::connect(&inv, &objinv::Inventory::staleChanged, this, [this]() {
@@ -756,7 +782,10 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     QObject::connect(&tagRefreshTimer, &QTimer::timeout, this, [this]() {
         refreshTagCombo();
         if (model.filter().tag != objinv::Filter::NO_TAG_FILTER) {
-            applyFilterFromControls();// which ids pass has changed; keeps the walk's place
+            /* which ids pass has changed; keeps the walk's place, and the order: re-sorted
+             * (re-planned, under Route) on each undo of a watershed, and each object a
+             * Watershed all split, while the walk was going through it */
+            applyFilterFromControls(true);
         } else {
             model.repaintRows(0, static_cast<int>(model.shownCount()) - 1);
         }
@@ -954,6 +983,18 @@ std::optional<ObjectInventoryView::Anchor> ObjectInventoryView::anchor() const {
     return std::nullopt;
 }
 
+/* The walk's row: current, and the only row selected. QTreeView::setCurrentIndex() chooses how
+ * to select from the keys held at that moment, so Shift+Z could extend the selection and Cmd
+ * toggle the row; the selection is put right after it. It is still the call that makes the
+ * row current: the view also remembers it there as where Shift+arrow extends from. */
+void ObjectInventoryView::selectOnly(const int row) {
+    const auto index = model.index(row, ObjectInventoryModel::Id);
+    table.setCurrentIndex(index);
+    if (selectedRowCount() != 1 || !table.selectionModel()->isRowSelected(row, {})) {
+        table.selectionModel()->select(index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    }
+}
+
 /* After the rows were rebuilt. On the record's row if the walk was on it and it is shown.
  * Otherwise no row is current, and the next . goes to the first row after where the record
  * was in scan order, and , to the one before — not one past it, which skipped an object you
@@ -962,15 +1003,25 @@ std::optional<ObjectInventoryView::Anchor> ObjectInventoryView::anchor() const {
 void ObjectInventoryView::anchorOn(const std::optional<Anchor> & at, const QAbstractItemView::ScrollHint hint) {
     resumeRow = -1;
     resumeId.reset();
+    /* No current row from here on. The model reset cleared the selection and the current row
+     * without a signal, and setCurrentIndex({}) on an invalid one sends none either, so the
+     * Erase button went on counting rows no longer selected, and currentId re-anchored the
+     * next rebuild on the old object instead of resumeId. */
+    const auto noCurrentRow = [this](){
+        table.setCurrentIndex({});
+        currentId.reset();
+        refreshControls();
+    };
     if (!at) {
+        noCurrentRow();
         return;
     }
     if (const auto row = model.rowOfRecord(at->record); row >= 0 && at->on) {
-        table.setCurrentIndex(model.index(row, ObjectInventoryModel::Id));
+        selectOnly(row);
         table.scrollTo(model.index(row, 0), hint);
         return;
     }
-    table.setCurrentIndex({});
+    noCurrentRow();
     resumeRow = model.resumeRowAfter(at->record);
     if (const auto * next = model.recordAt(resumeRow)) {
         resumeId = std::make_pair(next->id, model.recordIndexAt(resumeRow));
@@ -982,7 +1033,7 @@ void ObjectInventoryView::anchorOn(const std::optional<Anchor> & at, const QAbst
     }
 }
 
-void ObjectInventoryView::applyFilterFromControls() {
+void ObjectInventoryView::applyFilterFromControls(const bool keepOrder) {
     // hold on to where the walk was, so raising the minimum does not send it back to the top
     const auto walk = anchor();
     objinv::Filter f;
@@ -1006,7 +1057,7 @@ void ObjectInventoryView::applyFilterFromControls() {
     } else if (tagChoice.toInt() == 1) {
         f.tag = objinv::Filter::ANY_TAG;
     }
-    model.setFilter(f);
+    model.setFilter(f, keepOrder);
     anchorOn(walk, QAbstractItemView::PositionAtCenter);
     refreshStatus();
 }
@@ -1418,7 +1469,9 @@ void ObjectInventoryView::jumpToRow(const int row) {
      * looking at vanish as you arrive at it would be disorienting. */
     prefetchAfter(row);
     model.markVisited(model.recordIndexAt(row), true);
-    table.setCurrentIndex(model.index(row, ObjectInventoryModel::Id));
+    if (row != currentRow()) {// Space and Jump on the current row leave a selection of several alone
+        selectOnly(row);
+    }
     table.scrollTo(model.index(row, 0), QAbstractItemView::PositionAtCenter);
     emit message(tr("Object %1 — %2 voxels — %3 of %4 shown")
                  .arg(record.id).arg(record.voxels).arg(row + 1).arg(model.shownCount()));

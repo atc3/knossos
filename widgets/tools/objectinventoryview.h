@@ -84,7 +84,7 @@ public:
     bool visitedAt(int row) const;
     void markVisited(std::size_t recordIndex, bool);
 
-    void setFilter(const objinv::Filter &);
+    void setFilter(const objinv::Filter &, bool keepOrder = false);
     const objinv::Filter & filter() const { return activeFilter; }
     /* Sorts by a column, from a click on its header. A one-off: rows found afterwards are
      * appended at the end rather than slotted in, because re-sorting on every batch would
@@ -125,7 +125,14 @@ private:
     Qt::SortOrder sortOrder{Qt::AscendingOrder};
     Coordinate distanceFrom;// the crosshair when the list was last sorted; see the Distance column
     QString routeNote;// what the last route sort chose, and what it expects to cost
-    std::vector<std::uint32_t> routeStep;// record index -> 1-based stop on the last route; 0 for none
+    /* id -> 1-based stop on the last route; absent for none. By id, not record index: a
+     * rebuild that keeps the order (an undo) can put records at other indexes, and rows then
+     * showed another object's stop. */
+    std::unordered_map<std::uint64_t, std::uint32_t> routeStep;
+    /* record index -> row, outside scan order, where rowOfRecord() used to search every row:
+     * marking a selection visited cost rows selected × rows shown. Checked on each use and
+     * rebuilt when it is out of date, so no change to the rows needs to remember it. */
+    mutable std::vector<int> rowIndex;
     bool staleUnderOrder{false};
 };
 
@@ -196,7 +203,7 @@ protected:
     bool eventFilter(QObject * watched, QEvent * event) override;
 
 private:
-    void applyFilterFromControls();
+    void applyFilterFromControls(bool keepOrder = false);
     void rerouteShown();
     void refreshControls();
     /* Whether the scan button continues the scan there is — paused, stalled, or left partway
@@ -225,6 +232,7 @@ private:
     };
     std::optional<Anchor> anchor() const;
     void anchorOn(const std::optional<Anchor> &, QAbstractItemView::ScrollHint hint);
+    void selectOnly(int row);
     int resumeRow{-1};
     // the current row's and resumeRow's object, as (id, record index) when last set: read after the records changed
     std::optional<std::pair<std::uint64_t, std::size_t>> currentId, resumeId;
