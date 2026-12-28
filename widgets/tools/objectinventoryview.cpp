@@ -762,9 +762,9 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
         }
     });
     QObject::connect(jumpAction, &QAction::triggered, this, [this]() { jumpToRow(currentRow()); });
-    // every selected row, or the current one
+    // every selected row, or the current one when none is
     const auto markSelected = [this](const bool on) {
-        if (selectedRowCount() > 1) {
+        if (selectedRowCount() > 0) {
             for (const auto & range : table.selectionModel()->selection()) {
                 for (int row = range.top(); row <= range.bottom(); ++row) {
                     model.markVisited(model.recordIndexAt(row), on);
@@ -1187,11 +1187,14 @@ std::vector<quint64> ObjectInventoryView::selectedRowIds() const {
 void ObjectInventoryView::showContextMenu(const QPoint & pos) {
     const auto row = currentRow();
     const auto have = row >= 0 && model.recordAt(row) != nullptr;
-    const bool several = selectedRowCount() > 1;
+    const auto selected = selectedRowCount();
+    // what the mark actions act on when they act on one row: the selected one, else the current one
+    const auto markRow = selected == 1 ? table.selectionModel()->selection().first().top() : row;
+    const auto markHave = markRow >= 0 && model.recordAt(markRow) != nullptr;
     // enabled by pointer, not by position in the menu, so inserting an item cannot break this
     jumpAction->setEnabled(have);
-    markVisitedAction->setEnabled(several || (have && !model.visitedAt(row)));
-    unmarkVisitedAction->setEnabled(several || (have && model.visitedAt(row)));
+    markVisitedAction->setEnabled(selected > 1 || (markHave && !model.visitedAt(markRow)));
+    unmarkVisitedAction->setEnabled(selected > 1 || (markHave && model.visitedAt(markRow)));
     markAboveAction->setEnabled(have);
     contextMenu.exec(table.viewport()->mapToGlobal(pos));
 }
@@ -1207,11 +1210,15 @@ void ObjectInventoryView::showContextMenu(const QPoint & pos) {
  * then Return. It is a chord rather than a bare key, it is confirmed, and it is one undo
  * step — three separate chances to stop a stray keypress taking an object with it. */
 void ObjectInventoryView::eraseCurrentEntry() {
-    /* Several rows selected: all of them, in one step. Only from the list's own Delete,
-     * Backspace and button in practice — the walk keys leave a single row selected — and
-     * several still default to Cancel (confirmAndErase), so a stray Select All and Delete
-     * then Return takes nothing. */
-    if (selectedRowCount() > 1) {
+    /* The selected rows, however many: all of them, in one step. Several only come from the
+     * list's own Delete, Backspace and button in practice — the walk keys leave a single row
+     * selected — and several still default to Cancel (confirmAndErase), so a stray Select All
+     * and Delete then Return takes nothing.
+     *
+     * One selected row is that row, not the current one: after ⌘-clicking rows out of a
+     * selection the current row is the last one clicked, which is no longer selected. Only
+     * with nothing selected does the current row stand in. */
+    if (selectedRowCount() > 0) {
         const auto ids = selectedRowIds();
         if (!ids.empty()) {
             confirmAndErase(ids);
@@ -1292,8 +1299,10 @@ void ObjectInventoryView::confirmAndErase(const std::vector<quint64> & ids, cons
     auto * erase = ask.addButton(tr("Erase"), QMessageBox::DestructiveRole);
     /* Return erases one label, so the false-positive loop stays a key and Return. Several
      * are a merged object, which in Merge Tracing can be a whole traced cell, reached by
-     * Backspace from a habit of deleting nodes with it: Return keeps them. */
-    if (ids.size() == 1) {
+     * Backspace from a habit of deleting nodes with it: Return keeps them. So does one
+     * listed label when others of the object are not listed, because Erase would then leave
+     * part of what is selected. */
+    if (ids.size() == 1 && notListed.empty()) {
         ask.setDefaultButton(erase);
     } else {
         ask.setDefaultButton(QMessageBox::Cancel);

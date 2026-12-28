@@ -37,6 +37,12 @@
 class LabelOnlyLoading {
     std::vector<bool> previous;
     unsigned int loadsAtStart{0};// the loader's request count, to tell whether it was moved
+    /* Nested, only the outermost guard does anything. An inner one used to restore and reload
+     * when it ended: erasing several objects reloaded the whole view, image layers included,
+     * between one object and the next, and the next began writing into blocks that reload
+     * was evicting. */
+    bool outermost{false};
+    static inline int depth{0};
 
 public:
     LabelOnlyLoading();

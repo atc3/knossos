@@ -26,7 +26,10 @@
 #include "stateInfo.h"
 #include "viewer.h"
 
-LabelOnlyLoading::LabelOnlyLoading() : loadsAtStart{Loader::Controller::singleton().loadingNr.load()} {
+LabelOnlyLoading::LabelOnlyLoading() : loadsAtStart{Loader::Controller::singleton().loadingNr.load()}, outermost{depth++ == 0} {
+    if (!outermost) {
+        return;
+    }
     previous.reserve(Dataset::datasets.size());
     for (auto & dataset : Dataset::datasets) {
         previous.push_back(dataset.loadingEnabled);
@@ -37,6 +40,10 @@ LabelOnlyLoading::LabelOnlyLoading() : loadsAtStart{Loader::Controller::singleto
 }
 
 LabelOnlyLoading::~LabelOnlyLoading() {
+    --depth;
+    if (!outermost) {
+        return;
+    }
     for (std::size_t i = 0; i < Dataset::datasets.size() && i < previous.size(); ++i) {
         Dataset::datasets[i].loadingEnabled = previous[i];
     }

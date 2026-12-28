@@ -617,8 +617,11 @@ void UndoStack::applyEntry(UndoEntry & entry, std::deque<UndoEntry> & opposite, 
     }
 }
 
+/* Not while an edit is open: its step's snapshots would be of blocks this then changes, and
+ * the history would no longer match the voxels. A tool waiting on blocks lets events through,
+ * so a ⌘Z can arrive then; it does nothing, and works again once the edit is over. */
 void UndoStack::undo(QWidget * const parent) {
-    if (past.empty()) {
+    if (past.empty() || scopeOpen()) {
         return;
     }
     auto entry = std::move(past.back());
@@ -630,8 +633,8 @@ void UndoStack::undo(QWidget * const parent) {
 }
 
 void UndoStack::undoDiscarding(QWidget * const parent) {
-    if (past.empty()) {
-        return;
+    if (past.empty() || scopeOpen()) {
+        return;// and must not drop the newest redo step for an undo that did not happen
     }
     undo(parent);
     if (!future.empty()) {
@@ -642,8 +645,8 @@ void UndoStack::undoDiscarding(QWidget * const parent) {
 }
 
 void UndoStack::redo(QWidget * const parent) {
-    if (future.empty()) {
-        return;
+    if (future.empty() || scopeOpen()) {
+        return;// see undo()
     }
     auto entry = std::move(future.back());
     future.pop_back();

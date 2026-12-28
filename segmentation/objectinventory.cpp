@@ -1794,9 +1794,7 @@ Inventory::Erased Inventory::eraseOne(const quint64 soid, QWidget * const parent
                                        * std::max(1, (cubeEnd.z - cubeBegin.z)));
 
     const UndoScope undoScope(tr("Erase object %1").arg(soid));
-    /* Input is let through while blocks load, so that Cancel can be clicked — excluded, the
-     * click waited until the erase was over. The dialog is application modal, so Cancel is all
-     * that can be clicked; an autosave would save the object half erased, so it waits. */
+    // an autosave would save the object half erased, so it waits
     const QSignalBlocker noAutosave(Annotation::singleton().autoSaveTimer);
     QProgressDialog progress(tr("Erasing object %1…").arg(soid), tr("Cancel"), 0, blocks, parent);
     progress.setWindowModality(Qt::ApplicationModal);
@@ -1825,12 +1823,20 @@ Inventory::Erased Inventory::eraseOne(const quint64 soid, QWidget * const parent
         const auto region = regionOf(b);
         return regionCubeResidency(region.first, region.second).second.empty();
     };
+    /* Input is let through once the dialog is up, so that Cancel can be clicked — excluded
+     * throughout, the click waited until the erase was over. The dialog is application modal
+     * then, so Cancel is all that input can reach. Before it shows — 400 ms, or longer — input
+     * waits: it went to the main window, where ⌘Z undid a step in the middle of this one,
+     * and . or , moved the loader off the blocks being erased. */
+    const auto pump = [&progress](const int ms){
+        QCoreApplication::processEvents(progress.isVisible() ? QEventLoop::AllEvents : QEventLoop::ExcludeUserInputEvents, ms);
+    };
     const auto awaitMove = [&](){
         // the loader needs a moment; asked again afterwards rather than assumed
         QElapsedTimer waited;
         waited.start();
         while (!Loader::Controller::singleton().isFinished() && waited.elapsed() < 30000) {
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            pump(20);
             if (progress.wasCanceled()) {
                 return false;
             }
@@ -1840,10 +1846,15 @@ Inventory::Erased Inventory::eraseOne(const quint64 soid, QWidget * const parent
 
     std::size_t erased = 0, missing = 0;
     int visited = 0;
-    bool cancelled = false;
+    /* A move still under way — a pan just before, or the last object's tour — may be evicting
+     * blocks that look resident now, and a write into one of those is lost with it. */
+    bool cancelled = !awaitMove();
     // what is in memory already — usually all of it, since the list brings you to the object
     std::vector<blocktour::Block> elsewhere;
     for (const auto & b : needed) {
+        if (cancelled) {
+            break;
+        }
         if (resident(b)) {
             ++visited;
             const auto region = regionOf(b);
@@ -1865,8 +1876,11 @@ Inventory::Erased Inventory::eraseOne(const quint64 soid, QWidget * const parent
         }
     }
     for (const auto & window : tour) {
+        if (cancelled) {
+            break;
+        }
         progress.setValue(visited);
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        pump(5);
         if (progress.wasCanceled()) {
             cancelled = true;
             break;
@@ -1912,6 +1926,8 @@ bool Inventory::eraseObjects(const std::vector<quint64> & soids, QWidget * const
     const UndoScope undoScope(soids.size() == 1 ? tr("Erase object %1").arg(soids.front())
                                                 : tr("Erase %n labels", "", static_cast<int>(soids.size())));
     const QSignalBlocker noAutosave(Annotation::singleton().autoSaveTimer);
+    // one for the whole set, so the view is reloaded once, after the last label (LabelOnlyLoading)
+    const LabelOnlyLoading labelOnly;
     Erased total;
     std::size_t walked = 0;
     for (const auto soid : soids) {
