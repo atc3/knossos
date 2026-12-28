@@ -66,6 +66,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <map>
 #include <tuple>
@@ -2199,27 +2200,24 @@ void Inventory::refreshSkeletonFlags() {
  * Version 3 adds the tags and the added rows. Ids and the large sums are strings, because a
  * JSON number is a double and stops being exact above 2^53. */
 namespace {
-QJsonArray stringTriple(const std::int64_t (& v)[3]) {
-    return {QString::number(v[0]), QString::number(v[1]), QString::number(v[2])};
-}
-QJsonArray stringTriple(const std::uint64_t (& v)[3]) {
-    return {QString::number(v[0]), QString::number(v[1]), QString::number(v[2])};
-}
-QJsonArray intTriple(const std::int32_t (& v)[3]) {
-    return {v[0], v[1], v[2]};
-}
-QJsonObject recordJson(const Record & r) {
-    QJsonObject o;
-    o["id"] = QString::number(r.id);
-    o["voxels"] = QString::number(r.voxels);
-    o["sum"] = stringTriple(r.sum);
-    o["rep"] = intTriple(r.rep);
-    o["min"] = intTriple(r.bboxMin);
-    o["max"] = intTriple(r.bboxMax);
-    o["faces"] = stringTriple(r.faces);
-    o["best"] = static_cast<qint64>(r.bestCubeVoxels);
-    o["measures"] = static_cast<qint64>(r.measures);
-    return o;
+/* A JSON string, UTF-8: quote and backslash escaped, and control characters as six-character escapes. */
+void appendJsonString(QByteArray & out, const QString & text) {
+    out += '"';
+    for (const char c : text.toUtf8()) {
+        const auto u = static_cast<unsigned char>(c);
+        if (c == '"' || c == '\\') {
+            out += '\\';
+            out += c;
+        } else if (u < 0x20) {
+            static const char hex[] = "0123456789abcdef";
+            out += "\\u00";
+            out += hex[u >> 4];
+            out += hex[u & 0xf];
+        } else {
+            out += c;
+        }
+    }
+    out += '"';
 }
 std::optional<Record> recordFromJson(const QJsonObject & o) {
     Record r;
@@ -2246,35 +2244,100 @@ std::optional<Record> recordFromJson(const QJsonObject & o) {
 }
 }
 
+/* Written out as text. Built as a QJsonObject it took 2.4 s for a list of 278 679 added rows,
+ * 3.6 s with 50 000 flags too, on the main thread at every save and autosave: Qt made an
+ * object of every row, and an object keeps its keys sorted, so each flag inserted moved
+ * every one after it. The content is what it was, and importStateJson() still reads it with
+ * QJsonDocument. */
 QByteArray Inventory::stateJson() const {
     if (flags.empty() && tags.empty() && extras.empty()) {
         return {};
     }
-    QJsonObject bits;
+    QByteArray out;
+    out.reserve(static_cast<int>(std::min<std::size_t>(64 + 16 * flags.size() + 48 * tags.size() + 200 * extras.size(), 1u << 30)));
+    char digits[24];
+    const auto number = [&out, &digits](const auto value) {
+        const auto end = std::to_chars(std::begin(digits), std::end(digits), value).ptr;
+        out.append(digits, static_cast<int>(end - digits));
+    };
+    // ids and large counts as strings: a JSON number is a double, exact only up to 2^53
+    const auto quoted = [&out, &number](const auto value) {
+        out += '"';
+        number(value);
+        out += '"';
+    };
+    const auto triple = [&out](const auto (& v)[3], const auto & write) {
+        out += '[';
+        write(v[0]);
+        out += ',';
+        write(v[1]);
+        out += ',';
+        write(v[2]);
+        out += ']';
+    };
+    out += "{\"version\":3,\"mag\":";
+    number(mag);
+    out += ",\"flags\":{";
+    bool first = true;
     for (const auto & [soid, value] : flags) {
-        if (value != 0) {
-            bits[QString::number(soid)] = value;
+        if (value == 0) {
+            continue;
         }
+        if (!first) {
+            out += ',';
+        }
+        first = false;
+        quoted(soid);
+        out += ':';
+        number(static_cast<int>(value));
     }
-    QJsonObject root;
-    root["version"] = 3;
-    root["mag"] = mag;
-    root["flags"] = bits;
+    out += '}';
     if (!tags.empty()) {
-        QJsonObject named;
+        out += ",\"tags\":{";
+        first = true;
         for (const auto & [soid, tag] : tags) {
-            named[QString::number(soid)] = tagNames[tag - 1];
+            if (!first) {
+                out += ',';
+            }
+            first = false;
+            quoted(soid);
+            out += ':';
+            appendJsonString(out, tagNames[tag - 1]);
         }
-        root["tags"] = named;
+        out += '}';
     }
     if (!extras.empty()) {
-        QJsonArray added;
+        out += ",\"added\":[";
+        first = true;
         for (const auto & r : extras) {
-            added.append(recordJson(r));
+            if (!first) {
+                out += ',';
+            }
+            first = false;
+            out += "{\"id\":";
+            quoted(r.id);
+            out += ",\"voxels\":";
+            quoted(r.voxels);
+            out += ",\"sum\":";
+            triple(r.sum, quoted);
+            out += ",\"rep\":";
+            triple(r.rep, number);
+            out += ",\"min\":";
+            triple(r.bboxMin, number);
+            out += ",\"max\":";
+            triple(r.bboxMax, number);
+            out += ",\"faces\":";
+            triple(r.faces, quoted);
+            out += ",\"best\":";
+            number(static_cast<std::int64_t>(r.bestCubeVoxels));
+            out += ",\"measures\":";
+            number(static_cast<std::int64_t>(r.measures));
+            out += '}';
         }
-        root["added"] = added;
+        out += ']';
     }
-    return QJsonDocument{root}.toJson(QJsonDocument::Compact);
+    out += '}';
+    return out;
 }
 
 /* `merge`: a file merged into the open annotation, with one of the Keep choices. What it
@@ -2320,9 +2383,19 @@ void Inventory::importStateJson(const QByteArray & json, const bool merge) {
             tags[soid] = internTag(tag);
         }
     }
-    for (const auto value : root["added"].toArray()) {
+    /* By a set of the ids already added. It was a search of every added row for each one
+     * read, so a file with 278 679 added rows took over a minute to open, with the
+     * application frozen throughout. */
+    const auto added = root["added"].toArray();
+    std::unordered_set<std::uint64_t> have;
+    have.reserve(2 * (extras.size() + static_cast<std::size_t>(added.size())));
+    for (const auto & e : extras) {
+        have.insert(e.id);
+    }
+    extras.reserve(extras.size() + static_cast<std::size_t>(added.size()));
+    for (const auto value : added) {
         const auto r = recordFromJson(value.toObject());
-        if (r && std::none_of(std::begin(extras), std::end(extras), [&](const Record & e){ return e.id == r->id; })) {
+        if (r && have.insert(r->id).second) {
             extras.push_back(*r);
         }
     }
