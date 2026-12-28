@@ -701,11 +701,13 @@ public:
                 inventory.setTag(id, tag);
             }
         }
+        std::vector<std::pair<std::uint64_t, Coordinate>> targets;
         for (const auto & [id, at] : jumps) {
             if (at) {
-                inventory.setJumpTarget(id, *at);// a row that is not there (yet) is left alone
+                targets.emplace_back(id, *at);
             }
         }
+        inventory.setJumpTargets(targets);// a row that is not there (yet) is left alone
     }
 
     std::size_t bytes() const override {
@@ -1380,9 +1382,7 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         if (pushed || undo.droppedForSize()) {// a step that came out too large to keep still split it
             objectBatches.push_back(pushed ? batch : 0);
         }
-        for (const auto & [id, pos] : jumpTargets) {
-            inventory.setJumpTarget(id, pos);
-        }
+        inventory.setJumpTargets(jumpTargets);
         for (const auto id : pieces) {
             inventory.setTag(id, request.tag);
         }

@@ -66,6 +66,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <tuple>
 
 namespace objinv {
 
@@ -2419,12 +2421,14 @@ void Inventory::attachExtras(const bool forceReset) {
     }
     std::vector<Record> want;
     want.reserve(extras.size());
+    std::unordered_set<std::uint64_t> wanted;// was a search of `want` for each extra
+    wanted.reserve(extras.size() * 2);
     for (const auto & extra : extras) {
         const auto it = index.find(extra.id);
         if (it != std::end(index) && it->second < scanCount) {
             continue;// the scan has it, and the scan's count is the measured one
         }
-        if (std::any_of(std::begin(want), std::end(want), [&](const Record & w){ return w.id == extra.id; })) {
+        if (!wanted.insert(extra.id).second) {
             continue;
         }
         want.push_back(inScanUnits(extra, std::max(1, mag)));
@@ -2504,18 +2508,34 @@ Record Inventory::presented(const Adjusted & a) const {
     return r;
 }
 
-void Inventory::setJumpTarget(const std::uint64_t id, const Coordinate & pos) {
-    const std::int32_t at[3]{pos.x, pos.y, pos.z};
-    if (const auto e = extraOf(id)) {
-        std::copy(at, at + 3, extras[*e].rep);
-        attachExtras();
+void Inventory::setJumpTargets(const std::vector<std::pair<std::uint64_t, Coordinate>> & targets, const bool scanRows) {
+    std::unordered_map<std::uint64_t, std::size_t> extraAt;// was a search of the extras for each target
+    if (!extras.empty()) {
+        extraAt.reserve(extras.size() * 2);
+        for (std::size_t i = 0; i < extras.size(); ++i) {
+            extraAt.emplace(extras[i].id, i);// the first, as extraOf() finds
+        }
     }
-    if (const auto row = scanRowOf(id); row && !scanOwnsRows()) {
-        auto & a = adjusted.try_emplace(id, Adjusted{recs[*row], {}, false, {}, false}).first->second;
-        a.jumpSet = true;
-        std::copy(at, at + 3, a.jump);
-        recs[*row] = presented(a);
-        emit recordsRevised(*row, *row);
+    bool extrasMoved = false;
+    for (const auto & [id, pos] : targets) {
+        const std::int32_t at[3]{pos.x, pos.y, pos.z};
+        if (const auto e = extraAt.find(id); e != std::end(extraAt)) {
+            std::copy(at, at + 3, extras[e->second].rep);
+            extrasMoved = true;
+        }
+        if (!scanRows) {
+            continue;
+        }
+        if (const auto row = scanRowOf(id); row && !scanOwnsRows()) {
+            auto & a = adjusted.try_emplace(id, Adjusted{recs[*row], {}, false, {}, false}).first->second;
+            a.jumpSet = true;
+            std::copy(at, at + 3, a.jump);
+            recs[*row] = presented(a);
+            emit recordsRevised(*row, *row);
+        }
+    }
+    if (extrasMoved) {
+        attachExtras();
     }
 }
 
@@ -2573,15 +2593,13 @@ public:
 
 void Inventory::restoreTargets(const std::unordered_map<std::uint64_t, std::pair<std::array<std::int32_t, 3>, std::array<std::int32_t, 3>>> & moved,
                                const int sign, const bool scanRows) {
-    for (const auto & [id, targets] : moved) {
-        const auto & at = sign < 0 ? targets.first : targets.second;
-        if (scanRows) {
-            setJumpTarget(id, {at[0], at[1], at[2]});
-        } else if (const auto e = extraOf(id)) {
-            std::copy(std::begin(at), std::end(at), extras[*e].rep);
-            attachExtras();
-        }
+    std::vector<std::pair<std::uint64_t, Coordinate>> targets;
+    targets.reserve(moved.size());
+    for (const auto & [id, both] : moved) {
+        const auto & at = sign < 0 ? both.first : both.second;
+        targets.emplace_back(id, Coordinate{at[0], at[1], at[2]});
     }
+    setJumpTargets(targets, scanRows);
 }
 
 void Inventory::restoreBoxes(const std::unordered_map<std::uint64_t, std::pair<std::array<std::int32_t, 6>, std::array<std::int32_t, 6>>> & boxes, const int sign,
@@ -2828,13 +2846,28 @@ void Inventory::noteStep(const UndoEntry & step) {
      * the scan's: a coarse voxel that is not the object says little about the finer ones. */
     const auto scanLevel = static_cast<std::size_t>(std::lround(std::log2(std::max(1, mag))));
     if (!exact && listed && !scanOwnsRows() && step.magIndex <= scanLevel) {
-        for (auto & [id, change] : changes) {
+        std::unordered_set<std::uint64_t> goneWhole;
+        std::vector<std::pair<std::uint64_t, const Record *>> toRead;
+        for (const auto & [id, change] : changes) {
             const auto keptIt = kept.find(id);
             const auto row = scanRowOf(id);
-            if (!change.lost || keptIt == std::end(kept) || keptIt->second || !row
-                    || (!saidLeftNothing(id, recs[*row]) && !noneLeftNear(id, recs[*row], level, step))) {
+            if (!change.lost || keptIt == std::end(kept) || keptIt->second || !row) {
                 continue;
             }
+            if (saidLeftNothing(id, recs[*row])) {
+                goneWhole.insert(id);
+            } else {
+                toRead.emplace_back(id, &recs[*row]);
+            }
+        }
+        for (const auto id : noneLeftNear(toRead, level, step)) {
+            goneWhole.insert(id);
+        }
+        for (auto & [id, change] : changes) {
+            if (goneWhole.count(id) == 0) {
+                continue;
+            }
+            const auto row = scanRowOf(id);
             const auto a = adjusted.find(id);
             const auto & base = a != std::end(adjusted) ? a->second.base : recs[*row];
             takeToNone(change, base, a != std::end(adjusted) ? a->second.since : Change{}, voxelRatio, faceRatio);
@@ -3019,40 +3052,71 @@ bool Inventory::saidLeftNothing(const std::uint64_t id, const Record & r) const 
     return true;
 }
 
-/* Whether the blocks a row's box covers at `level` hold none of `id`, as they are now: every
- * one read, resident or from the loader's cache of edited blocks, or the answer is no. The box
- * gets a scan voxel more on every side, as Erase walks it (eraseObject()). At most 64 blocks:
- * this runs while an edit closes, and a box that large is not worth the reads. */
-bool Inventory::noneLeftNear(const std::uint64_t id, const Record & r, const Dataset & level, const UndoEntry & step) const {
+/* Which of `candidates` the blocks their row's box covers at `level` hold none of, as they
+ * are now: every one read, resident or from the loader's cache of edited blocks, or the answer
+ * for that id is no. The box gets a scan voxel more on every side, as Erase walks it
+ * (eraseObject()). At most 64 blocks an id: this runs while an edit closes, and a box that
+ * large is not worth the reads.
+ *
+ * All the ids together, so that a block several boxes cover — the labels of a merged object
+ * erased at once — is read once, into the one buffer. Each id used to read its blocks into a
+ * buffer of its own. */
+std::unordered_set<std::uint64_t> Inventory::noneLeftNear(const std::vector<std::pair<std::uint64_t, const Record *>> & candidates,
+                                                          const Dataset & level, const UndoEntry & step) const {
     const auto layerId = step.layerId;
     const auto pad = std::max(1, mag);
     const auto & bound = level.boundary;
-    const Coordinate first{std::max(0, r.bboxMin[0] - pad), std::max(0, r.bboxMin[1] - pad), std::max(0, r.bboxMin[2] - pad)};
-    const Coordinate last{std::min(bound.x - 1, r.bboxMax[0] + 2 * pad - 1), std::min(bound.y - 1, r.bboxMax[1] + 2 * pad - 1),
-                          std::min(bound.z - 1, r.bboxMax[2] + 2 * pad - 1)};
-    const auto c0 = level.global2cube(first);
-    const auto c1 = level.global2cube(last);
-    if (static_cast<std::int64_t>(c1.x - c0.x + 1) * (c1.y - c0.y + 1) * (c1.z - c0.z + 1) > 64) {
-        return false;
+    std::vector<bool> possible(candidates.size(), false);
+    std::map<std::tuple<int, int, int>, std::vector<std::size_t>> users;// block (z, y, x) → the candidates whose box covers it
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        const auto & r = *candidates[i].second;
+        const Coordinate first{std::max(0, r.bboxMin[0] - pad), std::max(0, r.bboxMin[1] - pad), std::max(0, r.bboxMin[2] - pad)};
+        const Coordinate last{std::min(bound.x - 1, r.bboxMax[0] + 2 * pad - 1), std::min(bound.y - 1, r.bboxMax[1] + 2 * pad - 1),
+                              std::min(bound.z - 1, r.bboxMax[2] + 2 * pad - 1)};
+        const auto c0 = level.global2cube(first);
+        const auto c1 = level.global2cube(last);
+        if (static_cast<std::int64_t>(c1.x - c0.x + 1) * (c1.y - c0.y + 1) * (c1.z - c0.z + 1) > 64) {
+            continue;
+        }
+        possible[i] = true;
+        for (int z = c0.z; z <= c1.z; ++z)
+        for (int y = c0.y; y <= c1.y; ++y)
+        for (int x = c0.x; x <= c1.x; ++x) {
+            users[{z, y, x}].push_back(i);
+        }
     }
     const auto voxels = static_cast<std::size_t>(level.cubeShape.prod());
-    std::vector<SegCode> block(voxels);
-    const auto code = segcode::encode(id);
-    for (int z = c0.z; z <= c1.z; ++z)
-    for (int y = c0.y; y <= c1.y; ++y)
-    for (int x = c0.x; x <= c1.x; ++x) {
-        const CoordOfCube cube{x, y, z};
+    std::vector<SegCode> block;// allocated at the first read
+    for (const auto & [zyx, those] : users) {
+        if (std::none_of(std::begin(those), std::end(those), [&possible](const std::size_t i){ return possible[i]; })) {
+            continue;// already ruled out, every one of them
+        }
+        if (block.empty()) {
+            block.resize(voxels);
+        }
+        const CoordOfCube cube{std::get<2>(zyx), std::get<1>(zyx), std::get<0>(zyx)};
         if (!copyResidentCube(layerId, step.magIndex, cube, block.data(), overlayCubeBytes(layerId))) {
             const auto ids = Loader::Controller::singleton().paintedCube(layerId, step.magIndex, cube);
             if (ids.empty() || !segcode::uncompressIds(ids.data(), ids.size(), block.data(), voxels)) {
-                return false;// not in memory: it may still be there
+                for (const auto i : those) {
+                    possible[i] = false;// not in memory: it may still be there
+                }
+                continue;
             }
         }
-        if (holds(block.data(), voxels, code)) {
-            return false;
+        for (const auto i : those) {
+            if (possible[i] && holds(block.data(), voxels, segcode::encode(candidates[i].first))) {
+                possible[i] = false;
+            }
         }
     }
-    return true;
+    std::unordered_set<std::uint64_t> none;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        if (possible[i]) {
+            none.insert(candidates[i].first);
+        }
+    }
+    return none;
 }
 
 std::uint64_t Inventory::highestId() const {
