@@ -741,9 +741,11 @@ void Scanner::requestRemote(const CoordOfCube & cube, const std::uint64_t code) 
     }
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::PreferNetwork);
     request.setPriority(QNetworkRequest::LowPriority);// yield to the loader inside Qt too
+    // what the bytes will be fetched from, for the loader's payload cache: see Worker::payloadOffer
+    auto source = Loader::PayloadSource::of(spec.layer);
     auto * reply = qnam.get(request);
     inFlight[code] = reply;
-    QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, code, cube]() {
+    QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, code, cube, source]() {
         const auto it = inFlight.find(code);
         if (it == std::end(inFlight) || it->second != reply) {
             reply->deleteLater();
@@ -752,7 +754,7 @@ void Scanner::requestRemote(const CoordOfCube & cube, const std::uint64_t code) 
         inFlight.erase(it);
         const auto error = reply->error();
         const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const auto payload = reply->readAll();
+        const auto payload = reply->read(reply->bytesAvailable());// exact: readAll() leaves up to twice the size allocated
         reply->deleteLater();
 
         if (error == QNetworkReply::ContentNotFoundError || status == 404) {
@@ -766,7 +768,7 @@ void Scanner::requestRemote(const CoordOfCube & cube, const std::uint64_t code) 
              * bytes are what it would download for this block. Offered to its payload cache:
              * walking the list after a scan used to download every block it went to again. */
             if (fetched == Fetch::Decoded && spec.layer.api != Dataset::API::WebKnossos && spec.layer.api != Dataset::API::GoogleBrainmaps) {
-                Loader::Controller::singleton().offerPayload(spec.layerId, spec.magIndex, cube, payload);
+                Loader::Controller::singleton().offerPayload(source, spec.layerId, spec.magIndex, cube, payload);
             }
             deliver(cube, fetched);
             completeCube(code, fetched == Fetch::Decoded);

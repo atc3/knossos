@@ -63,6 +63,18 @@
 namespace Loader{
 class Controller;
 class Worker;
+
+/* What a block's payload was fetched from. Its bytes are only good for a layer that still
+ * fetches from there (url without its query, cube type and shape), and only under the
+ * Dataset::freshness it was fetched in: Reload Dataset From Server asks for every block again. */
+struct PayloadSource {
+    QUrl url;
+    Dataset::CubeType type{Dataset::CubeType::RAW_UNCOMPRESSED};
+    Coordinate cubeShape;
+    std::uint64_t freshness{0};
+    static PayloadSource of(const Dataset & layer);// at the current freshness
+    bool fetches(const Dataset & layer) const;// the same blocks, freshness aside
+};
 }
 
 namespace Loader {
@@ -199,8 +211,11 @@ private:
     void payloadStore(std::size_t layerId, std::size_t mag, const CoordOfCube & cube, QByteArray bytes);
     /* A payload downloaded elsewhere — by the inventory's scan — for a block this loader may
      * want later. Held only where there is room left: as the least recently used, so it is
-     * the first to go, and never by dropping one of the loader's own. */
-    void payloadOffer(std::size_t layerId, std::size_t mag, const CoordOfCube & cube, QByteArray bytes);
+     * the first to go, and never by dropping one of the loader's own. Refused unless the
+     * layer still fetches from where it came, under the same freshness: the scan's replies
+     * arrive queued, and one sent before a dataset switch or a reload from the server used
+     * to be stored for the layer as it was after. */
+    void payloadOffer(const PayloadSource & source, std::size_t layerId, std::size_t mag, const CoordOfCube & cube, QByteArray bytes);
     void payloadClear(std::size_t layerId);
 
     /* Downloads made ahead of need — see prefetch(). Their bytes only ever go into the
@@ -288,7 +303,7 @@ public:
     // see Worker::prefetch; queued onto the loader thread
     void prefetch(const std::vector<Coordinate> & centres);
     // see Worker::payloadOffer; queued onto the loader thread, so callable from any thread
-    void offerPayload(std::size_t layerId, std::size_t magIndex, const CoordOfCube & cube, const QByteArray & bytes);
+    void offerPayload(const PayloadSource & source, std::size_t layerId, std::size_t magIndex, const CoordOfCube & cube, const QByteArray & bytes);
     // how many blocks the payload cache holds at the payloads' current mean size
     std::size_t payloadCapacityBlocks() const;
     template<typename... Args>

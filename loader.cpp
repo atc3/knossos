@@ -746,6 +746,24 @@ void Loader::Worker::broadcastProgress(bool startup) {
     }
 }
 
+Loader::PayloadSource Loader::PayloadSource::of(const Dataset & layer) {
+    return {layer.url.adjusted(QUrl::RemoveQuery), layer.type, layer.cubeShape, Dataset::freshness};
+}
+
+bool Loader::PayloadSource::fetches(const Dataset & layer) const {
+    return url == layer.url.adjusted(QUrl::RemoveQuery) && type == layer.type && cubeShape == layer.cubeShape;
+}
+
+namespace {
+/* QIODevice::readAll() leaves the array at its grown capacity, up to twice its size — an
+ * 83,611-byte block held 131,047 bytes — and the budget counts only the size. */
+void trim(QByteArray & bytes) {
+    if (bytes.capacity() > bytes.size()) {
+        bytes.squeeze();
+    }
+}
+}
+
 const QByteArray * Loader::Worker::payloadFind(const std::size_t layerId, const CoordOfCube & cube) {
     if (payloadFreshness != Dataset::freshness) {
         // Reload Dataset From Server asked for every block to be fetched again; nothing
@@ -772,6 +790,7 @@ void Loader::Worker::payloadStore(const std::size_t layerId, const std::size_t m
     if (payloadFreshness != Dataset::freshness || static_cast<std::size_t>(bytes.size()) > budget / 16) {
         return;// fetched under another freshness generation, or too big to be worth holding
     }
+    trim(bytes);
     const PayloadKey key{layerId, mag, cube};
     const auto existing = payloadIndex.find(key);
     if (existing != std::end(payloadIndex)) {
@@ -790,12 +809,14 @@ void Loader::Worker::payloadStore(const std::size_t layerId, const std::size_t m
     payloadMeanBytes = payloadLru.empty() ? 0 : payloadBytes / payloadLru.size();
 }
 
-void Loader::Worker::payloadOffer(const std::size_t layerId, const std::size_t mag, const CoordOfCube & cube, QByteArray bytes) {
+void Loader::Worker::payloadOffer(const PayloadSource & source, const std::size_t layerId, const std::size_t mag, const CoordOfCube & cube, QByteArray bytes) {
     const auto budget = payloadBudget.load();
     const auto size = static_cast<std::size_t>(bytes.size());
-    if (payloadFreshness != Dataset::freshness || layerId >= datasets.size() || size > budget / 16 || payloadBytes + size > budget) {
+    if (payloadFreshness != Dataset::freshness || source.freshness != Dataset::freshness || layerId >= datasets.size()
+            || !source.fetches(datasets[layerId]) || size > budget / 16 || payloadBytes + size > budget) {
         return;
     }
+    trim(bytes);
     const PayloadKey key{layerId, mag, cube};
     if (payloadIndex.count(key) != 0) {
         return;// the loader's own, which stays where it is in the order
@@ -988,10 +1009,10 @@ void Loader::Controller::prefetch(const std::vector<Coordinate> & centres) {
     }
 }
 
-void Loader::Controller::offerPayload(const std::size_t layerId, const std::size_t magIndex, const CoordOfCube & cube, const QByteArray & bytes) {
+void Loader::Controller::offerPayload(const PayloadSource & source, const std::size_t layerId, const std::size_t magIndex, const CoordOfCube & cube, const QByteArray & bytes) {
     if (worker) {
         auto * w = worker.get();
-        QMetaObject::invokeMethod(w, [w, layerId, magIndex, cube, bytes](){ w->payloadOffer(layerId, magIndex, cube, bytes); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(w, [w, source, layerId, magIndex, cube, bytes](){ w->payloadOffer(source, layerId, magIndex, cube, bytes); }, Qt::QueuedConnection);
     }
 }
 
@@ -1008,8 +1029,7 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
     // a layer that now points somewhere else must not be served the old one's payloads;
     // layers are compared by what they fetch, since their index can be reused
     for (std::size_t layerId{0}; layerId < datasets.size(); ++layerId) {
-        if (layerId >= changedDatasets.size() || datasets[layerId].url.adjusted(QUrl::RemoveQuery) != changedDatasets[layerId].url.adjusted(QUrl::RemoveQuery)
-                || datasets[layerId].type != changedDatasets[layerId].type || datasets[layerId].cubeShape != changedDatasets[layerId].cubeShape) {
+        if (layerId >= changedDatasets.size() || !PayloadSource::of(datasets[layerId]).fetches(changedDatasets[layerId])) {
             payloadClear(layerId);
             abortPrefetches(layerId);
             for (auto * keys : {&prefetchFailed, &prefetchDone}) {
