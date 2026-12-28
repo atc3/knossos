@@ -30,6 +30,7 @@
 #include "segmentation/cubeloader.h"
 #include "segmentation/segmentation.h"
 #include "segmentation/shapeinterpolation.h"
+#include "segmentation/skeletonwatershedrun.h"
 #include "skeleton/node.h"
 #include "skeleton/skeleton_dfs.h"
 #include "skeleton/tree.h"
@@ -474,6 +475,7 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
 
     std::unordered_map<decltype(nodeListElement::nodeID), std::reference_wrapper<nodeListElement>> nodeMap;
     std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<treeListElement>> treeMap;
+    std::vector<treeListElement *> loadedTrees;// this file's, merged or not
 
     const QSet<QString> knownElements({"offset", "skeletonDisplayMode", "experiment", "dataset", "guiMode", "MovementArea"});
     QSet<QString> skippedElements;
@@ -724,6 +726,7 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
                 neuronColor = QColor::fromRgbF(red, green, blue, alpha);
             }
             auto & tree = addTree(boost::make_optional(!merge, treeID), neuronColor, properties);
+            loadedTrees.push_back(&tree);
             tree.render = render;
             if (merge) {
                 treeMap.emplace(std::piecewise_construct, std::forward_as_tuple(treeID), std::forward_as_tuple(tree));
@@ -864,6 +867,14 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
                 qWarning() << tr("Incomplete synapse %1 could not be loaded. The “preSynapse”, “postSynapse” or “synapticCleft“ property are either missing or invalid.").arg(tree.treeID);
             }
         }
+    }
+    {
+        // a split tree's record of its seeds, from an older version, into the form a merge load cannot break
+        std::unordered_map<std::uint64_t, std::uint64_t> fileIdOf;// merged nodes: the id given here → the file's
+        for (const auto & [fileId, node] : nodeMap) {
+            fileIdOf.emplace(node.get().nodeID, fileId);
+        }
+        skelwsUpgradeSeedHashes(loadedTrees, fileIdOf);
     }
     }// QSignalBlocker
     emit resetData();

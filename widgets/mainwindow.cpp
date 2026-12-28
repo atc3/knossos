@@ -34,6 +34,7 @@
 #include "segmentation/cubeloader.h"
 #include "segmentation/floodfill.h"
 #include "segmentation/objectinventory.h"
+#include "segmentation/skeletonwatershedrun.h"
 #include "segmentation/objectmorphology.h"
 #include "segmentation/segcode.h"
 #include "segmentation/shapeinterpolation.h"
@@ -1487,6 +1488,13 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
         } else {
             if (!mergeSegmentation) {
                 Segmentation::singleton().clear();
+                if (mergeSkeleton) {
+                    /* The trees stay but the painting their splits made is gone, and the
+                     * annotation is not cleared, so nothing else says so: Watershed all
+                     * skipped them as already split, and the inventory kept the pieces' rows. */
+                    skelwsForgetSplits();
+                    objinv::Inventory::singleton().segmentationDropped();
+                }
             }
             if (!mergeSkeleton) {
                 Skeletonizer::singleton().clearSkeleton();

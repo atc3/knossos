@@ -731,18 +731,75 @@ struct Tally {
 }// namespace
 
 QString skelwsSeedHash(const treeListElement & tree) {
-    QCryptographicHash hash(QCryptographicHash::Md5);
+    std::unordered_map<const nodeListElement *, qint64> place;
+    qint64 next = 0;
     for (const auto & node : tree.nodes) {
-        const qint64 v[4]{static_cast<qint64>(node.nodeID), node.position.x, node.position.y, node.position.z};
+        place.emplace(&node, next++);
+    }
+    QCryptographicHash hash(QCryptographicHash::Md5);
+    hash.addData(QByteArrayLiteral("skelws seeds 2"));// never equal to a hash of the older form
+    for (const auto & node : tree.nodes) {
+        const qint64 v[3]{node.position.x, node.position.y, node.position.z};
         hash.addData(reinterpret_cast<const char *>(v), sizeof v);
         for (const auto & segment : node.segments) {
             if (segment.forward) {
-                const qint64 t = static_cast<qint64>(segment.target.nodeID);
+                const auto it = place.find(&segment.target);
+                const qint64 t = it != std::end(place) ? it->second : -1;
                 hash.addData(reinterpret_cast<const char *>(&t), sizeof t);
             }
         }
     }
     return QString::fromLatin1(hash.result().toHex().left(12));
+}
+
+namespace {
+// what skelwsSeedHash was before it hashed places instead of node ids
+QString seedHashOfIds(const treeListElement & tree, const std::unordered_map<std::uint64_t, std::uint64_t> & fileIdOf) {
+    const auto idOf = [&fileIdOf](const nodeListElement & node){
+        const auto it = fileIdOf.find(node.nodeID);
+        return static_cast<qint64>(it != std::end(fileIdOf) ? it->second : node.nodeID);
+    };
+    QCryptographicHash hash(QCryptographicHash::Md5);
+    for (const auto & node : tree.nodes) {
+        const qint64 v[4]{idOf(node), node.position.x, node.position.y, node.position.z};
+        hash.addData(reinterpret_cast<const char *>(v), sizeof v);
+        for (const auto & segment : node.segments) {
+            if (segment.forward) {
+                const qint64 t = idOf(segment.target);
+                hash.addData(reinterpret_cast<const char *>(&t), sizeof t);
+            }
+        }
+    }
+    return QString::fromLatin1(hash.result().toHex().left(12));
+}
+}
+
+void skelwsUpgradeSeedHashes(const std::vector<treeListElement *> & trees, const std::unordered_map<std::uint64_t, std::uint64_t> & fileIdOf) {
+    for (auto * tree : trees) {
+        const auto stored = tree->properties.value(skelwsprop::Nodes).toString();
+        if (stored.isEmpty()) {
+            continue;
+        }
+        const auto now = skelwsSeedHash(*tree);
+        if (stored != now && stored == seedHashOfIds(*tree, fileIdOf)) {
+            tree->properties.insert(skelwsprop::Nodes, now);// unchanged since it was split: still says so
+        }
+    }
+}
+
+void skelwsForgetSplits() {
+    auto & skeleton = Skeletonizer::singleton();
+    for (auto & tree : skeleton.skeletonState.trees) {
+        QVariantHash cleared;
+        for (auto it = tree.properties.constBegin(); it != tree.properties.constEnd(); ++it) {
+            if (it.key().startsWith(skelwsprop::Prefix)) {
+                cleared.insert(it.key(), QVariant{});
+            }
+        }
+        if (!cleared.isEmpty()) {
+            skeleton.setTreeProperties(tree, cleared);
+        }
+    }
 }
 
 SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const parent) {

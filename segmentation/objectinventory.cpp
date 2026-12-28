@@ -1464,6 +1464,54 @@ bool Inventory::resumable() const {
             && (currentState == State::Paused || currentState == State::Stalled || (partial && currentState == State::Idle));
 }
 
+/* What came from the painting goes with it: the rows added for objects it made (a split's
+ * pieces), the watershed's tags, the painted and erased marks, and the rows edits adjusted,
+ * which go back to what the scan read. A list that read the painting is out of date. Visited
+ * marks are the user's review rather than the painting's, and stay, as do skeleton marks,
+ * which follow the skeleton. Before, all of it stayed: the pieces were listed, saved and
+ * walked to though nothing of them was left. */
+void Inventory::segmentationDropped() {
+    if (listPainted) {
+        markStale();
+    }
+    std::size_t lo = recs.size(), hi = 0;
+    if (!scanOwnsRows()) {
+        for (const auto & [id, a] : adjusted) {
+            if (const auto row = scanRowOf(id)) {
+                recs[*row] = a.base;
+                lo = std::min(lo, *row);
+                hi = std::max(hi, *row);
+            }
+        }
+        adjusted.clear();
+        liveEdited = false;
+    }
+    if (lo <= hi) {
+        emit recordsRevised(lo, hi);
+    }
+    const bool hadTags = !tags.empty();
+    tags.clear();
+    extras.clear();
+    attachExtras();
+    if (hadTags) {
+        emit tagsChanged();
+    }
+    bool flagsDropped = false;
+    for (auto it = std::begin(flags); it != std::end(flags);) {
+        const auto kept = static_cast<quint8>(it->second & ~(Flag::Painted | Flag::Overwritten));
+        flagsDropped = flagsDropped || kept != it->second;
+        if (kept == 0) {
+            it = flags.erase(it);
+        } else {
+            it->second = kept;
+            ++it;
+        }
+    }
+    if (flagsDropped) {
+        emit flagsChanged();
+    }
+}
+
 void Inventory::markStale() {
     if (!paintedSince) {
         paintedSince = true;

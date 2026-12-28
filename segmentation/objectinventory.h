@@ -284,6 +284,9 @@ public:
     const QVector<MagOption> & magOptions() const { return mags; }
     QDateTime scannedAt() const { return timestamp; }
     bool complete() const { return currentState == State::Complete; }
+    /* The annotation's painting is gone but the rest of it stays: a merge load keeping only
+     * the skeleton, which clears the segmentation without clearedAnnotation. */
+    void segmentationDropped();
     /* Whether the list names every id the segmentation holds, so that an id above all of
      * them is unused: a complete list at 1×, or one made from the annotation alone. A coarser
      * scan misses small objects by design (2203 found at 1× against 1352 at 4×, on one crop),
