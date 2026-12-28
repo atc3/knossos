@@ -36,6 +36,8 @@
 
 #include <QTimer>
 #include <QComboBox>
+#include <QFuture>
+#include <QThreadPool>
 #include <QDropEvent>
 #include <QList>
 #include <QMenu>
@@ -45,7 +47,9 @@
 #include <QToolBar>
 
 #include <array>
+#include <cstdint>
 #include <memory>
+#include <optional>
 
 enum class SynapseState {
     Off, SynapticCleft, PostSynapse
@@ -238,6 +242,24 @@ class MainWindow : public QMainWindow {
     QLabel unsavedChangesLabel;
     QLabel warningDisabledFeaturesLabel;
 
+    /* The save being written on saveThread, if any.
+     *
+     * A save copies the annotation on the main thread, then deflates and writes the copy on
+     * saveThread, so editing goes on meanwhile. It is finished — the file name taken, the
+     * annotation marked saved unless it changed since the copy, an error shown — when the
+     * write is done, or sooner by waitForSave(). */
+    struct BackgroundSave {
+        QString filename;
+        std::uint64_t changeCount;// Annotation::changeCount when the copy was taken
+        QFuture<QString> written;// the error, empty if none
+    };
+    std::optional<BackgroundSave> backgroundSave;
+    QThreadPool saveThread;// one thread, so saves are written in the order they were made
+    // the file name a save goes to, and the extra files it carries; waits for any save first
+    QString prepareSave(QString filename, const bool allocIncrement);
+    void finishSave(const QString & filename);
+    void reportSaveError(const QString & filename, const QString & error);
+
     QTimer activityTimer;
     QParallelAnimationGroup activityAnimation;
     QLabel activityLabel;
@@ -319,7 +341,12 @@ public slots:
     void saveSlot();
     void saveAsSlotWrap();
     void saveAsSlot(const bool onlySelectedTrees = false, const bool saveTime = true, const bool saveDatasetPath = true);
+    // returns once the file is written; a silent save throws on failure, others show it
     void save(QString filename = Annotation::singleton().annotationFilename, const bool silent = false, const bool allocIncrement = true, const bool onlySelectedTrees = false, const bool saveTime = true, const bool saveDatasetPath = true);
+    // returns once the annotation is copied, and writes it on another thread; see BackgroundSave
+    void saveInBackground(QString filename, const bool allocIncrement = true, const bool onlySelectedTrees = false, const bool saveTime = true, const bool saveDatasetPath = true);
+    // returns once no save is being written, the last one finished
+    void waitForSave();
     void exportToNml();
     void updateCommentShortcut(const int index, const QString & comment);
 
