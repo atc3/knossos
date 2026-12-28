@@ -359,10 +359,12 @@ public:
      * when it stops. An id the scan itself found is shown from the scan, not from here.
      * Saved with the annotation, so they survive a reload without a rescan. */
     std::size_t addedCount() const { return extras.size(); }
-    /* Where to jump to for an object an edit just made, when its maker knows a better place
-     * than noteStep() would pick — the watershed knows the node of the piece's tree. Only
-     * for an object with a row; a position that is not on it is the caller's mistake. */
-    void setJumpTarget(std::uint64_t id, const Coordinate & pos);
+    /* Where to jump to for objects an edit just made, when its maker knows a better place
+     * than noteStep() would pick — the watershed knows the node of each piece's tree. Only
+     * for an object with a row; a position that is not on it is the caller's mistake. All
+     * at once, so the extras they move are attached once rather than once each: every attach
+     * goes through all the extras. With scanRows false, only extras are moved. */
+    void setJumpTargets(const std::vector<std::pair<std::uint64_t, Coordinate>> & targets, bool scanRows = true);
     /* From an edit that knows it left nothing of these ids between `first` and `last`
      * (magnification-1 coordinates, inclusive): the watershed, which read that whole box and
      * relabelled every voxel of the object in it. Said before the edit's undo step closes, for
@@ -486,7 +488,8 @@ private:
     // how many magnification-1 voxels, and faces along each axis, one of the scan's covers
     void scanUnits(double & voxelRatio, double (& faceRatio)[3]) const;
     // whether nothing of `id` is left in the blocks of its row's box; see noteStep()
-    bool noneLeftNear(std::uint64_t id, const Record & row, const Dataset & level, const UndoEntry & step) const;
+    std::unordered_set<std::uint64_t> noneLeftNear(const std::vector<std::pair<std::uint64_t, const Record *>> & candidates,
+                                                   const Dataset & level, const UndoEntry & step) const;
     // whether the edit said it left nothing of `id` anywhere its row's box reaches; see setLeftNothing()
     bool saidLeftNothing(std::uint64_t id, const Record & row) const;
     struct LeftNothing {
