@@ -470,10 +470,16 @@ void Scanner::probeMags(Dataset layer, const int lowestMag, const int highestMag
 
         Pending p;
         p.option = option;
+        // once per block: on a small crop most of the spots fall in the same one or two
+        std::unordered_set<CoordOfCube> asked;
         for (const auto & spot : spots) {
+            const auto cube = probe.global2cube(spot);
+            if (!asked.insert(cube).second) {
+                continue;
+            }
             QNetworkRequest request;
             try {
-                request = QNetworkRequest{probe.knossosCubeUrl(probe.global2cube(spot))};
+                request = QNetworkRequest{probe.knossosCubeUrl(cube)};
             } catch (const std::exception &) {
                 break;// no file extension for this type; sweepable() should have caught it
             }
@@ -753,6 +759,12 @@ void Scanner::requestRemote(const CoordOfCube & cube, const std::uint64_t code) 
         } else if (error == QNetworkReply::NoError) {
             // Absent here is a shard that does not hold this chunk: the precomputed form of a 404
             const auto fetched = decode(cube, payload, decodeBuffer);
+            /* The loader fetches a block with the very same request (apiSwitch), so these
+             * bytes are what it would download for this block. Offered to its payload cache:
+             * walking the list after a scan used to download every block it went to again. */
+            if (fetched == Fetch::Decoded && spec.layer.api != Dataset::API::WebKnossos && spec.layer.api != Dataset::API::GoogleBrainmaps) {
+                Loader::Controller::singleton().offerPayload(spec.layerId, spec.magIndex, cube, payload);
+            }
             deliver(cube, fetched);
             completeCube(code, fetched == Fetch::Decoded);
         } else {
@@ -1425,6 +1437,7 @@ void Inventory::startScan(const int requested) {
     QSettings settings;
     ScanSpec spec;
     spec.layer = atMag(Dataset::datasets[Segmentation::singleton().layerId], option.magIndex);
+    spec.layerId = Segmentation::singleton().layerId;
     spec.magIndex = option.magIndex;
     spec.magnification = chosen;
     spec.backgroundId = Segmentation::singleton().getBackgroundId();

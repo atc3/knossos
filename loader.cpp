@@ -790,6 +790,22 @@ void Loader::Worker::payloadStore(const std::size_t layerId, const std::size_t m
     payloadMeanBytes = payloadLru.empty() ? 0 : payloadBytes / payloadLru.size();
 }
 
+void Loader::Worker::payloadOffer(const std::size_t layerId, const std::size_t mag, const CoordOfCube & cube, QByteArray bytes) {
+    const auto budget = payloadBudget.load();
+    const auto size = static_cast<std::size_t>(bytes.size());
+    if (payloadFreshness != Dataset::freshness || layerId >= datasets.size() || size > budget / 16 || payloadBytes + size > budget) {
+        return;
+    }
+    const PayloadKey key{layerId, mag, cube};
+    if (payloadIndex.count(key) != 0) {
+        return;// the loader's own, which stays where it is in the order
+    }
+    payloadBytes += size;
+    payloadLru.emplace_back(key, std::move(bytes));
+    payloadIndex.emplace(key, std::prev(std::end(payloadLru)));
+    payloadMeanBytes = payloadBytes / payloadLru.size();
+}
+
 void Loader::Worker::payloadClear(const std::size_t layerId) {
     for (auto it = std::begin(payloadLru); it != std::end(payloadLru);) {
         if (it->first.layerId == layerId) {
@@ -969,6 +985,13 @@ void Loader::Controller::prefetch(const std::vector<Coordinate> & centres) {
     if (worker) {
         auto * w = worker.get();
         QMetaObject::invokeMethod(w, [w, centres](){ w->prefetch(centres); }, Qt::QueuedConnection);
+    }
+}
+
+void Loader::Controller::offerPayload(const std::size_t layerId, const std::size_t magIndex, const CoordOfCube & cube, const QByteArray & bytes) {
+    if (worker) {
+        auto * w = worker.get();
+        QMetaObject::invokeMethod(w, [w, layerId, magIndex, cube, bytes](){ w->payloadOffer(layerId, magIndex, cube, bytes); }, Qt::QueuedConnection);
     }
 }
 
