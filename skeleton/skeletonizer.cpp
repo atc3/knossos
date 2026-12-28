@@ -1980,6 +1980,68 @@ void Skeletonizer::clickTree(nodeListElement & node, const bool toggle) {
     }
 }
 
+/* Merge tracing's box (or Ctrl+box) in a viewport, after it selected (or toggled) its nodes:
+ * the box picks up the trees those nodes belong to as well, since the watershed splits by
+ * the selected trees. */
+void Skeletonizer::selectTreesOfBoxedNodes(const QSet<nodeListElement*> & boxed, const bool toggle) {
+    QSet<treeListElement*> trees;
+    for (auto * node : boxed) {
+        trees.insert(node->correspondingTree);
+    }
+    /* A selection that comes out as one tree makes that tree active (toggleSelection()), and
+     * a tree made active the usual way moves the active node to its node nearest the old one
+     * and selects that node alone. So a box over several nodes of one tree other than the
+     * active one used to end with one node selected, often not even one the box held. Made
+     * active first, from the box's own nodes, the tree is active already when that happens. */
+    QSet<treeListElement*> after = trees;
+    if (toggle) {
+        after = QSet<treeListElement*>{std::begin(skeletonState.selectedTrees), std::end(skeletonState.selectedTrees)};
+        for (auto * tree : trees) {
+            if (!after.remove(tree)) {
+                after.insert(tree);
+            }
+        }
+    }
+    if (after.size() == 1 && *std::begin(after) != skeletonState.activeTree) {
+        auto * only = *std::begin(after);
+        nodeListElement * keep = nullptr;// a selected node of it, so making it active selects nothing new
+        for (auto * node : boxed) {
+            if (node->correspondingTree == only && node->selected && (keep == nullptr || node->nodeID > keep->nodeID)) {
+                keep = node;
+            }
+        }
+        activateKeepingSelection(*only, keep);
+    }
+    if (toggle) {
+        toggleSelection(trees);
+    } else {
+        select(trees);
+    }
+    /* Right-clicks extend the active tree. If the box left it unselected, they would go
+     * into a tree the watershed then skips, so the newest boxed tree takes over: the
+     * highest id, as C's new tree would be. Its newest boxed node becomes the active
+     * node; being selected already, that keeps the box's node selection. */
+    const auto * active = skeletonState.activeTree;
+    if (active == nullptr || !active->selected) {
+        nodeListElement * pick = nullptr;
+        for (auto * node : boxed) {
+            const auto * tree = node->correspondingTree;
+            if (!node->selected || !tree->selected) {
+                continue;// toggled out
+            }
+            if (pick == nullptr || tree->treeID > pick->correspondingTree->treeID
+                    || (tree == pick->correspondingTree && node->nodeID > pick->nodeID)) {
+                pick = node;
+            }
+        }
+        if (pick != nullptr) {
+            activateKeepingSelection(*pick->correspondingTree, pick);
+        } else if (!skeletonState.selectedTrees.empty()) {// a Ctrl+box took the active tree out
+            activateKeepingSelection(*skeletonState.selectedTrees.back());
+        }
+    }
+}
+
 /* Makes `tree` the active tree without touching which trees are selected, so several can stay
  * selected for the watershed while nodes go into one of them. A node of it becomes active too
  * — the given one, else the nearest — because a placed node links to the active node and
