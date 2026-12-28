@@ -496,6 +496,8 @@ private:
     std::optional<LeftNothing> leftNothing;
     // the painting changed after the list read it; see mayBeStale()
     void markStale();
+    // the scan's rows back to what it read, without what edits since changed in them
+    void revertEditedRows();
     bool layerUsable(QString & why) const;
     void loadCache();
     QString cachePathFor(int mag) const;
@@ -559,6 +561,16 @@ private:
     bool paintedSince{false};  // painted, or another annotation opened, after the scan read it
     bool liveEdited{false};    // edits changed the rows since the scan that made them (noteStep)
     std::uint64_t rowsEpoch{0};// moves when the rows are replaced by ones edits did not reach; see ChangesSide
+    /* The oldest epoch whose undo steps the rows still follow: rowsEpoch once a cache was
+     * reloaded, 0 again once a scan read the voxels as they are. Before, a rescan after F4
+     * or a layer switch never took the older steps back: undoing one of them left the rows
+     * as they were, and the list did not say it was out of date. */
+    std::uint64_t acceptFrom{0};
+    /* Which dataset the undo steps were made on. A dataset opened with the annotation kept
+     * keeps the undo history, whose steps must not apply to the new dataset's rows. */
+    std::uint64_t datasetSerial{0};
+    QString datasetIdentity;
+    bool probeInFlight{false};// a probe was sent and has not come back
     bool scanFoundAll{false};  // the scan just finished read every block and listed every object it met (Scanner::completeness)
     bool listPainted{false};   // the list includes an annotation's painting
     QString annotationOnlyWhy; // why the list is the annotation alone, when it is
