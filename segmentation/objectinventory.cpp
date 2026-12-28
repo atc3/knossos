@@ -470,10 +470,16 @@ void Scanner::probeMags(Dataset layer, const int lowestMag, const int highestMag
 
         Pending p;
         p.option = option;
+        // once per block: on a small crop most of the spots fall in the same one or two
+        std::unordered_set<CoordOfCube> asked;
         for (const auto & spot : spots) {
+            const auto cube = probe.global2cube(spot);
+            if (!asked.insert(cube).second) {
+                continue;
+            }
             QNetworkRequest request;
             try {
-                request = QNetworkRequest{probe.knossosCubeUrl(probe.global2cube(spot))};
+                request = QNetworkRequest{probe.knossosCubeUrl(cube)};
             } catch (const std::exception &) {
                 break;// no file extension for this type; sweepable() should have caught it
             }
@@ -756,6 +762,12 @@ void Scanner::requestRemote(const CoordOfCube & cube, const std::uint64_t code) 
         } else if (error == QNetworkReply::NoError) {
             // Absent here is a shard that does not hold this chunk: the precomputed form of a 404
             const auto fetched = decode(cube, payload, decodeBuffer);
+            /* The loader fetches a block with the very same request (apiSwitch), so these
+             * bytes are what it would download for this block. Offered to its payload cache:
+             * walking the list after a scan used to download every block it went to again. */
+            if (fetched == Fetch::Decoded && spec.layer.api != Dataset::API::WebKnossos && spec.layer.api != Dataset::API::GoogleBrainmaps) {
+                Loader::Controller::singleton().offerPayload(spec.layerId, spec.magIndex, cube, payload);
+            }
             deliver(cube, fetched);
             completeCube(code, fetched == Fetch::Decoded);
         } else {
@@ -1439,6 +1451,7 @@ void Inventory::startScan(const int requested) {
     QSettings settings;
     ScanSpec spec;
     spec.layer = atMag(Dataset::datasets[Segmentation::singleton().layerId], option.magIndex);
+    spec.layerId = Segmentation::singleton().layerId;
     spec.magIndex = option.magIndex;
     spec.magnification = chosen;
     spec.backgroundId = Segmentation::singleton().getBackgroundId();
@@ -1476,6 +1489,54 @@ void Inventory::resume() {
 bool Inventory::resumable() const {
     return !paintedSince
             && (currentState == State::Paused || currentState == State::Stalled || (partial && currentState == State::Idle));
+}
+
+/* What came from the painting goes with it: the rows added for objects it made (a split's
+ * pieces), the watershed's tags, the painted and erased marks, and the rows edits adjusted,
+ * which go back to what the scan read. A list that read the painting is out of date. Visited
+ * marks are the user's review rather than the painting's, and stay, as do skeleton marks,
+ * which follow the skeleton. Before, all of it stayed: the pieces were listed, saved and
+ * walked to though nothing of them was left. */
+void Inventory::segmentationDropped() {
+    if (listPainted) {
+        markStale();
+    }
+    std::size_t lo = recs.size(), hi = 0;
+    if (!scanOwnsRows()) {
+        for (const auto & [id, a] : adjusted) {
+            if (const auto row = scanRowOf(id)) {
+                recs[*row] = a.base;
+                lo = std::min(lo, *row);
+                hi = std::max(hi, *row);
+            }
+        }
+        adjusted.clear();
+        liveEdited = false;
+    }
+    if (lo <= hi) {
+        emit recordsRevised(lo, hi);
+    }
+    const bool hadTags = !tags.empty();
+    tags.clear();
+    extras.clear();
+    attachExtras();
+    if (hadTags) {
+        emit tagsChanged();
+    }
+    bool flagsDropped = false;
+    for (auto it = std::begin(flags); it != std::end(flags);) {
+        const auto kept = static_cast<quint8>(it->second & ~(Flag::Painted | Flag::Overwritten));
+        flagsDropped = flagsDropped || kept != it->second;
+        if (kept == 0) {
+            it = flags.erase(it);
+        } else {
+            it->second = kept;
+            ++it;
+        }
+    }
+    if (flagsDropped) {
+        emit flagsChanged();
+    }
 }
 
 void Inventory::markStale() {

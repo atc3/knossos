@@ -197,6 +197,10 @@ private:
     std::uint64_t payloadFreshness{0};// Dataset::freshness the cached payloads were fetched under
     const QByteArray * payloadFind(std::size_t layerId, const CoordOfCube & cube);
     void payloadStore(std::size_t layerId, std::size_t mag, const CoordOfCube & cube, QByteArray bytes);
+    /* A payload downloaded elsewhere — by the inventory's scan — for a block this loader may
+     * want later. Held only where there is room left: as the least recently used, so it is
+     * the first to go, and never by dropping one of the loader's own. */
+    void payloadOffer(std::size_t layerId, std::size_t mag, const CoordOfCube & cube, QByteArray bytes);
     void payloadClear(std::size_t layerId);
 
     /* Downloads made ahead of need — see prefetch(). Their bytes only ever go into the
@@ -283,6 +287,8 @@ public:
     void startLoading(const Coordinate & center, const UserMoveType userMoveType, const floatCoordinate &direction, CubeFilter only = {});
     // see Worker::prefetch; queued onto the loader thread
     void prefetch(const std::vector<Coordinate> & centres);
+    // see Worker::payloadOffer; queued onto the loader thread, so callable from any thread
+    void offerPayload(std::size_t layerId, std::size_t magIndex, const CoordOfCube & cube, const QByteArray & bytes);
     // how many blocks the payload cache holds at the payloads' current mean size
     std::size_t payloadCapacityBlocks() const;
     template<typename... Args>

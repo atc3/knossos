@@ -215,7 +215,6 @@ FloodFillReport runFloodFill(const FloodFillRequest & request, QWidget * const p
         progress.setWindowModality(Qt::WindowModal);
         progress.setMinimumDuration(400);
 
-        bool moved = false;
         while (!result.deferred.empty() && !result.pendingCubes.empty() && report.loadRounds < MAX_LOAD_ROUNDS) {
             progress.setValue(static_cast<int>(report.loadRounds));
             if (progress.wasCanceled()) {
@@ -251,7 +250,6 @@ FloodFillReport runFloodFill(const FloodFillRequest & request, QWidget * const p
                 }
             }
             Loader::Controller::singleton().startLoading(dataset.cube2global(first) + cubeExtent / 2, USERMOVE_NEUTRAL, {}, std::move(only));
-            moved = true;
             if (!awaitLoader(progress)) {
                 break;
             }
@@ -263,9 +261,9 @@ FloodFillReport runFloodFill(const FloodFillRequest & request, QWidget * const p
             }
         }
         progress.setValue(MAX_LOAD_ROUNDS);
-        if (moved) {
-            state->viewer->loader_notify();// whatever those moves pushed out around the user comes back
-        }
+        /* Whatever those rounds pushed out around the user comes back when labelOnly goes out
+         * of scope, image layers included: one reload. Asking for one here as well, with the
+         * image layers still off, made two, the second cancelling the first's downloads. */
     }
     report.boundaryStops = result.deferred.size();
 

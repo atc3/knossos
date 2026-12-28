@@ -192,6 +192,8 @@ signals:
 
 protected:
     void showEvent(QShowEvent *) override;
+    // Space in the list: goes to the highlighted object
+    bool eventFilter(QObject * watched, QEvent * event) override;
 
 private:
     void applyFilterFromControls();
@@ -212,6 +214,9 @@ private:
      * row, so no box to walk; named in the question so that nothing is left out silently. */
     void confirmAndErase(const std::vector<quint64> & ids, const std::vector<quint64> & notListed = {});
     int currentRow() const;
+    // the ids of the selected rows, in row order; see eraseCurrentEntry()
+    std::vector<quint64> selectedRowIds() const;
+    std::size_t selectedRowCount() const;
     /* Puts the walk back on a record after the rows were rebuilt: its row if it is shown,
      * else no current row and `resumeRow` where . and , go on from (resumeRowAfter). */
     struct Anchor {
