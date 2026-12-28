@@ -173,9 +173,12 @@ public:
     void keepNextStepWhateverItsSize() { keepOversize = true; }
     // how many steps endScope() has pushed, to tell whether a scope left one
     std::uint64_t pushCount() const { return pushes; }
-    // attaches to the newest step; see UndoSide
-    void addSide(std::shared_ptr<const UndoSide> side);
-    void renameNewest(const QString & description);
+    /* Attach to, or rename, the newest step of a batch (foldIntoBatch()), not whatever step
+     * is newest: a run lets events through while it waits, and the newest step was once
+     * another one by the time it finished. Nothing happens when no step in the past holds
+     * the batch. See UndoSide. */
+    void addSideToBatch(std::uint64_t batch, std::shared_ptr<const UndoSide> side);
+    void renameBatch(std::uint64_t batch, const QString & description);
     /* Whether a change to voxels now is being recorded: inside a scope, or while undo or redo
      * puts a step back. A change outside both cannot be undone, and stepClosing() never hears
      * of it, so whatever keeps track of voxels from these has to treat it as unknown. */

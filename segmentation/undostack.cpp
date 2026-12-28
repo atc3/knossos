@@ -347,13 +347,22 @@ bool UndoStack::holdsBatch(const std::uint64_t batch) const {
     return batch != 0 && (std::any_of(std::begin(past), std::end(past), of) || std::any_of(std::begin(future), std::end(future), of));
 }
 
-void UndoStack::addSide(std::shared_ptr<const UndoSide> side) {
-    if (past.empty() || !side) {
+namespace {
+template<typename Entries>
+auto newestOfBatch(Entries & entries, const std::uint64_t batch) {
+    return batch == 0 ? std::rend(entries)
+                      : std::find_if(std::rbegin(entries), std::rend(entries), [batch](const UndoEntry & entry){ return entry.batch == batch; });
+}
+}
+
+void UndoStack::addSideToBatch(const std::uint64_t batch, std::shared_ptr<const UndoSide> side) {
+    const auto it = newestOfBatch(past, batch);
+    if (it == std::rend(past) || !side) {
         return;
     }
-    past.back().ownBytes += side->bytes();
-    past.back().bytes += side->bytes();
-    past.back().sides.push_back(std::move(side));
+    it->ownBytes += side->bytes();
+    it->bytes += side->bytes();
+    it->sides.push_back(std::move(side));
     emit changed();
 }
 
@@ -363,9 +372,9 @@ void UndoStack::addPendingSide(std::shared_ptr<const UndoSide> side) {
     }
 }
 
-void UndoStack::renameNewest(const QString & description) {
-    if (!past.empty()) {
-        past.back().description = description;
+void UndoStack::renameBatch(const std::uint64_t batch, const QString & description) {
+    if (const auto it = newestOfBatch(past, batch); it != std::rend(past)) {
+        it->description = description;
         emit changed();
     }
 }
