@@ -1112,6 +1112,7 @@ Inventory::Inventory() {
             }
         }
         probedThisDataset = true;
+        probeInFlight = false;
         if (currentState == State::Probing) {
             setState(State::Idle);
         }
@@ -1188,6 +1189,10 @@ Inventory::Inventory() {
         if (listPainted) {
             markStale();// the painting the list read has just gone
         }
+        /* The edits went with the annotation, so the rows go back to what the scan read.
+         * Kept, an object the last annotation erased went on reading erased, hidden by "hide
+         * erased", and the next annotation's edits were added on top. */
+        revertEditedRows();
         const bool had = !tags.empty() || !extras.empty();
         tags.clear();
         extras.clear();
@@ -1376,11 +1381,17 @@ void Inventory::probe() {
         setState(State::Unsupported, why);
         return;
     }
-    if (currentState == State::Probing) {
-        return;// already asked; whatever wanted a scan is waiting in pendingScanMag
+    if (probeInFlight) {
+        return;// already asked
     }
     const auto & layer = Dataset::datasets[Segmentation::singleton().layerId];
-    setState(State::Probing);
+    probeInFlight = true;
+    /* Over a list, its state stays: probing ended in Idle, so a complete list reloaded from
+     * the cache read as unfinished once the tab was shown. The watershed then warned that its
+     * new ids might clash, and undo stopped giving erased objects their rows back. */
+    if (recs.empty()) {
+        setState(State::Probing);
+    }
     // the block under the crosshair is the likeliest in the volume to hold something
     const auto nearby = ::state->viewerState != nullptr ? ::state->viewerState->currentPosition : Coordinate{-1, -1, -1};
     QMetaObject::invokeMethod(worker.get(), "probeMags", Qt::QueuedConnection,
@@ -1501,21 +1512,7 @@ void Inventory::segmentationDropped() {
     if (listPainted) {
         markStale();
     }
-    std::size_t lo = recs.size(), hi = 0;
-    if (!scanOwnsRows()) {
-        for (const auto & [id, a] : adjusted) {
-            if (const auto row = scanRowOf(id)) {
-                recs[*row] = a.base;
-                lo = std::min(lo, *row);
-                hi = std::max(hi, *row);
-            }
-        }
-        adjusted.clear();
-        liveEdited = false;
-    }
-    if (lo <= hi) {
-        emit recordsRevised(lo, hi);
-    }
+    revertEditedRows();
     const bool hadTags = !tags.empty();
     tags.clear();
     extras.clear();
@@ -1536,6 +1533,24 @@ void Inventory::segmentationDropped() {
     }
     if (flagsDropped) {
         emit flagsChanged();
+    }
+}
+
+void Inventory::revertEditedRows() {
+    std::size_t lo = recs.size(), hi = 0;
+    if (!scanOwnsRows()) {
+        for (const auto & [id, a] : adjusted) {
+            if (const auto row = scanRowOf(id)) {
+                recs[*row] = a.base;
+                lo = std::min(lo, *row);
+                hi = std::max(hi, *row);
+            }
+        }
+        adjusted.clear();
+        liveEdited = false;
+    }
+    if (lo <= hi) {
+        emit recordsRevised(lo, hi);
     }
 }
 
@@ -1575,6 +1590,7 @@ void Inventory::scan(const int requested, QWidget * const parent) {
     if (const auto path = cachePathFor(chosen); !path.isEmpty()) {
         QFile::remove(path);
     }
+    acceptFrom = 0;// it reads the voxels as every step in the history left them
     startScan(chosen);
 }
 
@@ -1619,6 +1635,15 @@ void Inventory::onDatasetChanged() {
      * to it (rowsEpoch, ChangesSide). */
     const bool hadEdits = liveEdited && !recs.empty();
     ++rowsEpoch;
+    acceptFrom = rowsEpoch;
+    if (const auto layerId = Segmentation::singleton().layerId; layerId < Dataset::datasets.size()) {
+        const auto & layer = Dataset::datasets[layerId];
+        const auto identity = QString("%1 %2 %3").arg(layerId).arg(layer.url.toString(), layer.experimentname);
+        if (identity != datasetIdentity) {
+            datasetIdentity = identity;
+            ++datasetSerial;
+        }
+    }
     liveEdited = false;
     recs.clear();
     index.clear();
@@ -1626,6 +1651,7 @@ void Inventory::onDatasetChanged() {
     adjusted.clear();
     mags.clear();
     probedThisDataset = false;
+    probeInFlight = false;
     pendingScanMag = -1;
     fromAnnotation = false;
     partial = false;
@@ -1747,6 +1773,7 @@ void Inventory::scanAnnotation(QWidget * const parent, const QString & why) {
     this->total = total;
     timestamp = QDateTime::currentDateTime();
     fromAnnotation = true;
+    acceptFrom = 0;// read from the voxels as every step in the history left them
     setState(cancelled ? State::Idle : State::Complete, {});
     emit recordsAppended(0, recs.size());
     attachExtras();// after: an id the annotation scan found is shown from the scan
@@ -1948,7 +1975,7 @@ bool Inventory::eraseObjects(const std::vector<quint64> & soids, QWidget * const
 void Inventory::ensureProbed() {
     /* Not over a scan that exists, running or not: probing ends in Idle, which took a paused
      * scan's Resume away, and a stalled one's, and left the worker paused for good. */
-    if (probedThisDataset || currentState == State::Probing || currentState == State::Scanning
+    if (probedThisDataset || probeInFlight || currentState == State::Probing || currentState == State::Scanning
             || currentState == State::Paused || currentState == State::Stalled) {
         return;
     }
@@ -2544,6 +2571,7 @@ public:
      * not rows reloaded from a cache made before the edit, nor another layer's. */
     std::uint64_t epoch{0};
     std::size_t layerId{0};
+    std::uint64_t serial{0};// Inventory::datasetSerial
     int sign{-1};// what restore() does with the change: -1 is undo
     std::shared_ptr<std::vector<std::uint64_t>> restored = std::make_shared<std::vector<std::uint64_t>>();
     std::shared_ptr<const UndoSide> current() const override {
@@ -2558,7 +2586,11 @@ public:
          * (onDatasetChanged). The added rows are the annotation's, and went on from the ones
          * the change was made to whatever happened to the scan's: left alone, a watershed's
          * pieces kept their rows after the undo that took them away. */
-        const bool scanRows = epoch == inventory.rowsEpoch && layerId == Segmentation::singleton().layerId;
+        const bool sameLayer = layerId == Segmentation::singleton().layerId && serial == inventory.datasetSerial;
+        const bool scanRows = sameLayer && epoch >= inventory.acceptFrom;
+        if (sameLayer && !scanRows && !changes.empty()) {
+            inventory.markStale();// the voxels change under rows that will not follow
+        }
         inventory.replayChanges(changes, created, *restored, sign, scanRows);
         inventory.restoreTargets(moved, sign, scanRows);
         inventory.restoreBoxes(boxes, sign, scanRows);
@@ -2795,6 +2827,10 @@ void Inventory::noteStep(const UndoEntry & step) {
             changes[id].add(change);
         }
     }
+    if (unreadable != 0) {
+        qWarning() << "object inventory:" << unreadable << "block(s) of" << step.description << "could not be compared; their rows may be off";
+        markStale();// rather than rows that quietly disagree with the voxels
+    }
     if (changes.empty()) {
         return;
     }
@@ -2976,6 +3012,7 @@ void Inventory::noteStep(const UndoEntry & step) {
     side->boxes = std::move(boxes);
     side->epoch = rowsEpoch;
     side->layerId = layerId;
+    side->serial = datasetSerial;
     for (const auto & [id, change] : side->changes) {
         if (change.gained) {
             setFlag(id, Flag::Painted, true);
@@ -2985,10 +3022,6 @@ void Inventory::noteStep(const UndoEntry & step) {
         }
     }
     UndoStack::singleton().addPendingSide(side);
-    if (unreadable != 0) {
-        qWarning() << "object inventory:" << unreadable << "block(s) of" << step.description << "could not be compared; their rows may be off";
-        markStale();// rather than rows that quietly disagree with the voxels
-    }
     if (clock.elapsed() > 50) {
         qDebug() << "object inventory:" << step.description << "—" << step.cubes.size() << "block(s) compared in" << clock.elapsed() << "ms";
     }
