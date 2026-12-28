@@ -138,12 +138,18 @@ struct Volume {
     }
 };
 
-/* Events while the run waits on the loader or the split, user input included. The progress
- * dialog is application modal, so the only input that reaches anything is the dialog's own:
- * its Cancel button and Esc. Input used to be left out instead, which held a click on Cancel
- * in the queue until the run was over, so Cancel never cancelled anything. */
-void pumpEvents(const int ms) {
-    QCoreApplication::processEvents(QEventLoop::AllEvents, ms);
+/* Events while the run waits on the loader or the split, user input included while the
+ * progress dialog is up. It is application modal then, so the only input that reaches
+ * anything is the dialog's own: its Cancel button and Esc. Input used to be left out
+ * throughout, which held a click on Cancel in the queue until the run was over, so Cancel
+ * never cancelled anything.
+ *
+ * Cancel hides the dialog, and with it the modality, while the run still waits for the split
+ * to stop. Input waits from then on: it went to the main window, where ⌘Z undid the run's
+ * newest object under it, a second Watershed started inside this one, and . or , moved the
+ * loader. */
+void pumpEvents(const QProgressDialog & progress, const int ms) {
+    QCoreApplication::processEvents(progress.isVisible() ? QEventLoop::AllEvents : QEventLoop::ExcludeUserInputEvents, ms);
 }
 
 /* Visits blocks once each is in memory, moving the loader to the ones that are not — the
@@ -159,7 +165,7 @@ struct Tour {
         QElapsedTimer waited;
         waited.start();
         while (!Loader::Controller::singleton().isFinished() && waited.elapsed() < 30000) {
-            pumpEvents(20);
+            pumpEvents(progress, 20);
             if (progress.wasCanceled()) {
                 return false;
             }
@@ -193,7 +199,7 @@ struct Tour {
             }
         }
         for (const auto & window : tour) {
-            pumpEvents(5);
+            pumpEvents(progress, 5);
             if (progress.wasCanceled()) {
                 cancelled = true;
                 return missing;
@@ -804,6 +810,16 @@ void skelwsForgetSplits() {
 
 SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const parent) {
     SkelwsReport report;
+    /* One run at a time. The buttons are disabled during one, and its dialog is modal, but
+     * the shortcuts and Python are not buttons, and a run started inside another wrote over
+     * the blocks the outer one had read. */
+    static bool running = false;
+    if (running) {
+        report.message = QObject::tr("Watershed: already running.");
+        return report;
+    }
+    running = true;
+    struct Ends { ~Ends() { running = false; } } const ends;
     auto & seg = Segmentation::singleton();
     auto & annotation = Annotation::singleton();
     /* Not hasSegData(), which morphology checks: that says whether the annotation has objects
@@ -1227,7 +1243,7 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         };
         auto future = QtConcurrent::run([&result, &grid, &trees, params, &stop](){ result = skelws::split(std::move(grid), trees, params, &stop); });
         while (!future.isFinished()) {
-            pumpEvents(30);
+            pumpEvents(progress, 30);
             if (progress.wasCanceled()) {
                 stop = true;
             }
@@ -1235,6 +1251,27 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         if (result.cancelled || progress.wasCanceled()) {
             cancelled = true;
             break;
+        }
+        /* A split that threw — out of memory, on a large object — left result as it was, with
+         * no labels, and the exception stayed in the future, which was never asked for it.
+         * The write below then read labels that were not there. */
+        QString splitError;
+        try {
+            future.waitForFinished();// finished already: this only rethrows
+        } catch (const std::bad_alloc &) {
+            splitError = QObject::tr("not enough memory to split it");
+        } catch (const std::exception & e) {
+            splitError = QObject::tr("the split failed: %1").arg(e.what());
+        } catch (...) {
+            splitError = QObject::tr("the split failed");
+        }
+        const auto cells = static_cast<std::size_t>(dims[0]) * dims[1] * dims[2];
+        if (splitError.isEmpty() && result.labels.size() != cells) {
+            splitError = QObject::tr("the split returned no result");
+        }
+        if (!splitError.isEmpty()) {
+            fail(g, splitError);
+            continue;
         }
 
         // ids: above every id in the region and in the inventory, so none is reused
@@ -1375,7 +1412,7 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         }
         if (pushed) {
             batch = undo.foldIntoBatch(batch, QObject::tr("Skeleton watershed"));
-            undo.addSide(side);
+            undo.addSideToBatch(batch, side);
         }
         if (pushed || undo.droppedForSize()) {// a step that came out too large to keep still split it
             objectBatches.push_back(pushed ? batch : 0);
@@ -1447,7 +1484,7 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         }
     }
     if (batch != 0 && !statusSide->trees.empty()) {
-        undo.addSide(statusSide);
+        undo.addSideToBatch(batch, statusSide);
     }
 
     // the report
@@ -1523,9 +1560,7 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         if (held.size() > 1) {
             parts << QObject::tr("It takes %n undo steps.", "", static_cast<int>(held.size()));
         }
-        if (undo.holdsBatch(batch)) {
-            undo.renameNewest(QObject::tr("Skeleton watershed: %n object(s)", "", static_cast<int>(inNewest)));
-        }
+        undo.renameBatch(batch, QObject::tr("Skeleton watershed: %n object(s)", "", static_cast<int>(inNewest)));
     }
     report.message = parts.join(QStringLiteral(" "));
     return report;
