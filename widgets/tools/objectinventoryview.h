@@ -58,6 +58,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 class ObjectInventoryView;
@@ -107,6 +108,14 @@ public:
     void repaintRows(int first, int last);
     void onAppended(std::size_t first, std::size_t count);
     void onRevised(std::size_t first, std::size_t last);
+    /* With "hide erased" on: the rows, ascending, of records in [first, last] an edit has left
+     * none of. onRevised() does not take them out itself: the view first moves the walk off them. */
+    std::vector<int> erasedRowsIn(std::size_t first, std::size_t last) const;
+    // takes those rows out, remembering where each one was, for restoreDropped()
+    void dropRows(const std::vector<int> & ascending);
+    /* Puts back, where they were, rows dropRows() took out whose records in [first, last] the
+     * filter passes again: an undo gave the object its voxels back. Whether any came back. */
+    bool restoreDropped(std::size_t first, std::size_t last);
 
 private:
     bool accepts(std::size_t recordIndex) const;
@@ -133,6 +142,9 @@ private:
      * marking a selection visited cost rows selected × rows shown. Checked on each use and
      * rebuilt when it is out of date, so no change to the rows needs to remember it. */
     mutable std::vector<int> rowIndex;
+    /* id -> the id of the row shown just before it when dropRows() took it out, none for the
+     * top. Cleared by a rebuild, which applies the filter to every record anyway. */
+    std::unordered_map<std::uint64_t, std::optional<std::uint64_t>> droppedAfter;
     bool staleUnderOrder{false};
 };
 
@@ -236,6 +248,16 @@ private:
     int resumeRow{-1};
     // the current row's and resumeRow's object, as (id, record index) when last set: read after the records changed
     std::optional<std::pair<std::uint64_t, std::size_t>> currentId, resumeId;
+    /* With "hide erased" on, rows of objects an edit leaves none of drop out as the edit lands,
+     * and come back when an undo gives the objects their voxels back. */
+    void followErased(std::size_t first, std::size_t last);
+    /* The object the walk was on when its row dropped out, and the walk's next object then: an
+     * undo that brings the row back puts the walk back on it, if the walk has not moved since. */
+    struct DroppedWalk {
+        std::uint64_t id;
+        std::optional<std::pair<std::uint64_t, std::size_t>> next;
+    };
+    std::optional<DroppedWalk> droppedWalk;
     void prefetchAfter(int row);
     static constexpr int PREFETCH_AHEAD = 2;
     bool walkingForward{true};
