@@ -197,6 +197,27 @@ predicate, and appending with it on gives what a rebuild gives.
 c++ -std=c++17 -O2 -I .. -o /tmp/invfilter_test inventoryfilter_test.cpp && /tmp/invfilter_test
 ```
 
+## inventorystate_test
+
+Exercises `segmentation/inventorystate.h`, which reads the Inventory's saved state
+(`object_inventory.json` in a `.k.zip`) in one pass instead of through `QJsonDocument`. What
+it must keep is what the old reader read, so most of the test is that reader's rules: an id
+that is a number rather than a string, is 0 or does not parse skips the row; a sum, rep, min
+or max that is not an array of three skips it; numbers and strings in the wrong places read
+as `toInt()`, `toDouble()` and `toString()` read them; tags come out in Qt's key order with
+a repeated key's last value; flags and the version 1 `visited` list read as before. Escapes,
+surrogate pairs, the places Qt was laxer than JSON (an unknown escape, `.5`, `1.`), and text
+that is not JSON at all, which reads as nothing, are covered too, as is a nesting depth that
+must fail rather than overflow the stack. It also reads 300 000 rows, which takes a fraction
+of a second.
+
+It is checked against the Qt reader itself only in the application: the two read the same
+from every saved file tried, and from about 60 edge cases.
+
+```bash
+c++ -std=c++17 -O2 -I .. -o /tmp/invstate_test inventorystate_test.cpp && /tmp/invstate_test
+```
+
 ## planarwrite_test
 
 Exercises `segmentation/planarwrite.h`, which works out the blocks one slice of an
