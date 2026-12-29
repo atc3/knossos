@@ -65,7 +65,7 @@ class RevalidatingDiskCache : public QNetworkDiskCache {
     explicit RevalidatingDiskCache(Use use);
     static qint64 shareMib(Use use); // of budgetMib
     static bool keeps(const QUrl& url);
-    // QNetworkDiskCache's file for url under cacheDirectory, named as Qt 5.15 names it (data8/)
+    // QNetworkDiskCache's file for url under cacheDirectory, named as Qt names it: data8/ on Qt 5.15, data9/ on Qt 6
     static QString fileFor(const QString& cacheDirectory, const QUrl& url);
     QNetworkCacheMetaData metaData(const QUrl& url) override;
     QIODevice* data(const QUrl& url) override;

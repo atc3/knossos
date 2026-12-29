@@ -95,11 +95,12 @@ QString RevalidatingDiskCache::fileFor(const QString& cacheDirectory, const QUrl
     clean.setPassword({});
     clean.setFragment({});
     const auto sha = QCryptographicHash::hash(clean.toEncoded(), QCryptographicHash::Sha1);
-    qulonglong first8;
+    qlonglong first8;// signed, as Qt reads it; Qt 6 writes a negative one with a minus sign, Qt 5 without
     std::memcpy(&first8, sha.constData(), sizeof(first8));
     const auto id = QByteArray::number(first8, 36).left(8);
     const auto folder = static_cast<uint>(id.at(id.size() - 1)) % 16;
-    return QDir{cacheDirectory}.filePath(QString{"data8/%1/%2.d"}.arg(folder, 0, 16).arg(QString::fromLatin1(id)));
+    const int version{QT_VERSION_MAJOR >= 6 ? 9 : 8};// QNetworkDiskCache's CACHE_VERSION: its folder is data<version>
+    return QDir{cacheDirectory}.filePath(QString{"data%1/%2/%3.d"}.arg(version).arg(folder, 0, 16).arg(QString::fromLatin1(id)));
 }
 
 QIODevice* RevalidatingDiskCache::data(const QUrl& url) {
