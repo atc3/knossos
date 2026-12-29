@@ -154,8 +154,8 @@ jobs:
           fetch-depth: 0  # the build stamps `git describe` into the app
 
       - name: Install Homebrew dependencies
-        # qtbase is Qt 6's core modules, all KNOSSOS uses
-        run: brew install qtbase boost snappy ninja
+        # qtbase is Qt 6's core modules; qtimageformats reads JPEG 2000 cubes (RAW_J2K, RAW_JP2_6)
+        run: brew install qtbase qtimageformats boost snappy ninja
 
       - name: Dependency cache key
         id: deps

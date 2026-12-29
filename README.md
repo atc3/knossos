@@ -124,7 +124,7 @@ Crashes and freezes fixed include: dangling pointers into caches that evict unde
 KNOSSOS builds with **Qt 6**, version 6.4 or newer; Qt 5 is no longer supported. QtKeychain and QuaZip are built by `ci/build_deps.sh`, which installs them into `~/knossos-deps`. On macOS:
 
 ```bash
-brew install qtbase boost snappy ninja
+brew install qtbase qtimageformats boost snappy ninja
 ci/build_deps.sh
 cmake -G Ninja -S . -B build -DCMAKE_PREFIX_PATH="$(brew --prefix qtbase);$HOME/knossos-deps"
 cmake --build build
@@ -132,7 +132,7 @@ cmake --build build
 mkdir -p build/knossos.app/Contents/Frameworks && ln -sf ~/knossos-deps/lib/*.dylib build/knossos.app/Contents/Frameworks/
 ```
 
-Leave Homebrew's qtbase linked, as `brew install` leaves it. Qt finds its plugins, the macOS platform and TLS among them, under `/opt/homebrew`, so a build-tree app without them does not start. `ci/package_macos_dmg.sh` makes a self-contained app and DMG.
+`qtimageformats` reads datasets whose cubes are JPEG 2000; without it they load empty. Leave Homebrew's qtbase linked, as `brew install` leaves it. Qt finds its plugins, the macOS platform and TLS among them, under `/opt/homebrew`, so a build-tree app without them does not start. `ci/package_macos_dmg.sh` makes a self-contained app and DMG.
 
 On Ubuntu 24.04, the packages are listed in `.github/workflows/ci.yml`. On Windows, `ci/build_windows.sh` builds statically with MSYS2's `qt6-static`. This fork's CI builds only Linux and macOS, so the Windows script has not been run since the move to Qt 6.
 

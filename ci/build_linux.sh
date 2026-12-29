@@ -4,8 +4,9 @@ set -euxo pipefail
 time pacman -Sy archlinux-keyring --noconfirm
 time pacman -Syu --noconfirm
 sed -i 's/Required/Never/' /etc/pacman.conf
-# Arch packages both QtKeychain and QuaZip for Qt 6; no PythonQt, as a Qt 6 KNOSSOS is built without Python
-time pacman --noconfirm --needed -S qt6-base qtkeychain-qt6 quazip-qt6
+# Arch packages both QtKeychain and QuaZip for Qt 6; no PythonQt, as a Qt 6 KNOSSOS is built without Python.
+# qt6-imageformats reads JPEG 2000 cubes; linuxdeploy's Qt plugin bundles it into the AppImage.
+time pacman --noconfirm --needed -S qt6-base qt6-imageformats qtkeychain-qt6 quazip-qt6
 
 cd ~
 git config --global --add safe.directory /root/knossos
