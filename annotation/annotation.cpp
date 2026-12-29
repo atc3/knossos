@@ -86,6 +86,7 @@ Annotation::Annotation() : annotationMode(AnnotationMode::Mode_Tracing) {
 }
 
 void Annotation::setUnsavedChanges(bool hasChanges) {
+    changeCount += hasChanges;
     const auto notify = unsavedChanges != hasChanges;
     unsavedChanges = hasChanges;
     if (notify) {

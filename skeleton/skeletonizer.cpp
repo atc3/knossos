@@ -2173,19 +2173,19 @@ std::tuple<QVector<GLfloat>, QVector<std::uint8_t>, QVector<GLuint>> Skeletonize
 }
 
 void Skeletonizer::saveMesh(QIODevice & file, const treeListElement & tree) {
-    const auto [vertex_components, colors, indices] = getMesh(tree);
-    saveMesh(file, tree, vertex_components, colors, indices);
+    auto [vertex_components, colors, indices] = getMesh(tree);
+    writePly(file, tree.treeID, !tree.mesh->useTreeColor, Annotation::singleton().savePlyAsBinary, vertex_components, colors, indices);
 }
 
-void Skeletonizer::saveMesh(QIODevice & file, const treeListElement & tree, QVector<GLfloat> vertex_components, QVector<std::uint8_t> colors, QVector<GLuint> indices) {
+void Skeletonizer::writePly(QIODevice & file, const std::uint64_t treeID, const bool withColors, const bool binary, QVector<GLfloat> & vertex_components, QVector<std::uint8_t> & colors, QVector<GLuint> & indices) {
     tinyply::PlyFile ply;
     ply.add_properties_to_element("vertex", {"x", "y", "z"}, vertex_components);
-    if (tree.mesh->useTreeColor == false) {
+    if (withColors) {
         ply.add_properties_to_element("vertex", {"red", "green", "blue", "alpha"}, colors);
     }
     ply.add_properties_to_element("face", {"vertex_indices"}, indices, 3, tinyply::PlyProperty::Type::UINT8);
-    if (!ply.write(file, Annotation::singleton().savePlyAsBinary)) {
-        std::runtime_error("mesh save failed for tree " + std::to_string(tree.treeID));
+    if (!ply.write(file, binary)) {
+        throw std::runtime_error("mesh save failed for tree " + std::to_string(treeID));
     }
 }
 

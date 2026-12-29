@@ -72,6 +72,7 @@
 #include <QLabel>
 #include <QLayout>
 #include <QInputDialog>
+#include <QFutureWatcher>
 #include <QSaveFile>
 #include <QMenu>
 #include <QMenuBar>
@@ -87,6 +88,7 @@
 #include <QStringList>
 #include <QToolButton>
 #include <QUrl>
+#include <QtConcurrentRun>
 
 #include <boost/optional.hpp>
 
@@ -156,7 +158,13 @@ MainWindow::MainWindow(QWidget * parent) : QMainWindow{parent}, evilHack{[this](
     QObject::connect(&widgetContainer.snapshotWidget, &SnapshotWidget::snapshotDatasetSizeRequest, [this](SnapshotOptions & o) { dynamic_cast<ViewportOrtho &>(*viewport(o.vp)).takeSnapshotDatasetSize(o); });
     QObject::connect(&widgetContainer.snapshotWidget, &SnapshotWidget::snapshotRequest, [this](const SnapshotOptions & o) { viewport(o.vp)->takeSnapshot(o); });
 
-    QObject::connect(&Annotation::singleton(), &Annotation::autoSaveSignal, [this](){ save(); });
+    saveThread.setMaxThreadCount(1);
+    // a save still being written may be what names the file, so wait before reading the name
+    QObject::connect(&Annotation::singleton(), &Annotation::autoSaveSignal, [this](){
+        waitForSave();
+        saveInBackground(Annotation::singleton().annotationFilename);
+    });
+    QObject::connect(qApp, &QCoreApplication::aboutToQuit, this, &MainWindow::waitForSave);
     // a different annotation is a different history
     QObject::connect(&Annotation::singleton(), &Annotation::clearedAnnotation, [](){ UndoStack::singleton().clear(); });
     QObject::connect(&Annotation::singleton(), &Annotation::clearedAnnotation, this, &MainWindow::refreshMagLockAction);
@@ -681,6 +689,9 @@ void MainWindow::updateTitlebar() {
         unsavedChangesLabel.setText(tr("unsaved changes ") + autosave);
     } else {
         unsavedChangesLabel.setText("saved");
+    }
+    if (backgroundSave) {
+        unsavedChangesLabel.setText(tr("saving …"));
     }
     //don’t display if there are no changes and no file is loaded
     if (session.unsavedChanges == false && session.annotationFilename.isEmpty()) {
@@ -1423,6 +1434,7 @@ void MainWindow::createMenus() {
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
+    waitForSave();
     if (Annotation::singleton().unsavedChanges) {
          QMessageBox question{QApplication::activeWindow()};
          question.setIcon(QMessageBox::Question);
@@ -1452,6 +1464,7 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
     if (fileNames.empty()) {
         return false;
     }
+    waitForSave();
     bool mergeSegmentation = mergeAll;
     bool mergeSkeleton = mergeAll;
     {
@@ -1618,6 +1631,7 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
 }
 
 bool MainWindow::newAnnotationSlot() {
+    waitForSave();
     if (Annotation::singleton().unsavedChanges) {
         QMessageBox question{QApplication::activeWindow()};
         question.setIcon(QMessageBox::Question);
@@ -1736,11 +1750,12 @@ void MainWindow::saveSlot() {
     if (!settleShapeInterpolationBeforeSaving()) {
         return;
     }
+    waitForSave();// it may be what names the file
     auto annotationFilename = Annotation::singleton().annotationFilename;
     if (annotationFilename.isEmpty()) {
         saveAsSlot();
     } else {
-        save(annotationFilename);
+        saveInBackground(annotationFilename);
     }
 }
 
@@ -1758,8 +1773,8 @@ void MainWindow::saveAsSlotWrap() {
  * mid-chain writes an annotation with the ends of an object and nothing in the middle, and
  * looks complete when it is reopened. Offer to write it first.
  *
- * Deliberately hung off the explicit save paths rather than save() itself: autosave also
- * lands in save(), and a modal question arriving on a timer, while the user is painting, is
+ * Deliberately hung off the explicit save paths rather than the save itself: autosave
+ * saves too, and a modal question arriving on a timer, while the user is painting, is
  * worse than the problem it solves. Autosaves keep writing key slices only, and the next
  * manual save asks. */
 bool MainWindow::settleShapeInterpolationBeforeSaving() {
@@ -1822,13 +1837,12 @@ void MainWindow::saveAsSlot(const bool onlySelectedTrees, const bool saveTime, c
             }
         }
         saveFileDirectory = QFileInfo(fileName).absolutePath();
-        save(fileName + ".k.zip", false, false, onlySelectedTrees, saveTime, saveDatasetPath);
+        saveInBackground(fileName + ".k.zip", false, onlySelectedTrees, saveTime, saveDatasetPath);
     }
 }
 
-void MainWindow::save(QString filename, const bool silent, const bool allocIncrement, const bool onlySelectedTrees, const bool saveTime, const bool saveDatasetPath)
-try {
-    LoadingCursor loadingcursor;
+QString MainWindow::prepareSave(QString filename, const bool allocIncrement) {
+    waitForSave();
     if (filename.isEmpty()) {
         filename = annotationFileDefaultPath();
     } else {// to prevent update of the initial default path
@@ -1866,21 +1880,90 @@ try {
     } else {
         Annotation::singleton().extraFiles[OBJECT_COLOR_KEYS_FILE] = colorKeysJson;
     }
-    annotationFileSave(filename, onlySelectedTrees, saveTime, saveDatasetPath);
+    return filename;
+}
+
+void MainWindow::finishSave(const QString & filename) {
     Annotation::singleton().annotationFilename = filename;
     updateRecentFile(filename);
     updateTitlebar();
+}
+
+// shown without a nested event loop, which could start another save inside waitForSave()
+void MainWindow::reportSaveError(const QString & filename, const QString & error) {
+    auto * errorBox = new QMessageBox(QApplication::activeWindow());
+    errorBox->setAttribute(Qt::WA_DeleteOnClose);
+    errorBox->setIcon(QMessageBox::Critical);
+    errorBox->setText(tr("File save failed"));
+    errorBox->setInformativeText(filename);
+    errorBox->setDetailedText(error);
+    errorBox->open();
+}
+
+void MainWindow::save(QString filename, const bool silent, const bool allocIncrement, const bool onlySelectedTrees, const bool saveTime, const bool saveDatasetPath)
+try {
+    LoadingCursor loadingcursor;
+    filename = prepareSave(filename, allocIncrement);
+    annotationFileSave(filename, onlySelectedTrees, saveTime, saveDatasetPath);
+    finishSave(filename);
 } catch (std::exception & error) {
     if (silent) {
         throw;
     } else {
-        QMessageBox errorBox{QApplication::activeWindow()};
-        errorBox.setIcon(QMessageBox::Critical);
-        errorBox.setText(tr("File save failed"));
-        errorBox.setInformativeText(filename);
-        errorBox.setDetailedText(error.what());
-        errorBox.exec();
+        reportSaveError(filename, error.what());
     }
+}
+
+/* Save, autosave and Save As: what takes a large annotation's save long — deflating the
+ * inventory and the edited cubes, and writing — goes to saveThread, and the main thread
+ * only copies what editing could change. The annotation reads as saved once the file is
+ * written, and only if nothing changed after the copy was taken. */
+void MainWindow::saveInBackground(QString filename, const bool allocIncrement, const bool onlySelectedTrees, const bool saveTime, const bool saveDatasetPath) {
+    std::shared_ptr<AnnotationSnapshot> snapshot;
+    try {
+        LoadingCursor loadingcursor;
+        filename = prepareSave(filename, allocIncrement);
+        snapshot = std::make_shared<AnnotationSnapshot>(annotationSnapshot(filename, onlySelectedTrees, saveTime, saveDatasetPath));
+    } catch (std::exception & error) {
+        reportSaveError(filename, error.what());
+        return;
+    }
+    const auto written = QtConcurrent::run(&saveThread, [snapshot](){
+        try {
+            annotationWrite(*snapshot);
+            return QString{};
+        } catch (std::exception & error) {
+            return QString::fromUtf8(error.what());
+        }
+    });
+    backgroundSave = BackgroundSave{filename, Annotation::singleton().changeCount, written};
+    auto * watcher = new QFutureWatcher<QString>(this);
+    QObject::connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher](){
+        watcher->deleteLater();
+        if (backgroundSave && backgroundSave->written == watcher->future()) {
+            waitForSave();
+        }// else waitForSave() came first
+    });
+    watcher->setFuture(written);
+    updateTitlebar();
+}
+
+void MainWindow::waitForSave() {
+    if (!backgroundSave) {
+        return;
+    }
+    const auto job = std::move(*backgroundSave);
+    backgroundSave.reset();
+    const auto error = job.written.result();// waits
+    if (!error.isEmpty()) {
+        updateTitlebar();
+        reportSaveError(job.filename, error);
+        return;
+    }
+    if (Annotation::singleton().changeCount == job.changeCount) {
+        Annotation::singleton().setUnsavedChanges(false);
+    }
+    finishSave(job.filename);
 }
 
 void MainWindow::exportToNml() {

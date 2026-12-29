@@ -31,6 +31,8 @@
 #include <QString>
 #include <QTimer>
 
+#include <cstdint>
+
 enum class GUIMode {
     None,
     ProofReading
@@ -80,6 +82,9 @@ public:
     bool autoFilenameIncrementBool = true;
     bool savePlyAsBinary{true};
     bool unsavedChanges = false;
+    // every change counts, also those while already unsaved: a save written in the background
+    // marks the annotation saved only if nothing changed after it was copied
+    std::uint64_t changeCount{0};
 
     QFlags<AnnotationMode> annotationMode;
     GUIMode guiMode{GUIMode::None};
