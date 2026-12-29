@@ -59,7 +59,7 @@ for:
     - brew pin appveyor-build-agent # https://github.com/appveyor/ci/issues/3763#issuecomment-1003168277
     #- time brew update
     - time brew upgrade || true # skipped upgrades for pinned packages don’t return cleanly
-    - time brew install boost ninja qtbase snappy # QtKeychain and QuaZip: ci/build_macos.sh builds them
+    - time brew install boost ninja qtbase qtimageformats snappy # QtKeychain and QuaZip: ci/build_macos.sh builds them
     - time brew install --overwrite cmake # the preinstalled one conflicts with brew's
   build_script:
     - bash ci/build_macos.sh

@@ -26,6 +26,10 @@ PYVER=3.12
 # qtbase is linked there, as it is by default
 PLUGINS=$("$QT/bin/qtpaths" --query QT_INSTALL_PLUGINS)
 [ -d "$PLUGINS" ] || { echo "Qt's plugins are not in $PLUGINS, where macdeployqt looks for them: brew link qtbase" >&2; exit 1; }
+# Datasets with JPEG 2000 cubes need Qt's image formats module, which qtbase leaves out. Without it
+# those cubes load empty, with nothing but a line in the log. (Qt 5's Homebrew bottle included it.)
+JP2=imageformats/libqmacjp2.dylib
+[ -f "$PLUGINS/$JP2" ] || { echo "Qt's image formats are missing ($PLUGINS/$JP2): brew install qtimageformats" >&2; exit 1; }
 
 BUILD=$WORK/build
 STAGE=$WORK/stage
@@ -46,6 +50,7 @@ rm -rf "$APP/Contents/Frameworks"   # the build tree's are symlinks into $DEPS
 
 echo "== Qt"
 "$QT/bin/macdeployqt" "$APP" -libpath="$DEPS/lib" -always-overwrite >/dev/null
+[ -f "$APP/Contents/PlugIns/$JP2" ] || { echo "macdeployqt did not bundle $JP2" >&2; exit 1; }
 
 if otool -L "$APP/Contents/MacOS/knossos" | grep -q Python.framework; then
     echo "== Python $PYVER"
