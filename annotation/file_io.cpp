@@ -45,11 +45,13 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QtConcurrentMap>
 #include <QTemporaryFile>
 
 
+#include <algorithm>
 #include <ctime>
 #include <type_traits>
 
@@ -311,6 +313,59 @@ AnnotationSnapshot annotationSnapshot(const QString & filename, const bool onlyS
     return snapshot;
 }
 
+namespace {
+/* Deflating is most of a large save's work, and one deflate stream runs on one core. So each
+ * entry is cut into pieces that are deflated on every core and laid end to end, as pigz does.
+ * Each piece is primed with the 32 KiB before it, so it compresses almost as well as one stream
+ * would. Each ends on a byte boundary (Z_SYNC_FLUSH), the last on Z_FINISH. Together they are
+ * one ordinary deflate stream, which the entry carries raw with the CRC combined from the
+ * pieces'. */
+constexpr std::size_t deflatePieceBytes = 1 << 20;
+constexpr std::size_t deflateWindowBytes = 32 * 1024;
+
+struct DeflatePiece {
+    std::size_t entry;
+    const char * begin;
+    std::size_t length;
+    std::size_t primer;// bytes before begin that prime the dictionary
+    bool last;
+    QByteArray deflated;
+    uLong crc{0};
+};
+
+void deflatePiece(DeflatePiece & piece) {
+    piece.crc = crc32(crc32(0L, Z_NULL, 0), reinterpret_cast<const Bytef *>(piece.begin), static_cast<uInt>(piece.length));
+    z_stream stream{};
+    if (deflateInit2(&stream, Z_BEST_SPEED, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+        throw std::runtime_error("deflate could not start");
+    }
+    const auto end = qScopeGuard([&stream]{ deflateEnd(&stream); });
+    if (piece.primer != 0 && deflateSetDictionary(&stream, reinterpret_cast<const Bytef *>(piece.begin - piece.primer), static_cast<uInt>(piece.primer)) != Z_OK) {
+        throw std::runtime_error("deflate could not be primed");
+    }
+    const int flush = piece.last ? Z_FINISH : Z_SYNC_FLUSH;
+    std::size_t done = 0;
+    piece.deflated.resize(static_cast<int>(deflateBound(&stream, piece.length) + 64));// + the sync flush's empty block
+    stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(piece.begin));
+    stream.avail_in = static_cast<uInt>(piece.length);
+    for (;;) {
+        stream.next_out = reinterpret_cast<Bytef *>(piece.deflated.data()) + done;
+        stream.avail_out = static_cast<uInt>(piece.deflated.size() - done);
+        const auto ret = deflate(&stream, flush);
+        done = piece.deflated.size() - stream.avail_out;
+        if (ret == Z_STREAM_ERROR) {
+            throw std::runtime_error("deflate failed");
+        }
+        // a sync flush is complete once deflate returns with output space left over
+        if (piece.last ? ret == Z_STREAM_END : stream.avail_out != 0) {
+            break;
+        }
+        piece.deflated.resize(piece.deflated.size() * 2);
+    }
+    piece.deflated.resize(static_cast<int>(done));
+}
+}// namespace
+
 void annotationWrite(AnnotationSnapshot & snapshot) {
     QElapsedTimer time;
     time.start();
@@ -325,66 +380,81 @@ void annotationWrite(AnnotationSnapshot & snapshot) {
     if (!archive_write.open(QuaZip::mdCreate)) {
         throw std::runtime_error(QObject::tr("opening %1 for writing failed").arg(filename).toStdString());
     }
-    struct zip_data {
-        std::size_t size;
-        uLong crc;
-        QByteArray compressed_data;
-        void deflate(const QByteArray & data) {
-            size = data.size();
-            crc = crc32(crc32(0L, Z_NULL, 0), reinterpret_cast<const Bytef *>(data.data()), data.size());
-            compressed_data = qCompress(data, Z_BEST_SPEED);
-            compressed_data.remove(0, 6);// remove 4 byte Qt header and 2 byte zlib header
-            compressed_data.remove(compressed_data.size() - 4, 4);// remove 4 byte zlib trailer
-        }
-    };
-    auto zipCreateFile = [](QuaZipFile & file_write, const QString & name, const int level = Z_BEST_SPEED, const uLong size = 0, const quint32 crc = 0){
-        auto fileinfo = QuaZipNewInfo(name);
-        //without permissions set, some archive utilities will not grant any on extract
-        fileinfo.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadGroup | QFileDevice::ReadOther);
-        fileinfo.uncompressedSize = size;
-        return file_write.open(QIODevice::WriteOnly, fileinfo, nullptr, crc, Z_DEFLATED, level, size != 0);
-    };
-    const auto writeEntry = [&](const QString & name, const char * data, const qint64 length, const QString & what, const uLong size = 0, const quint32 crc = 0){
-        QuaZipFile file_write(&archive_write);
-        if (!zipCreateFile(file_write, name, Z_BEST_SPEED, size, crc) || file_write.write(data, length) != length) {
-            throw std::runtime_error(QString("%1: saving %2 failed").arg(filename, what).toStdString());
-        }
-    };
-    for (auto it = std::cbegin(snapshot.extraFiles); it != std::cend(snapshot.extraFiles); ++it) {
-        writeEntry(it.key(), it.value().constData(), it.value().size(), QString("extra file %1").arg(it.key()));
-    }
-    writeEntry("annotation.xml", snapshot.xml.constData(), snapshot.xml.size(), "skeleton");
-    if (snapshot.mergelist) {
-        writeEntry("mergelist.txt", snapshot.mergelist->constData(), snapshot.mergelist->size(), "mergelist");
-    }
-    if (snapshot.job) {
-        writeEntry("microworker.txt", snapshot.job->constData(), snapshot.job->size(), "segmentation job");
-    }
-    QElapsedTimer meshTime;
-    meshTime.start();
-    std::vector<std::size_t> ids(snapshot.meshes.size());
-    std::vector<zip_data> compressed_meshes(snapshot.meshes.size());
-    std::iota(std::begin(ids), std::end(ids), 0);
+    std::vector<QByteArray> plys(snapshot.meshes.size());
     try {
-        QtConcurrent::blockingMap(ids, [&snapshot, &compressed_meshes](const auto id){
-            QBuffer buffer;
+        std::vector<std::size_t> ids(snapshot.meshes.size());
+        std::iota(std::begin(ids), std::end(ids), 0);
+        QtConcurrent::blockingMap(ids, [&snapshot, &plys](const auto id){
+            QBuffer buffer(&plys[id]);
             buffer.open(QIODevice::WriteOnly);
             auto & mesh = snapshot.meshes[id];
             Skeletonizer::writePly(buffer, mesh.treeID, mesh.withColors, mesh.binary, mesh.vertexComponents, mesh.colors, mesh.indices);
-            buffer.close();
-            compressed_meshes[id].deflate(buffer.data());
         });
     } catch (QException & e) {// any exception gets rethrown as Q(Unhandled)Exception but we only handle std::exception upwards
         throw std::runtime_error("couldn’t generate ply");
     }
-    for (const auto & id : ids) {
-        const auto & mesh = compressed_meshes[id];
-        const auto name = QString::number(snapshot.meshes[id].treeID) + ".ply";
-        writeEntry(name, mesh.compressed_data.constData(), mesh.compressed_data.size(), name, mesh.size, mesh.crc);
+    struct Entry {
+        QString name;
+        const char * data;
+        std::size_t size;
+        QString what;// for an error
+    };
+    std::vector<Entry> entries;// in the order they are written
+    for (auto it = std::cbegin(snapshot.extraFiles); it != std::cend(snapshot.extraFiles); ++it) {
+        entries.push_back({it.key(), it.value().constData(), static_cast<std::size_t>(it.value().size()), QString("extra file %1").arg(it.key())});
     }
-    qDebug() << "saving ply" << meshTime.nsecsElapsed() / 1e9;
+    entries.push_back({"annotation.xml", snapshot.xml.constData(), static_cast<std::size_t>(snapshot.xml.size()), "skeleton"});
+    if (snapshot.mergelist) {
+        entries.push_back({"mergelist.txt", snapshot.mergelist->constData(), static_cast<std::size_t>(snapshot.mergelist->size()), "mergelist"});
+    }
+    if (snapshot.job) {
+        entries.push_back({"microworker.txt", snapshot.job->constData(), static_cast<std::size_t>(snapshot.job->size()), "segmentation job"});
+    }
+    for (std::size_t i = 0; i < plys.size(); ++i) {
+        const auto name = QString::number(snapshot.meshes[i].treeID) + ".ply";
+        entries.push_back({name, plys[i].constData(), static_cast<std::size_t>(plys[i].size()), name});
+    }
     for (const auto & [name, cube] : snapshot.cubes) {
-        writeEntry(name, cube.data(), static_cast<qint64>(cube.size()), "snappy cube");
+        entries.push_back({name, cube.data(), cube.size(), "snappy cube"});
+    }
+    QElapsedTimer deflateTime;
+    deflateTime.start();
+    std::vector<DeflatePiece> pieces;// each entry's pieces in a row
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        for (std::size_t offset = 0;; offset += deflatePieceBytes) {
+            const auto length = std::min(deflatePieceBytes, entries[i].size - offset);
+            const bool last = offset + length == entries[i].size;
+            pieces.push_back({i, entries[i].data + offset, length, std::min(deflateWindowBytes, offset), last, {}});
+            if (last) {
+                break;
+            }
+        }
+    }
+    try {
+        QtConcurrent::blockingMap(pieces, deflatePiece);
+    } catch (QException & e) {
+        throw std::runtime_error((filename + ": deflating failed").toStdString());
+    }
+    qDebug() << "deflating" << pieces.size() << "pieces of" << entries.size() << "entries" << deflateTime.nsecsElapsed() / 1e9 << "s";
+    for (auto piece = std::cbegin(pieces); piece != std::cend(pieces);) {
+        const auto & entry = entries[piece->entry];
+        const auto first = piece;
+        uLong crc = piece->crc;
+        while (!(piece++)->last) {
+            crc = crc32_combine(crc, piece->crc, static_cast<z_off_t>(piece->length));
+        }
+        auto fileinfo = QuaZipNewInfo(entry.name);
+        //without permissions set, some archive utilities will not grant any on extract
+        fileinfo.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadGroup | QFileDevice::ReadOther);
+        fileinfo.uncompressedSize = entry.size;
+        QuaZipFile file_write(&archive_write);
+        bool ok = file_write.open(QIODevice::WriteOnly, fileinfo, nullptr, crc, Z_DEFLATED, Z_BEST_SPEED, true);
+        for (auto part = first; ok && part != piece; ++part) {
+            ok = file_write.write(part->deflated) == part->deflated.size();
+        }
+        if (!ok) {
+            throw std::runtime_error(QString("%1: saving %2 failed").arg(filename, entry.what).toStdString());
+        }
     }
     archive_write.close();
     if (archive_write.getZipError() != ZIP_OK) {
