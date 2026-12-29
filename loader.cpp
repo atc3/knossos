@@ -323,7 +323,7 @@ std::vector<CoordOfCube> Loader::Worker::DcoiFromPos(const Coordinate & cpos, co
 
 Loader::Worker::Worker() {
     qnam.setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);// default is manual redirect
-    qnam.setCache(new RevalidatingDiskCache{"loader"});// owned by qnam, so it moves to the loader thread with it
+    qnam.setCache(new RevalidatingDiskCache{RevalidatingDiskCache::Use::Blocks});// owned by qnam, so it moves to the loader thread with it
 }
 
 Loader::Worker::~Worker() {

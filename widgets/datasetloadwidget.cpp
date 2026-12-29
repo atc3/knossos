@@ -278,12 +278,14 @@ DatasetLoadWidget::DatasetLoadWidget(QWidget *parent) : DialogVisibilityNotify(D
     diskCacheSpin.setSingleStep(1024);
     diskCacheSpin.setAlignment(Qt::AlignLeft);
     diskCacheSpin.setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    const auto diskCacheHint = tr("<b>Disk space for blocks already downloaded, kept between sessions.</b><br/>"
+    const auto diskCacheHint = tr("<b>Disk space for downloads, kept between sessions.</b><br/>"
                                   "Opening a dataset again, or coming back to a place, asks the server only whether each "
                                   "block changed, and reads the unchanged ones from disk instead of downloading them. "
-                                  "A block that changed on the server is downloaded again, so nothing shown is out of date. "
-                                  "Public Google Cloud Storage datasets only; nothing that needs a password is kept. "
-                                  "Annotations opened from a URL take up to 1 GiB more. 0 turns this off and empties it.");
+                                  "A block that changed on the server is downloaded again, so nothing shown is out of date.<br/>"
+                                  "KNOSSOS never uses more than this, annotations opened from a URL included (up to a "
+                                  "quarter of it, at most 512 MiB). When it is full, what has gone unread the longest is "
+                                  "removed first. Public Google Cloud Storage datasets only; nothing that needs a password "
+                                  "is kept. 0 turns this off and empties it.");
     diskCacheSpin.setToolTip(diskCacheHint);
     diskCacheLabel.setToolTip(diskCacheHint);
     datasetSettingsLayout.addRow(&diskCacheSpin, &diskCacheLabel);
@@ -853,7 +855,7 @@ void DatasetLoadWidget::loadSettings() {
     state->M = settings.value(DATASET_SUPERCUBE_EDGE, 3).toInt();
     payloadSpin.setValue(settings.value(DATASET_PAYLOAD_MIB, 1024).toInt());
     Loader::Worker::payloadBudget = static_cast<std::size_t>(payloadSpin.value()) * 1024 * 1024;
-    diskCacheSpin.setValue(settings.value(DATASET_DISK_CACHE_MIB, 4096).toInt());
+    diskCacheSpin.setValue(settings.value(DATASET_DISK_CACHE_MIB, 2048).toInt());
     RevalidatingDiskCache::budgetMib = diskCacheSpin.value();
     segmentationOverlayCheckbox.setChecked(settings.value(DATASET_OVERLAY, false).toBool());
     state->viewer->resizeTexEdgeLength(cubeEdgeLen, state->M, Dataset::datasets.size());

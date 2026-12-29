@@ -1089,12 +1089,17 @@ void MainWindow::createMenus() {
             .arg(size(UndoStack::singleton().totalBytes()))
             .arg(UndoStack::singleton().undoEntries().size() + UndoStack::singleton().redoEntries().size())
             .arg(size(si.sliceBytes())).arg(si.sliceCount()).arg(size(si.cacheBytes()));
-        details += tr("<br/><br/><b>Downloaded blocks on disk:</b> %1 of %2, kept between sessions.<br/>"
-                      "%3 of the %4 blocks downloaded this session were unchanged on the server and read from disk "
-                      "instead (every one is checked with the server first). Not memory: shown because it is a cache "
-                      "too. Public Google Cloud Storage only; capped in the dataset dialog.<br/>%5")
-            .arg(size(static_cast<std::size_t>(loader.diskBytes))).arg(size(static_cast<std::size_t>(loader.diskCapacity)))
-            .arg(loader.fromDisk).arg(loader.downloads).arg(loader.diskFolder.toHtmlEscaped());
+        const auto * files = qobject_cast<QNetworkDiskCache *>(Network::singleton().manager.cache());// lives on this thread
+        details += tr("<br/><br/><b>Downloads kept on disk:</b> %1 of blocks and %2 of annotations and dataset files, "
+                      "of %3 in all, kept between sessions.<br/>"
+                      "%4 of the %5 blocks downloaded this session were unchanged on the server and read from disk "
+                      "instead (every one is checked with the server first). When it is full, what has gone unread "
+                      "the longest is removed first. Not memory: shown because it is a cache too. Public Google Cloud "
+                      "Storage only; set in the dataset dialog.<br/>%6")
+            .arg(size(static_cast<std::size_t>(loader.diskBytes)))
+            .arg(size(static_cast<std::size_t>(files != nullptr ? files->cacheSize() : 0)))
+            .arg(size(static_cast<std::size_t>(RevalidatingDiskCache::budgetMib.load()) * 1024 * 1024))
+            .arg(loader.fromDisk).arg(loader.downloads).arg(QDir::cleanPath(loader.diskFolder + "/..").toHtmlEscaped());
         if (const auto escaped = segcode::escapedIds(); escaped != 0) {
             details += tr("<br/><br/><b>Segmentation ids of 0xF0000000 and up:</b> %1, in a table of %2.<br/>"
                           "A segmentation voxel holds 32 bits in memory, and larger ids are numbered in "

@@ -53,20 +53,33 @@ template <typename T> struct WidgetDisabler {
  * Only public Google Cloud Storage objects are kept: no user name or password in the URL, and no
  * query, which is where signed URLs and CDN tokens go. Anything that needs credentials (an
  * Ariadne dataset, say) never reaches the disk. One per QNetworkAccessManager, used on its
- * thread, each in its own folder. */
+ * thread, each in its own folder.
+ *
+ * Both together stay within one budget (budgetMib). When it is full, what has gone unread the
+ * longest goes first, not what was downloaded first. */
 class RevalidatingDiskCache : public QNetworkDiskCache {
   public:
-    // MiB budget for downloaded blocks, from the dataset dialog; 0 keeps nothing and empties the cache
+    // MiB for both caches together, from the dataset dialog; 0 keeps nothing and empties them
     static std::atomic<qint64> budgetMib;
-    // folder name under the cache location; at most capMib of the budget
-    RevalidatingDiskCache(const QString& name, qint64 capMib = -1);
+    enum class Use { Blocks, Files }; // the loader's blocks; annotations and dataset files opened from a URL
+    explicit RevalidatingDiskCache(Use use);
+    static qint64 shareMib(Use use); // of budgetMib
     static bool keeps(const QUrl& url);
+    // QNetworkDiskCache's file for url under cacheDirectory, named as Qt 5.15 names it (data8/)
+    static QString fileFor(const QString& cacheDirectory, const QUrl& url);
     QNetworkCacheMetaData metaData(const QUrl& url) override;
+    QIODevice* data(const QUrl& url) override;
     QIODevice* prepare(const QNetworkCacheMetaData& metaData) override;
     void updateMetaData(const QNetworkCacheMetaData& metaData) override;
+    void insert(QIODevice* device) override;
+
+  protected:
+    qint64 expire() override;
 
   private:
-    qint64 capMib;
+    Use use;
+    qint64 knownBytes{-1}; // what expire() last counted, plus what was inserted since; -1 until counted
+    qint64 inserting{0};   // the size of the file insert() is storing, which is not on disk yet
     void applyBudget();
 };
 
