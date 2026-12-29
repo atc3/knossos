@@ -47,6 +47,8 @@
 #include <QSettings>
 
 #include <algorithm>
+#include <iterator>
+#include <limits>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -189,6 +191,7 @@ void ObjectInventoryModel::rebuild(const bool keepOrder) {
     droppedAfter.clear();// the filter is applied to every record below
     // the order the rows had, by id: record indexes can shift in a rebuild
     std::unordered_map<std::uint64_t, std::size_t> placeOf;
+    const auto placeCount = rows.size();
     if (keepOrder && !natural()) {
         placeOf.reserve(rows.size() * 2);
         for (std::size_t k = 0; k < rows.size(); ++k) {
@@ -215,13 +218,36 @@ void ObjectInventoryModel::rebuild(const bool keepOrder) {
         sortRows();
         staleUnderOrder = false;
     } else {
-        std::vector<std::uint32_t> kept, added;
+        /* Each row back into the place it had, looked up once. A sort that looked up both rows
+         * at every comparison took 2 s for a million rows, at each undo that took a row away. */
+        constexpr auto none = std::numeric_limits<std::uint32_t>::max();
+        std::vector<std::uint32_t> slot(placeCount, none), added;
+        bool shared = false;// two records of one id, which should not happen; sorted then
         for (const auto i : rows) {
-            (placeOf.count(records[i].id) != 0 ? kept : added).push_back(i);
+            const auto it = placeOf.find(records[i].id);
+            if (it == std::end(placeOf)) {
+                added.push_back(i);
+            } else {
+                shared |= slot[it->second] != none;
+                slot[it->second] = i;
+            }
         }
-        std::stable_sort(std::begin(kept), std::end(kept), [&](const std::uint32_t a, const std::uint32_t b){
-            return placeOf.at(records[a].id) < placeOf.at(records[b].id);
-        });
+        std::vector<std::uint32_t> kept;
+        kept.reserve(rows.size());
+        if (shared) {
+            std::vector<std::pair<std::size_t, std::uint32_t>> placed;
+            for (const auto i : rows) {
+                if (const auto it = placeOf.find(records[i].id); it != std::end(placeOf)) {
+                    placed.emplace_back(it->second, i);
+                }
+            }
+            std::stable_sort(std::begin(placed), std::end(placed), [](const auto & a, const auto & b){ return a.first < b.first; });
+            for (const auto & p : placed) {
+                kept.push_back(p.second);
+            }
+        } else {
+            std::copy_if(std::begin(slot), std::end(slot), std::back_inserter(kept), [](const std::uint32_t i){ return i != none; });
+        }
         kept.insert(std::end(kept), std::begin(added), std::end(added));
         rows = std::move(kept);
         if (!added.empty()) {
