@@ -19,6 +19,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QStandardPaths>
+#include <QTimeZone>
 #include <QUrl>
 #include <QVariant>
 #include <QtCore/qglobal.h>
@@ -46,7 +47,7 @@ QByteArray cachedHeader(const QNetworkCacheMetaData& metaData, const QByteArray&
 /* Past its expiry, so Qt asks the server before every use. That also makes it safe to keep a
  * "no-cache" reply, which only forbids using it unasked: GCS sends that for annotations. */
 QNetworkCacheMetaData stale(QNetworkCacheMetaData metaData) {
-    metaData.setExpirationDate(QDateTime::fromSecsSinceEpoch(0, Qt::UTC));
+    metaData.setExpirationDate(QDateTime::fromSecsSinceEpoch(0, QTimeZone::utc()));
     metaData.setSaveToDisk(true);
     return metaData;
 }
