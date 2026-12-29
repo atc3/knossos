@@ -30,6 +30,7 @@
 #include "segmentation/undostack.h"
 #include "stateInfo.h"
 #include "viewer.h"
+#include "widgets/regexfilter.h"
 
 #include <QApplication>
 #include <QEvent>
@@ -43,17 +44,20 @@
 
 #include <chrono>
 
-CategoryDelegate::CategoryDelegate(CategoryModel & categoryModel) {
-    box.setModel(&categoryModel);
-    box.setEditable(true);//support custom categories
-    //we don’t wanna insert values here, they get added in Segmentation::changeCategory
-    //ENTER after typing a non-existent value doesn’t work otherwise
-    box.setInsertPolicy(QComboBox::NoInsert);
-}
+CategoryDelegate::CategoryDelegate(CategoryModel & categoryModel) : categoryModel{categoryModel} {}
 
 QWidget * CategoryDelegate::createEditor(QWidget * parent, const QStyleOptionViewItem &, const QModelIndex &) const {
-    box.setParent(parent);//parent is needed for proper placement
-    return &box;
+    /* A new box for every edit, which Qt deletes when the edit ends. One box used to serve every
+     * edit, kept alive by swallowing the deferred delete Qt posts for it. Since Qt 6.7 deleteLater()
+     * posts that only once per object, so from the second edit on the box stayed in the table, which
+     * freed it at quit: a crash, since the box was a member, not its own allocation. */
+    auto * box = new QComboBox(parent);
+    box->setModel(&categoryModel);// not owned by the box
+    box->setEditable(true);//support custom categories
+    //we don’t wanna insert values here, they get added in Segmentation::changeCategory
+    //ENTER after typing a non-existent value doesn’t work otherwise
+    box->setInsertPolicy(QComboBox::NoInsert);
+    return box;
 }
 
 int TouchedObjectModel::rowCount(const QModelIndex &) const {
@@ -647,7 +651,7 @@ void SegmentationView::updateSelection() {
 void SegmentationView::filter() {
     objectProxyModelCategory.setFilterFixedString(categoryFilter.currentText());
     if (regExCheckbox.isChecked()) {
-        objectProxyModelComment.setFilterRegularExpression(commentFilter.text());
+        objectProxyModelComment.setFilterRegularExpression(unicodeFilter(commentFilter.text(), objectProxyModelComment.filterCaseSensitivity()));
     } else {
         objectProxyModelComment.setFilterFixedString(commentFilter.text());
     }

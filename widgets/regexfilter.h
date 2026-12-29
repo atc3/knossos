@@ -22,18 +22,15 @@
 
 #pragma once
 
-#include <QEvent>
+#include <QRegularExpression>
+#include <QString>
 
-template<typename T>
-class PreventDeferredDelete : public T {
-    virtual bool event(QEvent * event) override final {
-        //disable implicit deletion
-        if (event->type() == QEvent::DeferredDelete) {
-            this->setParent(nullptr);
-            event->accept();
-            return true;
-        } else {
-            return T::event(event);
-        }
+/* A table's regex filter. \w, \b and \d match all of Unicode, as they did with QRegExp before
+ * Qt 6; without UseUnicodePropertiesOption they match ASCII only, so \bkörper\b found nothing. */
+inline QRegularExpression unicodeFilter(const QString & pattern, const Qt::CaseSensitivity caseSensitivity) {
+    QRegularExpression::PatternOptions options{QRegularExpression::UseUnicodePropertiesOption};
+    if (caseSensitivity == Qt::CaseInsensitive) {
+        options |= QRegularExpression::CaseInsensitiveOption;
     }
-};
+    return QRegularExpression{pattern, options};
+}

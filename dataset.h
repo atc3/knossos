@@ -115,6 +115,7 @@ struct Dataset {
     Dataset createCorrespondingOverlayLayer();
 
     QNetworkRequest apiSwitch(const CoordOfCube cubeCoord) const;
+    QNetworkRequest apiRequest(const CoordOfCube cubeCoord) const;
     QUrl knossosCubeUrl(const CoordOfCube cubeCoord) const;
     QUrl openConnectomeCubeUrl(CoordOfCube coord) const;
 
@@ -203,3 +204,6 @@ struct Dataset {
         }
     }
 };
+
+// a request for a block: no limit on how far Qt 6 may inflate a compressed transfer of it
+QNetworkRequest blockRequest(QNetworkRequest request);

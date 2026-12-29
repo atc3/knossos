@@ -1476,7 +1476,7 @@ SkelwsReport runSkeletonWatershed(const SkelwsRequest & request, QWidget * const
         for (auto * t : offObject) {
             ++tally.offObject;
             setStatus(*t, {{skelwsprop::Status, skelwsprop::OffObject}, {skelwsprop::Run, run},
-                           {skelwsprop::Note, t->unreadable == t->pos.size() ? QObject::tr("its nodes could not be read") : QString{}}}, statusSide.get());
+                           {skelwsprop::Note, t->unreadable == t->pos.size() ? QVariant{QObject::tr("its nodes could not be read")} : QVariant{}}}, statusSide.get());
         }
         for (const auto & g : groups) {
             const bool allDone = std::all_of(std::begin(g.trees), std::end(g.trees), [](const TreeRec * t){ return t->doneUnchanged(); });

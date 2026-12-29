@@ -1539,7 +1539,9 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                 const auto path = QFileInfo{*Annotation::singleton().embeddedDataset}.dir().path() + request.url().toLocalFile();
                 const bool exists = Annotation::singleton().extraFiles.contains(path);
                 if (exists) {
-                    dynamic_cast<QBuffer &>(io).setBuffer(&Annotation::singleton().extraFiles[path]);
+                    /* a copy (shared, so cheap): Qt 6's QHash moves its values when it grows or erases,
+                     * and saving changes extraFiles while this block may still wait to be decompressed */
+                    dynamic_cast<QBuffer &>(io).setData(Annotation::singleton().extraFiles.value(path));
                     io.open(QIODevice::ReadOnly | QIODevice::Unbuffered);
                 }
                 processDownload(io, exists);

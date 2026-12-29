@@ -23,7 +23,6 @@
 #pragma once
 
 #include "segmentation/segmentation.h"
-#include "widgets/PreventDeferredDelete.h"
 #include "widgets/UserOrientableSplitter.h"
 #include "widgets/flowlayout.h"
 
@@ -57,7 +56,7 @@ public:
 };
 
 class CategoryDelegate : public QStyledItemDelegate {
-    mutable PreventDeferredDelete<QComboBox> box;
+    class CategoryModel & categoryModel;
 public:
     CategoryDelegate(class CategoryModel & categoryModel);
     virtual QWidget * createEditor(QWidget * parent, const QStyleOptionViewItem & option, const QModelIndex & index) const override;

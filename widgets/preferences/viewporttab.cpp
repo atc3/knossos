@@ -65,7 +65,12 @@ ViewportTab::ViewportTab(QWidget *parent) : QWidget(parent) {
     mainLayout.addWidget(&viewport3DBox);
     setLayout(&mainLayout);
 
-    QObject::connect(&showScalebarCheckBox, &QCheckBox::toggled, [] (const bool checked) { state->viewerState->showScalebar = checked; });
+    // three states: off, black (partially checked), white (checked); toggled() would miss black → white
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+    QObject::connect(&showScalebarCheckBox, &QCheckBox::checkStateChanged, [] (const Qt::CheckState checkState) { state->viewerState->showScalebar = checkState; });
+#else
+    QObject::connect(&showScalebarCheckBox, &QCheckBox::stateChanged, [] (const int checkState) { state->viewerState->showScalebar = checkState; });
+#endif
     QObject::connect(&showVPDecorationCheckBox, &QCheckBox::clicked, this, [] (const bool checked) {
         state->viewerState->showVpDecorations = checked;
         state->viewer->mainWindow.forEachVPDo([&checked](ViewportBase & vp) { vp.showHideButtons(checked); });

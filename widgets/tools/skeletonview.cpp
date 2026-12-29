@@ -37,6 +37,7 @@
 #include "stateInfo.h"
 #include "skeleton/swc.h"
 #include "viewer.h"// Viewer::suspend
+#include "widgets/regexfilter.h"
 
 #include <QApplication>
 #include <QDialogButtonBox>
@@ -784,7 +785,7 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
 
     static auto filter = [](auto & regex, auto & model, const QString & filterText) {
         if (regex.isChecked()) {
-            model.setFilterRegularExpression(filterText);
+            model.setFilterRegularExpression(unicodeFilter(filterText, model.filterCaseSensitivity()));
         } else {
             model.setFilterFixedString(filterText);
         }
