@@ -50,6 +50,12 @@ file(GLOB uis widgets/*.ui)
 file(GLOB_RECURSE sources2 ./annotation/*.cpp ./mesh/*.cpp ./scriptengine/*.cpp ./segmentation/*.cpp ./slicer/*.cpp ./skeleton/*.cpp ./tinyply/*.cpp ./widgets/*.cpp)
 file(GLOB_RECURSE headers2 ./annotation/*.h ./mesh/*.h ./scriptengine/*.h ./segmentation/*.h ./slicer/*.h ./skeleton/*.h ./tinyply/*.h ./widgets/*.h)
 
+option(KNOSSOS_PYTHON "The Python console, plugins, and running the scripts in a .k.zip; needs PythonQt" ON)
+if(NOT KNOSSOS_PYTHON)
+    list(FILTER sources2 EXCLUDE REGEX "/scriptengine/|/widgets/python")
+    list(FILTER headers2 EXCLUDE REGEX "/scriptengine/|/widgets/python")
+endif()
+
 set(SRC_LIST ${sources} ${sources2} ${headers} ${headers2} ${uis})
 
 set(cheatsheet_dir ${CMAKE_CURRENT_BINARY_DIR}/cheatsheet)
@@ -87,11 +93,13 @@ if(NOT BUILD_SHARED_LIBS AND NOT ${QtCoreLibraryType} MATCHES STATIC_LIBRARY)
     message(FATAL_ERROR "BUILD_SHARED_LIBS has been set to FALSE, but the Qt version found is not static")
 endif()
 
-find_package(Python COMPONENTS Development.Embed)
-set(pythonqt Qt5Python3${Python_VERSION_MINOR} CACHE STRING "PythonQt flavour to search for")
 find_package(Boost 1.50 REQUIRED CONFIG) # 1.50 added hash_value of std::tuple for Coordinate hash specialization
 find_package(OpenGL REQUIRED COMPONENTS OpenGL) # GLU
-find_package(${pythonqt} REQUIRED CONFIG)
+if(KNOSSOS_PYTHON)
+    find_package(Python COMPONENTS Development.Embed)
+    set(pythonqt Qt5Python3${Python_VERSION_MINOR} CACHE STRING "PythonQt flavour to search for")
+    find_package(${pythonqt} REQUIRED CONFIG)
+endif()
 find_package(Snappy REQUIRED MODULE)
 find_package(Qt5Keychain REQUIRED)
 find_package(QuaZip 0.6.2 REQUIRED MODULE)
@@ -191,13 +199,19 @@ if(APPLE)
 endif()
 add_dependencies(${PROJECT_NAME} buildinfo)#main target needs buildinfo
 
+if(KNOSSOS_PYTHON)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE KNOSSOS_PYTHON)
+endif()
 option(PythonQt_QtAll "Include the PythonQt QtAll extension which wraps all Qt libraries" ON)
-if(PythonQt_QtAll)
+if(KNOSSOS_PYTHON AND PythonQt_QtAll)
     find_package(${pythonqt}_QtAll REQUIRED CONFIG)
     target_compile_definitions(${PROJECT_NAME} PRIVATE "QtAll")
     target_link_libraries(${PROJECT_NAME} ${pythonqt}_QtAll)
     # remove the DSServicePlugin as it will depend on multimedia libraries (i.e. evc.dll) only available in non-N editions of Windows
     set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY QT_NO_PLUGINS Qt::DSServicePlugin)
+endif()
+if(KNOSSOS_PYTHON)
+    target_link_libraries(${PROJECT_NAME} ${pythonqt}) # after QtAll, which needs it: static libraries link in order
 endif()
 
 target_link_libraries(${PROJECT_NAME}
@@ -208,7 +222,6 @@ target_link_libraries(${PROJECT_NAME}
     Qt::Gui
     Qt::Network
     Qt::Widgets
-    ${pythonqt}
     qt5keychain
     QuaZip::QuaZip
     Snappy::Snappy

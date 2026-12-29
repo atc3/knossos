@@ -118,5 +118,8 @@ Crashes and freezes fixed include: dangling pointers into caches that evict unde
 ### Building on macOS
 Local builds are signed automatically if a signing certificate exists, so macOS keeps folder permissions across rebuilds. Create one once with `ci/macos_make_signing_cert.sh`; without it the build is unchanged.
 
+### Building without Python
+Configure with `-DKNOSSOS_PYTHON=OFF` to build without Python and PythonQt. That leaves out the Python console, the Plugin Manager, the Scripting menu and the events plugins listen to. A `.k.zip`'s scripts are then never run: they stay in the annotation and are saved with it, and the status bar says why they did not run. The default is ON.
+
 ### Tests
 Standalone tests for the numerical and geometric code — distance transforms, interpolation slicing and block planning, hole filling, morphology, the inventory, the precomputed format, the skeleton watershed — are in `tests/`; see `tests/README.md` for how to build and run them.

@@ -134,6 +134,18 @@ jobs:
           if grep -q "Traceback" smoke.log; then echo "::error::Python raised during the smoke test"; exit 1; fi
           grep -q "testing from PythonQt.QtGui import QPushButton" smoke.log || { echo "::error::the smoke test never reached its Python imports"; exit 1; }
 
+      - name: Build without Python (KNOSSOS_PYTHON=OFF)
+        run: |
+          cmake -G Ninja -S . -B build-nopy -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DKNOSSOS_PYTHON=OFF \
+                -DCMAKE_CXX_FLAGS=-Wno-deprecated-declarations -DCMAKE_PREFIX_PATH="$HOME/knossos-deps"
+          cmake --build build-nopy -- -k 0 2>&1 | tee build-nopy.log
+
+      - name: Smoke test without Python (knossos exit)
+        run: |
+          deps="$HOME/knossos-deps/lib"
+          LD_LIBRARY_PATH="$deps" HOME="$RUNNER_TEMP/home" QT_QPA_PLATFORM=offscreen \
+              timeout 120 build-nopy/knossos exit 2>&1 | tee smoke-nopy.log
+
       - name: Upload logs
         if: failure()
         uses: actions/upload-artifact@v7
@@ -142,6 +154,8 @@ jobs:
           path: |
             build.log
             smoke.log
+            build-nopy.log
+            smoke-nopy.log
           if-no-files-found: ignore
 
   build:

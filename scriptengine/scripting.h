@@ -89,7 +89,6 @@ signals:
 };
 
 const QString PLUGIN_MGR_NAME = "pluginMgr";
-const QString PLUGIN_SETTINGS_PREFIX = "Plugin_";
 const QString PLUGIN_NAMES_VAL_NAME = "PluginNames";
 
 const QString PLUGINS_DIRECTORY = "knossos_plugins";

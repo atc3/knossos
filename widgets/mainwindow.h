@@ -24,7 +24,6 @@
 
 #include "annotation/annotation.h"
 #include "cheatsheet.h"
-#include "scriptengine/proxies/skeletonproxy.h"
 #include "viewports/viewportarb.h"
 #include "viewports/viewportbase.h"
 #include "viewports/viewportortho.h"
@@ -202,7 +201,9 @@ class MainWindow : public QMainWindow {
     QMenu fileMenu{"&File"};
     QMenu actionMenu{"&Action"};
     QMenu categoriesMenu{"Cla&ss Shortcuts"};
+#ifdef KNOSSOS_PYTHON
     QMenu *scriptingMenu{nullptr};
+#endif
     QString openFileDirectory;
     QString saveFileDirectory;
     QList<QString> skeletonFileHistory;
@@ -286,7 +287,6 @@ public:
     // contains all widgets
     WidgetContainer widgetContainer;
 
-    SkeletonProxy *skeletonProxy;
 
     void createViewports();
     // for save, load and clear settings
@@ -324,7 +324,9 @@ signals:
     void datasetDropped(const QUrl &);
     void overlayOpacityChanged();
 public slots:
+#ifdef KNOSSOS_PYTHON
     void refreshScriptingMenu();
+#endif
     void setProofReadingUI(const bool on);
     void setJobModeUI(bool enabled);
     void updateLoaderProgress(int refCount);
@@ -382,10 +384,12 @@ public slots:
     // from the event handler
     void newTreeSlot();
     void pushBranchNodeSlot();
+#ifdef KNOSSOS_PYTHON
     void pythonPropertiesSlot();
     void pythonFileSlot();
     void pythonInterpreterSlot();
     void pythonPluginMgrSlot();
+#endif
     // dataset load widget
     void updateCompressionRatioDisplay();
 };

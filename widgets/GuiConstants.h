@@ -203,6 +203,7 @@ const QString SEGMENT_STATE = "segment_state";
 
 // Python Terminal Widget
 const QString PYTHON_TERMINAL_WIDGET = "python_terminal_widget";
+const QString PLUGIN_SETTINGS_PREFIX = "Plugin_";// a Python plugin's settings group
 
 // Python Property Widget
 const QString PYTHON_PLUGIN_PATH = "plugin_path";

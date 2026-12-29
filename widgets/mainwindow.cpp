@@ -30,7 +30,9 @@
 #include "loader.h"
 #include "mainwindow.h"
 #include "network.h"
+#ifdef KNOSSOS_PYTHON
 #include "scriptengine/scripting.h"
+#endif
 #include "segmentation/cubeloader.h"
 #include "segmentation/floodfill.h"
 #include "segmentation/objectinventory.h"
@@ -486,8 +488,10 @@ void MainWindow::createToolbars() {
     createToolToggleButton(widgetContainer.historyWidget, ":/resources/icons/history.png", "History");
     createToolToggleButton(widgetContainer.zoomWidget, ":/resources/icons/zoom.png", "Zoom");
     createToolToggleButton(widgetContainer.snapshotWidget, ":/resources/icons/snapshot.png", "Snapshot");
+#ifdef KNOSSOS_PYTHON
     defaultToolbar.addSeparator();
     createToolToggleButton(widgetContainer.pythonInterpreterWidget, ":/resources/icons/python.png", "Python Interpreter");
+#endif
 
     defaultToolbar.addSeparator();
 
@@ -1425,7 +1429,9 @@ void MainWindow::createMenus() {
     windowMenu->addAction(QIcon(":/resources/icons/menubar/zoom.png"), tr("Zoom"), &widgetContainer.zoomWidget, &ZoomWidget::show);
     windowMenu->addAction(QIcon(":/resources/icons/menubar/snapshot.png"), tr("Take a Snapshot"), &widgetContainer.snapshotWidget, &SnapshotWidget::show);
 
+#ifdef KNOSSOS_PYTHON
     scriptingMenu = menuBar()->addMenu("&Scripting");
+#endif
 
     auto & helpMenu = *menuBar()->addMenu("&Help");
 
@@ -1460,7 +1466,9 @@ void MainWindow::closeEvent(QCloseEvent *event) {
              return;//we changed our mind – we dont want to quit anymore
          }
     }
+#ifdef KNOSSOS_PYTHON
     EmitOnCtorDtor eocd(&SignalRelay::Signal_MainWindow_closeEvent, state->signalRelay, event);
+#endif
     state->quitSignal = true;
     QApplication::processEvents();//ensure everything’s done
     Loader::Controller::singleton().suspendLoader();
@@ -1475,12 +1483,20 @@ void MainWindow::closeEvent(QCloseEvent *event) {
  * file could run anything on the computer of whoever opened it. So show what would run and ask.
  * A load that a script asks for (silent) has nobody to ask, so it runs none. */
 static void runEmbeddedScripts(const std::vector<EmbeddedScript> & scripts, const QStringList & files, const bool silent, QStatusBar & statusBar) {
-    if (scripts.empty() || state->scripting == nullptr) {
+    if (scripts.empty()) {
         return;
     }
     QStringList names;
     for (const auto & script : scripts) {
         names << script.name;
+    }
+#ifndef KNOSSOS_PYTHON
+    (void)silent;
+    qWarning() << "not running the Python scripts" << names.join(", ") << "in" << files.join(", ") << "– this KNOSSOS is built without Python";
+    statusBar.showMessage(QObject::tr("Not run, as this KNOSSOS has no Python: %1. Kept in the annotation.").arg(names.join(", ")), 10000);
+#else
+    if (state->scripting == nullptr) {
+        return;
     }
     if (silent) {
         qWarning() << "not running the Python scripts" << names.join(", ") << "in" << files.join(", ") << "– open the file from the File menu to be asked";
@@ -1530,6 +1546,7 @@ static void runEmbeddedScripts(const std::vector<EmbeddedScript> & scripts, cons
             qWarning() << "running" << script.name << "failed:" << error.what();
         }
     }
+#endif
 }
 
 //file menu functionality
@@ -2368,8 +2385,10 @@ void MainWindow::saveSettings() {
     widgetContainer.datasetLoadWidget.saveSettings();
     widgetContainer.layerDialogWidget.saveSettings();
     widgetContainer.preferencesWidget.saveSettings();
+#ifdef KNOSSOS_PYTHON
     widgetContainer.pythonInterpreterWidget.saveSettings();
     widgetContainer.pythonPropertyWidget.saveSettings();
+#endif
     widgetContainer.snapshotWidget.saveSettings();
     ViewportLayouts::singleton().saveSettings();
     settings.setValue(SEGMENTATION_BRUSH_RADIUS, Segmentation::singleton().brush.getRadius());
@@ -2424,9 +2443,11 @@ void MainWindow::loadSettings() {
     widgetContainer.layerDialogWidget.loadSettings();
     widgetContainer.preferencesWidget.loadSettings();
     widgetContainer.morphologyWidget.loadSettings();
+#ifdef KNOSSOS_PYTHON
     widgetContainer.pythonInterpreterWidget.loadSettings();
     widgetContainer.pythonPropertyWidget.loadSettings();
     refreshScriptingMenu();
+#endif
     widgetContainer.snapshotWidget.loadSettings();
     widgetContainer.zoomWidget.loadSettings();
 
@@ -2799,6 +2820,7 @@ void MainWindow::resizeToFitViewports(int width, int height) {
     }
 }
 
+#ifdef KNOSSOS_PYTHON
 void MainWindow::pythonPropertiesSlot() {
     widgetContainer.pythonPropertyWidget.show();
 }
@@ -2901,6 +2923,7 @@ void MainWindow::pythonPluginMgrSlot() {
     }
     state->scripting->openPlugin(PLUGIN_MGR_NAME, false);
 }
+#endif
 
 void MainWindow::updateCompressionRatioDisplay() {
     compressionToggleAction->setText(tr("Toggle dataset compression: %1 ").arg(Dataset::current().compressionString()));

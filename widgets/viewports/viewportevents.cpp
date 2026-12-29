@@ -29,7 +29,9 @@
 
 #include "functions.h"
 #include "gui_wrapper.h"
+#ifdef KNOSSOS_PYTHON
 #include "scriptengine/scripting.h"
+#endif
 #include "segmentation/cubeloader.h"
 #include "segmentation/segmentation.h"
 #include "segmentation/segmentationsplit.h"
@@ -328,8 +330,10 @@ void segmentation_flood_fill(const Coordinate & coord, ViewportOrtho & vp, const
 void ViewportOrtho::handleMouseHover(const QMouseEvent *event) {
     auto coord = getCoordinateFromOrthogonalClick(event->pos(), *this);
     emit cursorPositionChanged(coord, viewportType);
-    auto subObjectId = readVoxel(coord);
+#ifdef KNOSSOS_PYTHON
+    auto subObjectId = readVoxel(coord);// for plugins only
     EmitOnCtorDtor eocd(&SignalRelay::Signal_EventModel_handleMouseHover, state->signalRelay, coord, subObjectId, viewportType, event);
+#endif
     update();// brush
     ViewportBase::handleMouseHover(event);
 }
@@ -822,7 +826,9 @@ void ViewportOrtho::handleMouseReleaseRight(const QMouseEvent *event) {
 void ViewportOrtho::handleMouseReleaseMiddle(const QMouseEvent *event) {
     Coordinate clickedCoordinate = getCoordinateFromOrthogonalClick(event->pos(), *this);
     if (!Annotation::singleton().outsideMovementArea(clickedCoordinate)) {
+#ifdef KNOSSOS_PYTHON
         EmitOnCtorDtor eocd(&SignalRelay::Signal_EventModel_handleMouseReleaseMiddle, state->signalRelay, clickedCoordinate, viewportType, event);
+#endif
         const auto & mode = Annotation::singleton().annotationMode;
         if (mode.testFlag(AnnotationMode::Mode_Paint)) {
             // Shift picks the 3D fill; plain middle click is the 2D one
