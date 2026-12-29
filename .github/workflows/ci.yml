@@ -73,9 +73,11 @@ jobs:
       - name: Install dependencies
         # Ubuntu's Qt 6.4, the oldest Qt 6 KNOSSOS supports (CMakeLists.txt), Boost and snappy.
         # QtKeychain and QuaZip are built below; libsecret, zlib and bzip2 are for them.
+        # Xvfb and Mesa give the smoke test a display with OpenGL.
         run: |
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends ninja-build pkg-config \
+              xvfb xauth libgl1-mesa-dri libglx-mesa0 \
               qt6-base-dev libqt6opengl6-dev libgl-dev libglu1-mesa-dev \
               libboost-dev libsnappy-dev libsecret-1-dev zlib1g-dev libbz2-dev \
               libxcb1-dev libxxf86vm-dev  # CMakeLists.txt links xcb and Xxf86vm on Ubuntu
@@ -121,11 +123,14 @@ jobs:
       - name: Smoke test (knossos exit)
         # As on macOS below: start, quit after 5 s, and fail on a non-zero exit. The app's rpath
         # is only $ORIGIN, so it is told where QtKeychain and QuaZip are.
+        # On Xvfb, not offscreen: with no OpenGL, Qt 6.4 crashes compositing a window that holds a
+        # QOpenGLWidget (in QPlatformBackingStore::rhiFlush). Mesa's software renderer gives the
+        # viewports a real OpenGL context, so this also runs their GL code.
         run: |
           mkdir -p "$RUNNER_TEMP/home"
           deps="$HOME/knossos-deps/lib"  # before HOME changes below
-          LD_LIBRARY_PATH="$deps" HOME="$RUNNER_TEMP/home" QT_QPA_PLATFORM=offscreen \
-              timeout 120 build/knossos exit 2>&1 | tee smoke.log
+          LD_LIBRARY_PATH="$deps" HOME="$RUNNER_TEMP/home" QT_QPA_PLATFORM=xcb \
+              timeout 120 xvfb-run -a -s "-screen 0 1920x1080x24" build/knossos exit 2>&1 | tee smoke.log
 
       - name: Upload logs
         if: failure()
