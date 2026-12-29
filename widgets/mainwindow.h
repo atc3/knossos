@@ -317,7 +317,7 @@ public:
     void setSynapseState(const SynapseState newState);
     void toggleSynapseState();
 
-    void loadCustomPreferences(const QString & fileName);
+    void loadCustomPreferences(const QString & fileName, bool fromAnnotation = false);// from an annotation: not the Python settings
 
 signals:
     void aboutToSave();

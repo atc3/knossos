@@ -137,9 +137,10 @@ void loadDatasetFromAnnotation(QIODevice & file, bool needOverlay, bool merge = 
     file.close();
 }
 
-void annotationFileLoad(const QString & filename, bool mergeSkeleton, const QString & treeCmtOnMultiLoad) {
+std::vector<EmbeddedScript> annotationFileLoad(const QString & filename, bool mergeSkeleton, const QString & treeCmtOnMultiLoad) {
     QElapsedTimer time;
     time.start();
+    std::vector<EmbeddedScript> scripts;
     QSet<QString> nonExtraFiles;
     QRegularExpression cubeRegEx(R"regex(.*mag(?P<mag>[0-9]+)x(?P<x>[0-9]+)y(?P<y>[0-9]+)z(?P<z>[0-9]+)(\.seg\.sz|\.segmentation\.snappy))regex");
     QFile f(filename);
@@ -174,7 +175,7 @@ void annotationFileLoad(const QString & filename, bool mergeSkeleton, const QStr
                 if (file.open(QIODevice::ReadOnly | QIODevice::Text) && tempFile.open()) {
                     tempFile.write(Annotation::singleton().extraFiles[archive.getCurrentFileName()] = file.readAll());
                     tempFile.close();// QSettings wants to reopen it
-                    state->mainWindow->loadCustomPreferences(tempFile.fileName());
+                    state->mainWindow->loadCustomPreferences(tempFile.fileName(), true);
                 } else {
                     throw std::runtime_error("couldn’t store custom settings.ini from annotation file to a temporary file");
                 }
@@ -253,11 +254,11 @@ void annotationFileLoad(const QString & filename, bool mergeSkeleton, const QStr
         for (auto valid = archive.goToFirstFile(); valid; valid = archive.goToNextFile()) {
             if (!nonExtraFiles.contains(archive.getCurrentFileName())) {
                 QuaZipFile file(&archive);
-                if (archive.getCurrentFileName().endsWith(".py") && state->scripting != nullptr) {
-                    state->scripting->runFile(file, archive.getCurrentFileName(), true);
-                }
                 file.open(QIODevice::ReadOnly);
-                Annotation::singleton().extraFiles[archive.getCurrentFileName()] = file.readAll();
+                const auto & bytes = Annotation::singleton().extraFiles[archive.getCurrentFileName()] = file.readAll();
+                if (archive.getCurrentFileName().endsWith(".py")) {// kept either way, so that it is saved again
+                    scripts.push_back({archive.getCurrentFileName(), bytes});
+                }
             }
         }
     } else {
@@ -267,6 +268,7 @@ void annotationFileLoad(const QString & filename, bool mergeSkeleton, const QStr
         state->viewer->updateDatasetMag();// restart loader after all extra files are available
     }
     qDebug() << "annotationFileLoad took" << time.nsecsElapsed() / 1e9 << "s";
+    return scripts;
 }
 
 AnnotationSnapshot annotationSnapshot(const QString & filename, const bool onlySelectedTrees, const bool saveTime, const bool saveDatasetPath) {
