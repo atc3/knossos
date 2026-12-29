@@ -188,6 +188,7 @@ bool ObjectInventoryModel::accepts(const std::size_t recordIndex) const {
 
 void ObjectInventoryModel::rebuild(const bool keepOrder) {
     const auto & records = objinv::Inventory::singleton().records();
+    droppedAfter.clear();// the filter is applied to every record below
     // the order the rows had, by id: record indexes can shift in a rebuild
     std::unordered_map<std::uint64_t, std::size_t> placeOf;
     const auto placeCount = rows.size();
@@ -317,6 +318,128 @@ void ObjectInventoryModel::onRevised(const std::size_t first, const std::size_t 
     const auto from = static_cast<int>(lo - std::begin(rows));
     const auto to = static_cast<int>(hi - std::begin(rows)) - 1;
     emit dataChanged(index(from, Voxels), index(std::max(from, to), StateCol));
+}
+
+std::vector<int> ObjectInventoryModel::erasedRowsIn(const std::size_t first, const std::size_t last) const {
+    std::vector<int> erased;
+    if (!activeFilter.hideErased || rows.empty() || first > last) {
+        return erased;
+    }
+    const auto & records = objinv::Inventory::singleton().records();
+    const auto check = [&](const std::size_t k){
+        const auto i = rows[k];
+        if (i >= first && i <= last && i < records.size() && objinv::Inventory::gone(records[i])) {
+            erased.push_back(static_cast<int>(k));
+        }
+    };
+    if (natural()) {
+        const auto lo = std::lower_bound(std::begin(rows), std::end(rows), static_cast<std::uint32_t>(first));
+        const auto hi = std::upper_bound(lo, std::end(rows), static_cast<std::uint32_t>(std::min<std::size_t>(last, UINT32_MAX)));
+        for (auto it = lo; it != hi; ++it) {
+            check(static_cast<std::size_t>(it - std::begin(rows)));
+        }
+    } else {
+        for (std::size_t k = 0; k < rows.size(); ++k) {
+            check(k);
+        }
+    }
+    return erased;
+}
+
+void ObjectInventoryModel::dropRows(const std::vector<int> & ascending) {
+    const auto & records = objinv::Inventory::singleton().records();
+    const auto idAt = [&](const int row) -> std::optional<std::uint64_t> {
+        if (row < 0 || row >= static_cast<int>(rows.size()) || rows[row] >= records.size()) {
+            return std::nullopt;
+        }
+        return records[rows[row]].id;
+    };
+    for (const auto row : ascending) {
+        if (const auto id = idAt(row)) {
+            droppedAfter[*id] = idAt(row - 1);
+        }
+    }
+    // a run of neighbors at a time, from the bottom up, so the rows above keep their numbers
+    for (auto end = ascending.size(); end > 0;) {
+        auto begin = end - 1;
+        while (begin > 0 && ascending[begin - 1] == ascending[begin] - 1) {
+            --begin;
+        }
+        const auto from = ascending[begin], to = ascending[end - 1];
+        beginRemoveRows({}, from, to);
+        rows.erase(std::begin(rows) + from, std::begin(rows) + to + 1);
+        endRemoveRows();
+        end = begin;
+    }
+}
+
+bool ObjectInventoryModel::restoreDropped(const std::size_t first, const std::size_t last) {
+    if (droppedAfter.empty()) {
+        return false;
+    }
+    const auto & inv = objinv::Inventory::singleton();
+    std::vector<std::pair<std::uint64_t, std::uint32_t>> back;// id, record index
+    for (auto it = std::begin(droppedAfter); it != std::end(droppedAfter);) {
+        const auto at = inv.indexOfId(it->first);
+        if (!at) {
+            it = droppedAfter.erase(it);// no record any more: a rebuild will not bring it back either
+            continue;
+        }
+        if (*at >= first && *at <= last && accepts(*at)) {
+            if (rowOfRecord(*at) >= 0) {
+                it = droppedAfter.erase(it);// shown already
+                continue;
+            }
+            back.emplace_back(it->first, static_cast<std::uint32_t>(*at));
+        }
+        ++it;
+    }
+    if (back.empty()) {
+        return false;
+    }
+    const auto insertAt = [this](const int row, const std::uint32_t recordIndex){
+        beginInsertRows({}, row, row);
+        rows.insert(std::begin(rows) + row, recordIndex);
+        endInsertRows();
+    };
+    if (natural()) {
+        for (const auto & [id, at] : back) {
+            insertAt(static_cast<int>(std::lower_bound(std::begin(rows), std::end(rows), at) - std::begin(rows)), at);
+            droppedAfter.erase(id);
+        }
+        return true;
+    }
+    /* Any other order: right after the row it followed, once that one is shown — itself put
+     * back first, when an undo restores a run of neighbors. Otherwise at the end, as rows
+     * found after a sort are, and the status line says the order is out of date. */
+    for (bool placed = true; placed && !back.empty();) {
+        placed = false;
+        for (auto it = std::begin(back); it != std::end(back);) {
+            const auto & after = droppedAfter.at(it->first);
+            int row = after ? -1 : 0;
+            if (after) {
+                if (const auto a = inv.indexOfId(*after)) {
+                    if (const auto r = rowOfRecord(*a); r >= 0) {
+                        row = r + 1;
+                    }
+                }
+            }
+            if (row < 0) {
+                ++it;
+                continue;
+            }
+            insertAt(row, it->second);
+            droppedAfter.erase(it->first);
+            it = back.erase(it);
+            placed = true;
+        }
+    }
+    for (const auto & [id, at] : back) {
+        insertAt(static_cast<int>(rows.size()), at);
+        droppedAfter.erase(id);
+        staleUnderOrder = true;
+    }
+    return true;
 }
 
 void ObjectInventoryModel::repaintRows(const int first, const int last) {
@@ -680,8 +803,8 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     hideKnownCheck.setToolTip(tr("Hide objects the annotation already has, so the list drains as you work."));
     hideVisitedCheck.setToolTip(tr("Hide objects you have already stepped to."));
     hideErasedCheck.setToolTip(tr("Hide objects whose State says erased: none of it is left, however it was removed.\n"
-                                  "One only partly erased stays listed. Applies when ticked: one erased after that stays\n"
-                                  "listed until the list is filtered or rerouted again, so the . and , walk never skips an object."));
+                                  "One only partly erased stays listed. An object erased while this is ticked drops out\n"
+                                  "as it is erased; . and , go on from the object after it, and undo brings the row back."));
     for (auto * edit : {&minIdEdit, &maxIdEdit}) {
         // ids are 64-bit, past what a spin box holds; empty means no bound on that side
         edit->setValidator(new QRegularExpressionValidator(QRegularExpression("\\d{0,20}"), edit));
@@ -692,8 +815,8 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     minIdEdit.setToolTip(tr("Show only ids from this one up, inclusive. Empty for no lower bound."));
     maxIdEdit.setToolTip(tr("Show only ids up to this one, inclusive. Empty for no upper bound."));
     rerouteButton.setToolTip(tr("Plan the Route again over the objects shown now, starting from where you are.\n"
-                                "Objects visited or erased since the list was last rebuilt drop out first when\n"
-                                "“hide visited” or “hide erased” is on, so this picks up where you left off."));
+                                "Objects visited since the list was last rebuilt drop out first when\n"
+                                "“hide visited” is on, so this picks up where you left off."));
     progressBar.setTextVisible(false);
     progressBar.setMaximumWidth(140);
     progressBar.hide();
@@ -771,6 +894,7 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
             currentId = std::make_pair(model.recordAt(current.row())->id, record);
             resumeRow = -1;
             resumeId.reset();
+            droppedWalk.reset();// the walk has moved on
         } else {
             currentId.reset();
         }
@@ -917,6 +1041,7 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     });
     QObject::connect(&inv, &objinv::Inventory::recordsRevised, this, [this](const quint64 first, const quint64 last) {
         model.onRevised(first, last);
+        followErased(first, last);
     });
     QObject::connect(&inv, &objinv::Inventory::stateChanged, this, [this, &inv]() {
         /* Rows are filtered as records arrive, and a record's voxel count keeps growing as
@@ -1029,6 +1154,7 @@ void ObjectInventoryView::selectOnly(const int row) {
 void ObjectInventoryView::anchorOn(const std::optional<Anchor> & at, const QAbstractItemView::ScrollHint hint) {
     resumeRow = -1;
     resumeId.reset();
+    droppedWalk.reset();
     /* No current row from here on. The model reset cleared the selection and the current row
      * without a signal, and setCurrentIndex({}) on an invalid one sends none either, so the
      * Erase button went on counting rows no longer selected, and currentId re-anchored the
@@ -1056,6 +1182,80 @@ void ObjectInventoryView::anchorOn(const std::optional<Anchor> & at, const QAbst
         table.scrollTo(model.index(resumeRow, 0), hint);
     } else if (resumeRow < 0) {
         table.scrollToTop();
+    }
+}
+
+/* "hide erased" hides an object an edit leaves none of as the edit lands. It used to wait for
+ * the next filter change or Re-route, so erased rows stayed listed after an erase. Only their
+ * rows go, not the whole list: the other rows keep their place, selection and scroll. When the
+ * walk was on one, no row is current and . goes on from the row that came after it, in any
+ * order — a rebuild knows that only for scan order. An undo that gives the object its voxels
+ * back brings its row back where it was, and the walk back onto it if it was there and has not
+ * moved since, so erase and undo leave the list as it was. */
+void ObjectInventoryView::followErased(const std::size_t first, const std::size_t last) {
+    if (!model.filter().hideErased) {
+        return;
+    }
+    if (const auto erased = model.erasedRowsIn(first, last); !erased.empty()) {
+        const auto dropping = [&erased](const int row){ return std::binary_search(std::begin(erased), std::end(erased), row); };
+        const auto cur = currentRow();
+        const bool onErased = cur >= 0 && dropping(cur);
+        const bool between = cur < 0 && resumeRow >= 0;// no row current: . goes to resumeRow
+        auto next = resumeId;// none with resumeRow past the last row
+        if (onErased || (between && dropping(resumeRow))) {
+            // the first row after it that stays
+            int row = onErased ? cur + 1 : resumeRow;
+            while (row < model.rowCount() && dropping(row)) {
+                ++row;
+            }
+            next.reset();
+            if (const auto * r = model.recordAt(row)) {
+                next = std::make_pair(r->id, model.recordIndexAt(row));
+            }
+        }
+        std::optional<std::uint64_t> wasOn;
+        if (const auto * r = onErased ? model.recordAt(cur) : nullptr) {
+            wasOn = r->id;
+        }
+        // removing the current row makes a neighbor current (QItemSelectionModel), which moves the walk: put right below
+        model.dropRows(erased);
+        if (onErased || between) {
+            if (onErased) {
+                table.selectionModel()->setCurrentIndex({}, QItemSelectionModel::NoUpdate);// other selected rows stay selected
+                currentId.reset();
+            }
+            resumeId = next;
+            resumeRow = next ? model.rowOfRecord(next->second) : model.rowCount();
+            if (resumeRow < 0) {
+                resumeRow = model.rowCount();
+                resumeId.reset();
+            }
+            if (wasOn) {
+                droppedWalk = DroppedWalk{*wasOn, resumeId};
+            }
+        }
+        refreshControls();
+        refreshStatus();
+    }
+    if (model.restoreDropped(first, last)) {
+        if (currentRow() < 0 && resumeRow >= 0) {
+            if (droppedWalk && droppedWalk->next == resumeId) {
+                if (const auto at = objinv::Inventory::singleton().indexOfId(droppedWalk->id)) {
+                    if (const auto row = model.rowOfRecord(*at); row >= 0) {
+                        selectOnly(row);// clears resumeRow and droppedWalk (currentRowChanged)
+                        refreshStatus();
+                        return;
+                    }
+                }
+            }
+            resumeRow = resumeId ? model.rowOfRecord(resumeId->second) : model.rowCount();
+            if (resumeRow < 0) {
+                resumeRow = model.rowCount();
+                resumeId.reset();
+            }
+        }
+        refreshControls();
+        refreshStatus();
     }
 }
 
