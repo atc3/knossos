@@ -481,7 +481,7 @@ void Scanner::probeMags(Dataset layer, const int lowestMag, const int highestMag
             }
             QNetworkRequest request;
             try {
-                request = QNetworkRequest{probe.knossosCubeUrl(cube)};
+                request = blockRequest(QNetworkRequest{probe.knossosCubeUrl(cube)});
             } catch (const std::exception &) {
                 break;// no file extension for this type; sweepable() should have caught it
             }

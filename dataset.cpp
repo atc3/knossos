@@ -651,6 +651,15 @@ QNetworkRequest Dataset::precomputedRequest(const CoordOfCube cubeCoord, bool & 
 
 std::atomic<std::uint64_t> Dataset::freshness{0};
 
+QNetworkRequest blockRequest(QNetworkRequest request) {
+    /* Qt 6 fails a gzip/deflate/brotli/zstd-encoded reply that inflates past 10 MiB at a high ratio,
+     * as a guard against decompression bombs (Qt 5 had none). A block of raw uint64 segmentation that
+     * is mostly background is exactly that (128³ × 8 B = 16 MiB), so a server compressing its
+     * transfers would have such blocks refused, and they would stay empty. */
+    request.setDecompressedSafetyCheckThreshold(-1);
+    return request;
+}
+
 namespace {
 // adds the edge-cache buster to a request for a file in a Google Cloud Storage bucket
 QNetworkRequest freshened(QNetworkRequest request) {
@@ -678,6 +687,10 @@ QNetworkRequest freshened(QNetworkRequest request) {
 }
 
 QNetworkRequest Dataset::apiSwitch(const CoordOfCube cubeCoord) const {
+    return blockRequest(apiRequest(cubeCoord));
+}
+
+QNetworkRequest Dataset::apiRequest(const CoordOfCube cubeCoord) const {
     switch (api) {
     case API::GoogleBrainmaps: {
         QNetworkRequest request{url.toString() + "/subvolume:binary"};
