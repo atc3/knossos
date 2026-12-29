@@ -176,7 +176,8 @@ void ViewportOrtho::resetTexture(const std::size_t layerCount) {
     const bool changedLayerCount{layerCount != texture.texHandle.size()};
     const bool changedTextureSize{!texture.texHandle.empty() && texture.size != texture.texHandle.front().width()};
     makeCurrent();
-    if (context() != nullptr && (changedLayerCount || changedTextureSize)) {
+    // Qt 6 keeps a context() whose creation failed (no OpenGL, as offscreen); no texture can be made in it
+    if (context() != nullptr && context()->isValid() && (changedLayerCount || changedTextureSize)) {
         constexpr const QColor borderColor{0, 0, 255, 51};
         QImage image(texture.size, texture.size, QImage::Format_RGBA8888);
         image.fill(borderColor);

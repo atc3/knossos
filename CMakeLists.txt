@@ -32,7 +32,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/CMake/Modules")
 # find static qt libs (default msys2 location), MINGW_PREFIX is /mingw??
 if(WIN32 AND DEFINED BUILD_SHARED_LIBS AND NOT BUILD_SHARED_LIBS)
     message(STATUS "$ENV{MINGW_PREFIX} static build")
-    list(APPEND CMAKE_PREFIX_PATH "$ENV{MINGW_PREFIX}/qt5-static/")
+    list(APPEND CMAKE_PREFIX_PATH "$ENV{MINGW_PREFIX}/qt6-static/")
 endif()
 
 # find system python dll
@@ -50,7 +50,7 @@ file(GLOB uis widgets/*.ui)
 file(GLOB_RECURSE sources2 ./annotation/*.cpp ./mesh/*.cpp ./scriptengine/*.cpp ./segmentation/*.cpp ./slicer/*.cpp ./skeleton/*.cpp ./tinyply/*.cpp ./widgets/*.cpp)
 file(GLOB_RECURSE headers2 ./annotation/*.h ./mesh/*.h ./scriptengine/*.h ./segmentation/*.h ./slicer/*.h ./skeleton/*.h ./tinyply/*.h ./widgets/*.h)
 
-option(KNOSSOS_PYTHON "The Python console, plugins, and running the scripts in a .k.zip; needs PythonQt" ON)
+option(KNOSSOS_PYTHON "The Python console, plugins, and running the scripts in a .k.zip; needs a Qt 6 build of PythonQt" OFF)
 if(NOT KNOSSOS_PYTHON)
     list(FILTER sources2 EXCLUDE REGEX "/scriptengine/|/widgets/python")
     list(FILTER headers2 EXCLUDE REGEX "/scriptengine/|/widgets/python")
@@ -79,10 +79,10 @@ if(NOT BUILD_SHARED_LIBS) # try to force search for static libraries if BUILD_SH
     list(PREPEND CMAKE_FIND_LIBRARY_SUFFIXES .a .lib) # prefer static (*.a) over import (*.dll.a) libraries
 endif()
 
-find_package(Qt5 5.15 REQUIRED COMPONENTS Concurrent Core Gui Network Widgets CONFIG) # QJsonValue::operator[]
+# 6.4: Ubuntu 24.04's, which CI builds with
+find_package(Qt6 6.4 REQUIRED COMPONENTS Concurrent Core Gui Network OpenGL OpenGLWidgets Widgets CONFIG)
 
-get_target_property(QtCoreLinkLibraries Qt::Core INTERFACE_LINK_LIBRARIES)
-get_target_property(QtCoreLibraryType ${QtCoreLinkLibraries} TYPE)
+get_target_property(QtCoreLibraryType Qt6::Core TYPE) # STATIC_LIBRARY or SHARED_LIBRARY
 if(BUILD_SHARED_LIBS AND ${QtCoreLibraryType} MATCHES STATIC_LIBRARY)
     message(STATUS "static Qt found, disabling BUILD_SHARED_LIBS")
     set(BUILD_SHARED_LIBS OFF) # changing this later wont affect already cached libraries
@@ -97,11 +97,11 @@ find_package(Boost 1.50 REQUIRED CONFIG) # 1.50 added hash_value of std::tuple f
 find_package(OpenGL REQUIRED COMPONENTS OpenGL) # GLU
 if(KNOSSOS_PYTHON)
     find_package(Python COMPONENTS Development.Embed)
-    set(pythonqt Qt5Python3${Python_VERSION_MINOR} CACHE STRING "PythonQt flavour to search for")
+    set(pythonqt Qt6Python3${Python_VERSION_MINOR} CACHE STRING "PythonQt flavour to search for")
     find_package(${pythonqt} REQUIRED CONFIG)
 endif()
 find_package(Snappy REQUIRED MODULE)
-find_package(Qt5Keychain REQUIRED)
+find_package(Qt6Keychain REQUIRED)
 find_package(QuaZip 0.6.2 REQUIRED MODULE)
 
 include(FetchContent)
@@ -221,8 +221,10 @@ target_link_libraries(${PROJECT_NAME}
     Qt::Core
     Qt::Gui
     Qt::Network
+    Qt::OpenGL
+    Qt::OpenGLWidgets # QOpenGLWidget
     Qt::Widgets
-    qt5keychain
+    qt6keychain
     QuaZip::QuaZip
     Snappy::Snappy
     toml11::toml11
@@ -230,6 +232,8 @@ target_link_libraries(${PROJECT_NAME}
     $<$<AND:$<PLATFORM_ID:Windows>,$<CXX_COMPILER_ID:Clang>,$<NOT:$<BOOL:${BUILD_SHARED_LIBS}>>>:-Wl,--allow-multiple-definition>
 )
 target_compile_definitions(${PROJECT_NAME} PRIVATE $<$<PLATFORM_ID:Darwin>:BOOST_STACKTRACE_GNU_SOURCE_NOT_REQUIRED>)
+# Qt 5's OpenGL headers silenced Apple's deprecation of OpenGL; Qt 6's leave it to the app
+target_compile_definitions(${PROJECT_NAME} PRIVATE $<$<PLATFORM_ID:Darwin>:GL_SILENCE_DEPRECATION>)
 
 find_program(LSBRELEASE lsb_release)
 if(LSBRELEASE)

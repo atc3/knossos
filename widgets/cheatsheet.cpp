@@ -16,7 +16,7 @@ void Cheatsheet::load(const AnnotationMode mode) {
                    (mode == AnnotationMode::Mode_Tracing) ? "tracingmode" :
                    (mode == AnnotationMode::Mode_TracingAdvanced) ? "tracingadvancedmode" :
                    /*mode == AnnotationMode::Mode_Selection:*/ "reviewmode"));
-    file.open(QFile::ReadOnly);
+    (void)file.open(QFile::ReadOnly);// compiled in
     QString page(file.readAll());
     browser.setHtml(page); // setSource() loses css styling. why? idk.
 }

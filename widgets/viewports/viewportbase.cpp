@@ -44,7 +44,7 @@ bool ViewportBase::oglDebug = false;
 #endif//NDEBUG
 
 void ResizeButton::mouseMoveEvent(QMouseEvent * event) {
-    emit vpResize(event->globalPos());
+    emit vpResize(event->globalPosition().toPoint());
 }
 
 QViewportFloatWidget::QViewportFloatWidget(QWidget *parent, ViewportBase *vp) : QDialog(parent), vp(vp) {
@@ -159,7 +159,7 @@ ViewportBase::ViewportBase(QWidget *parent, ViewportType viewportType) :
         state->viewer->setDefaultVPSizeAndPos(false);
     });
 
-    vpLayout.setMargin(0);//attach buttons to vp border
+    vpLayout.setContentsMargins(0, 0, 0, 0);//attach buttons to vp border
     vpLayout.addStretch(1);
     vpHeadLayout.setAlignment(Qt::AlignTop | Qt::AlignRight);
     vpHeadLayout.addWidget(&menuButton);
@@ -341,7 +341,7 @@ void ViewportBase::focusOutEvent(QFocusEvent * event) {
     QWidget::focusOutEvent(event);
 }
 
-void ViewportBase::enterEvent(QEvent * event) {
+void ViewportBase::enterEvent(QEnterEvent * event) {
     hasCursor = true;
     QOpenGLWidget::enterEvent(event);
 }
@@ -377,10 +377,10 @@ void ViewportBase::keyPressEvent(QKeyEvent *event) {
 void ViewportBase::tabletEvent(QTabletEvent *event) {
     const auto notRelease = event->type() != QEvent::TabletRelease;
     stylusDetected = notRelease;
-    stylusDetected &= event->pointerType() == QTabletEvent::Pen || event->pointerType() == QTabletEvent::Eraser;
-    if (event->pointerType() == QTabletEvent::Eraser && notRelease) {
+    stylusDetected &= event->pointerType() == QPointingDevice::PointerType::Pen || event->pointerType() == QPointingDevice::PointerType::Eraser;
+    if (event->pointerType() == QPointingDevice::PointerType::Eraser && notRelease) {
         Segmentation::singleton().brush.setInverse(true);
-    } else if (event->pointerType() == QTabletEvent::Eraser && event->type() == QEvent::TabletRelease) {
+    } else if (event->pointerType() == QPointingDevice::PointerType::Eraser && event->type() == QEvent::TabletRelease) {
         Segmentation::singleton().brush.setInverse(false);
     }
     QWidget::tabletEvent(event);
@@ -397,7 +397,7 @@ void ViewportBase::mouseMoveEvent(QMouseEvent *event) {
         bool alt = modifiers.testFlag(Qt::AltModifier);
 
         if(ctrl && alt) { // drag viewport around
-            moveVP(event->globalPos());
+            moveVP(event->globalPosition().toPoint());
         } else {
             handleMouseMotionLeftHold(event);
         }

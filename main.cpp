@@ -42,9 +42,10 @@
 #include <QSslSocket>
 #include <QStandardPaths>
 #include <QStyleFactory>
-#include <QTextCodec>
 #include <QtConcurrentRun>
 #include <QTimer>
+
+#include <quazip.h>
 
 #include <boost/stacktrace.hpp>
 #include <boost/leaf.hpp>
@@ -129,7 +130,7 @@ void debugMessageHandler(QtMsgType type, const QMessageLogContext &
     }
 #endif
     // open the file once
-    static std::ofstream outFile(QStandardPaths::writableLocation(QStandardPaths::DataLocation).toStdString()+"/log.txt", std::ios_base::app);
+    static std::ofstream outFile(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation).toStdString()+"/log.txt", std::ios_base::app);
     static int64_t file_debug_output_limit = 5000;
     if (type != QtDebugMsg || --file_debug_output_limit > 0) {
         outFile << txt.toStdString() << std::endl;
@@ -176,11 +177,6 @@ int main(int argc, char * argv[]) { boost::leaf::try_handle_all([argc, &argv]() 
     qDebug() << QSysInfo::prettyProductName() << QSysInfo::productType() << QSysInfo::productVersion();
     qDebug() << QSysInfo::kernelType() << QSysInfo::kernelVersion() << QSysInfo::buildAbi() << QSysInfo::buildCpuArchitecture() << QSysInfo::currentCpuArchitecture();
     qDebug() << QSysInfo::machineHostName();
-    QtConcurrent::run([](){
-        qDebug() << "QSslSocket::supportsSsl()" << QSslSocket::supportsSsl();// workaround until https://bugreports.qt.io/browse/QTBUG-59750
-        qDebug() << "sslLibrary   BuildVersion" << QSslSocket::sslLibraryBuildVersionString() << QSslSocket::sslLibraryBuildVersionNumber();
-        qDebug() << "sslLibrary RuntimeVersion" << QSslSocket::sslLibraryVersionString() << QSslSocket::sslLibraryVersionNumber();
-    });
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);// explicitly enable sharing for undocked viewports
 
     QSurfaceFormat format{QSurfaceFormat::defaultFormat()};
@@ -195,13 +191,14 @@ int main(int argc, char * argv[]) { boost::leaf::try_handle_all([argc, &argv]() 
         format.setOption(QSurfaceFormat::DebugContext);
     }
     QSurfaceFormat::setDefaultFormat(format);
-#ifdef Q_OS_OSX
+#ifdef Q_OS_MACOS
     const auto end = std::next(argv, argc);
     bool styleOverwrite = std::find_if(argv, end, [](const auto & argvv){
         return QString::fromUtf8(argvv).contains("-style");
     }) != end;
 #endif
-    QTextCodec::setCodecForLocale(QTextCodec::codecForName("UTF-8"));
+    // names inside a .k.zip are UTF-8 everywhere; QuaZip would otherwise use the system code page on Windows
+    QuaZip::setDefaultFileNameCodec("UTF-8");
     /* `knossos exit` is the smoke test, run over and over during development while you work in
      * other apps, so it must stay behind them. MainWindow shows without activating for it, but
      * Qt itself brings an app launched from a terminal to the front once it has started, unless
@@ -211,6 +208,12 @@ int main(int argc, char * argv[]) { boost::leaf::try_handle_all([argc, &argv]() 
         qputenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1");
     }
     QApplication app(argc, argv);
+    // after the application exists: Qt 6 loads its TLS plugins into an application-wide object
+    QThreadPool::globalInstance()->start([](){
+        qDebug() << "QSslSocket::supportsSsl()" << QSslSocket::supportsSsl();// workaround until https://bugreports.qt.io/browse/QTBUG-59750
+        qDebug() << "sslLibrary   BuildVersion" << QSslSocket::sslLibraryBuildVersionString() << QSslSocket::sslLibraryBuildVersionNumber();
+        qDebug() << "sslLibrary RuntimeVersion" << QSslSocket::sslLibraryVersionString() << QSslSocket::sslLibraryVersionNumber();
+    });
     if (smokeTest) {
         QTimer::singleShot(5000, &app, [](){
 #ifdef KNOSSOS_PYTHON
@@ -224,15 +227,16 @@ int main(int argc, char * argv[]) { boost::leaf::try_handle_all([argc, &argv]() 
 #endif
             Loader::Controller::singleton().suspendLoader();
             Loader::Controller::singleton().worker.reset();// have to make really sure loader is done
-            QCoreApplication::quit();
+            // not quit(): on Qt 6 that closes the windows first, as the Quit menu does, and asks about unsaved changes
+            QCoreApplication::exit(0);
         });
     }
 
     QFile file(":/resources/style.qss");
-    file.open(QFile::ReadOnly);
+    (void)file.open(QFile::ReadOnly);// compiled in
     app.setStyleSheet(file.readAll());
     file.close();
-#ifdef Q_OS_OSX
+#ifdef Q_OS_MACOS
     if (!styleOverwrite) {// default to Fusion style on OSX if nothing contrary was specified (because the default theme looks bad)
         QApplication::setStyle(QStyleFactory::create("Fusion"));
     }

@@ -1382,7 +1382,7 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                         return boost::none;
                     }
                     QFile file(path);
-                    file.open(QIODevice::ReadOnly | QIODevice::Unbuffered);
+                    (void)file.open(QIODevice::ReadOnly | QIODevice::Unbuffered);// if it fails, there is no map: handled below
                     io.open(QIODevice::WriteOnly | QIODevice::Unbuffered);
                     const int size = file.size();
                     auto * fmap = file.map(0, size);

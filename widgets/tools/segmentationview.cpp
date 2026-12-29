@@ -342,7 +342,7 @@ SegmentationView::SegmentationView(QWidget * const parent) : QWidget(parent), ca
 
     QObject::connect(&categoryFilter,  &QComboBox::currentTextChanged, this, &SegmentationView::filter);
     QObject::connect(&commentFilter, &QLineEdit::textEdited, this, &SegmentationView::filter);
-    QObject::connect(&regExCheckbox, &QCheckBox::stateChanged, this, &SegmentationView::filter);
+    QObject::connect(&regExCheckbox, &QCheckBox::toggled, this, &SegmentationView::filter);
 
     for (const auto & index : {1, 2}) {
         //resize once, constantly resizing slows down selection and scroll to considerably
@@ -647,7 +647,7 @@ void SegmentationView::updateSelection() {
 void SegmentationView::filter() {
     objectProxyModelCategory.setFilterFixedString(categoryFilter.currentText());
     if (regExCheckbox.isChecked()) {
-        objectProxyModelComment.setFilterRegExp(commentFilter.text());
+        objectProxyModelComment.setFilterRegularExpression(commentFilter.text());
     } else {
         objectProxyModelComment.setFilterFixedString(commentFilter.text());
     }

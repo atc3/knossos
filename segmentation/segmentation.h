@@ -379,7 +379,7 @@ public:
     bool isSubObjectIdSelected(const uint64_t & subobjectId) const;
     std::size_t selectedObjectsCount() const;
     //selection modification
-    void selectObject(const uint64_t & objectIndex, const boost::optional<Coordinate> position = boost::none);
+    void selectObject(const uint64_t & objectIndex, const std::optional<Coordinate> position = std::nullopt);
     void selectObject(Object & object);
     void selectObjectFromSubObject(SubObject &subobject, const Coordinate & position);
     void selectObjectFromSubObject(const uint64_t soid, const Coordinate & position);

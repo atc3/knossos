@@ -46,6 +46,8 @@
 #include <QTreeView>
 #include <QVBoxLayout>
 
+#include <optional>
+
 class DatasetModel : public QAbstractListModel {
 Q_OBJECT
 public:
@@ -75,7 +77,7 @@ class ButtonHeaderView : public QHeaderView {
 friend class ButtonListView;
     Q_OBJECT
 protected:
-    virtual void enterEvent(QEvent *) override {
+    virtual void enterEvent(QEnterEvent *) override {
         emit mouseEntered();
     };
 public:
@@ -197,6 +199,6 @@ signals:
     void datasetChanged();
     void datasetSwitchZoomDefaults();
 public slots:
-    void adaptMemoryConsumption(boost::optional<Coordinate> cubeShape = boost::none);
+    void adaptMemoryConsumption(std::optional<Coordinate> cubeShape = std::nullopt);
     void processButtonClicked();
 };

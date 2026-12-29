@@ -135,8 +135,8 @@ void Viewport3D::paintGL() {
     renderViewportFrontFace();
 }
 
-void Viewport3D::refocus(const boost::optional<Coordinate> position) {
-    const auto pos = position ? position.get() : state->viewerState->currentPosition;
+void Viewport3D::refocus(const std::optional<Coordinate> position) {
+    const auto pos = position.value_or(state->viewerState->currentPosition);
     const auto scaledPos = Dataset::current().scales[0].componentMul(pos);
     translateX = scaledPos.x;
     translateY = scaledPos.y;

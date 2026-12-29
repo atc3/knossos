@@ -71,40 +71,37 @@ jobs:
           fetch-depth: 0  # the build stamps `git describe` into the app
 
       - name: Install dependencies
-        # Ubuntu's Qt 5.15, Python 3.12, Boost and snappy. PythonQt's QtAll wraps every Qt
-        # module in its list (extensions/PythonQt_QtAll/CMakeLists.txt), so all of those too.
+        # Ubuntu's Qt 6.4, the oldest Qt 6 KNOSSOS supports (CMakeLists.txt), Boost and snappy.
         # QtKeychain and QuaZip are built below; libsecret, zlib and bzip2 are for them.
+        # Xvfb and Mesa give the smoke test a display with OpenGL.
         run: |
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends ninja-build pkg-config \
-              qtbase5-dev libqt5opengl5-dev qtdeclarative5-dev libqt5svg5-dev qttools5-dev \
-              qtmultimedia5-dev libqt5xmlpatterns5-dev libglu1-mesa-dev python3-dev \
+              xvfb xauth libgl1-mesa-dri libglx-mesa0 \
+              qt6-base-dev libqt6opengl6-dev libgl-dev libglu1-mesa-dev \
               libboost-dev libsnappy-dev libsecret-1-dev zlib1g-dev libbz2-dev \
               libxcb1-dev libxxf86vm-dev  # CMakeLists.txt links xcb and Xxf86vm on Ubuntu
 
       - name: Dependency cache key
         id: deps
-        run: echo "key=deps-${ImageOS:-linux}-${{ runner.arch }}-qt$(qmake -query QT_VERSION)-${{ hashFiles('ci/build_deps.sh') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=deps-${ImageOS:-linux}-${{ runner.arch }}-qt$(dpkg-query -W -f='${Version}' qt6-base-dev)-${{ hashFiles('ci/build_deps.sh') }}" >> "$GITHUB_OUTPUT"
 
-      - name: Restore PythonQt, QtKeychain and QuaZip
+      - name: Restore QtKeychain and QuaZip
         id: cache
         uses: actions/cache@v6
         with:
           path: ~/knossos-deps
           key: ${{ steps.deps.outputs.key }}
 
-      - name: Build PythonQt, QtKeychain and QuaZip
+      - name: Build QtKeychain and QuaZip
         if: steps.cache.outputs.cache-hit != 'true'
-        run: QT_PREFIX=/usr PYTHON_ROOT=/usr ci/build_deps.sh ~/knossos-deps && rm -rf ~/knossos-deps/src
+        run: QT_PREFIX=/usr ci/build_deps.sh ~/knossos-deps && rm -rf ~/knossos-deps/src
 
       - name: Configure
         run: |
-          # BUILD_SHARED_LIBS=ON: left unset, CMakeLists.txt searches for static libraries
-          # first, and links Ubuntu's libpython3.12.a, which is not position-independent
+          # BUILD_SHARED_LIBS=ON: left unset, CMakeLists.txt searches for static libraries first
           cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
-                -DCMAKE_CXX_FLAGS=-Wno-deprecated-declarations \
-                -DCMAKE_PREFIX_PATH="$HOME/knossos-deps" \
-                -DPython_FIND_STRATEGY=LOCATION -DPython_ROOT_DIR=/usr
+                -DCMAKE_PREFIX_PATH="$HOME/knossos-deps"
 
       - name: Build
         # -k 0: keep going past a failed file, so one run reports every error
@@ -124,27 +121,16 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Smoke test (knossos exit)
-        # As on macOS below: start, import from Python through PythonQt, quit after 5 s. The
-        # app's rpath is only $ORIGIN, so it is told where QtKeychain and QuaZip are.
+        # As on macOS below: start, quit after 5 s, and fail on a non-zero exit. The app's rpath
+        # is only $ORIGIN, so it is told where QtKeychain and QuaZip are.
+        # On Xvfb, not offscreen: with no OpenGL, Qt 6.4 crashes compositing a window that holds a
+        # QOpenGLWidget (in QPlatformBackingStore::rhiFlush). Mesa's software renderer gives the
+        # viewports a real OpenGL context, so this also runs their GL code.
         run: |
           mkdir -p "$RUNNER_TEMP/home"
           deps="$HOME/knossos-deps/lib"  # before HOME changes below
-          LD_LIBRARY_PATH="$deps" HOME="$RUNNER_TEMP/home" QT_QPA_PLATFORM=offscreen \
-              timeout 120 build/knossos exit 2>&1 | tee smoke.log
-          if grep -q "Traceback" smoke.log; then echo "::error::Python raised during the smoke test"; exit 1; fi
-          grep -q "testing from PythonQt.QtGui import QPushButton" smoke.log || { echo "::error::the smoke test never reached its Python imports"; exit 1; }
-
-      - name: Build without Python (KNOSSOS_PYTHON=OFF)
-        run: |
-          cmake -G Ninja -S . -B build-nopy -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DKNOSSOS_PYTHON=OFF \
-                -DCMAKE_CXX_FLAGS=-Wno-deprecated-declarations -DCMAKE_PREFIX_PATH="$HOME/knossos-deps"
-          cmake --build build-nopy -- -k 0 2>&1 | tee build-nopy.log
-
-      - name: Smoke test without Python (knossos exit)
-        run: |
-          deps="$HOME/knossos-deps/lib"
-          LD_LIBRARY_PATH="$deps" HOME="$RUNNER_TEMP/home" QT_QPA_PLATFORM=offscreen \
-              timeout 120 build-nopy/knossos exit 2>&1 | tee smoke-nopy.log
+          LD_LIBRARY_PATH="$deps" HOME="$RUNNER_TEMP/home" QT_QPA_PLATFORM=xcb \
+              timeout 120 xvfb-run -a -s "-screen 0 1920x1080x24" build/knossos exit 2>&1 | tee smoke.log
 
       - name: Upload logs
         if: failure()
@@ -154,8 +140,6 @@ jobs:
           path: |
             build.log
             smoke.log
-            build-nopy.log
-            smoke-nopy.log
           if-no-files-found: ignore
 
   build:
@@ -170,21 +154,22 @@ jobs:
           fetch-depth: 0  # the build stamps `git describe` into the app
 
       - name: Install Homebrew dependencies
-        run: brew install qt@5 python@3.12 boost snappy ninja
+        # qtbase is Qt 6's core modules, all KNOSSOS uses
+        run: brew install qtbase boost snappy ninja
 
       - name: Dependency cache key
         id: deps
         # ImageOS (e.g. macos26): dependencies built against one macOS release stay with it
-        run: echo "key=deps-${ImageOS:-macos}-${{ runner.arch }}-qt$(brew list --versions qt@5 | awk '{print $2}')-${{ hashFiles('ci/build_deps.sh') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=deps-${ImageOS:-macos}-${{ runner.arch }}-qt$(brew list --versions qtbase | awk '{print $2}')-${{ hashFiles('ci/build_deps.sh') }}" >> "$GITHUB_OUTPUT"
 
-      - name: Restore PythonQt, QtKeychain and QuaZip
+      - name: Restore QtKeychain and QuaZip
         id: cache
         uses: actions/cache@v6
         with:
           path: ~/knossos-deps
           key: ${{ steps.deps.outputs.key }}
 
-      - name: Build PythonQt, QtKeychain and QuaZip
+      - name: Build QtKeychain and QuaZip
         if: steps.cache.outputs.cache-hit != 'true'
         # sources and build trees are not worth caching, only the installed prefix
         run: ci/build_deps.sh ~/knossos-deps && rm -rf ~/knossos-deps/src
@@ -192,9 +177,7 @@ jobs:
       - name: Configure
         run: |
           cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_CXX_FLAGS=-Wno-deprecated-declarations \
-                -DCMAKE_PREFIX_PATH="$(brew --prefix qt@5);$HOME/knossos-deps" \
-                -DPython_FIND_STRATEGY=LOCATION -DPython_ROOT_DIR="$(brew --prefix python@3.12)"
+                -DCMAKE_PREFIX_PATH="$(brew --prefix qtbase);$HOME/knossos-deps"
 
       - name: Build
         run: cmake --build build -- -k 0 2>&1 | tee build.log
@@ -223,14 +206,12 @@ jobs:
           ln -sf "$HOME"/knossos-deps/lib/*.dylib build/knossos.app/Contents/Frameworks/
 
       - name: Smoke test (knossos exit)
-        # `exit` starts the app, imports from Python through PythonQt and quits after 5 s.
+        # `exit` starts the app and quits after 5 s; a non-zero exit fails the step.
         # Offscreen: a CI runner has no display to put a window on.
         run: |
           mkdir -p "$RUNNER_TEMP/home"
           HOME="$RUNNER_TEMP/home" QT_QPA_PLATFORM=offscreen \
               perl -e 'alarm 120; exec @ARGV' build/knossos.app/Contents/MacOS/knossos exit 2>&1 | tee smoke.log
-          if grep -q "Traceback" smoke.log; then echo "::error::Python raised during the smoke test"; exit 1; fi
-          grep -q "testing from PythonQt.QtGui import QPushButton" smoke.log || { echo "::error::the smoke test never reached its Python imports"; exit 1; }
 
       - name: Upload logs
         if: failure()

@@ -47,7 +47,7 @@
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QMessageBox>
-#include <QRegExpValidator>
+#include <QRegularExpressionValidator>
 #include <QSignalBlocker>
 #include <QStandardPaths>
 
@@ -532,7 +532,7 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
     showSkeletonsCheck.setChecked(true);
     showSkeletonsCheck.setToolTip(tr("Show skeletons in the slice viewports (%1).\n"
                                      "Hidden skeletons cannot be clicked either, so painting goes through them.")
-                                  .arg(QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_T).toString(QKeySequence::NativeText)));
+                                  .arg(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T).toString(QKeySequence::NativeText)));
     hideEmptyTreesCheck.setChecked(treeModel.hideEmpty);
     hideEmptyTreesCheck.setToolTip(tr("Leave trees without nodes out of the list: a new tree before its first node,\n"
                                       "or one whose nodes were all deleted."));
@@ -784,7 +784,7 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
 
     static auto filter = [](auto & regex, auto & model, const QString & filterText) {
         if (regex.isChecked()) {
-            model.setFilterRegExp(filterText);
+            model.setFilterRegularExpression(filterText);
         } else {
             model.setFilterFixedString(filterText);
         }
@@ -1024,7 +1024,7 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
             const bool done{dialog.exec() == QDialog::Accepted};
             return boost::make_optional(done, Skeletonizer::singleton().findNodeByNodeID(edit.text().toLongLong()));
         };
-        if (auto node = validatedInput(this, "Please enter node ID", QRegExpValidator{QRegExp{R"regex(\d+)regex"}})) {
+        if (auto node = validatedInput(this, "Please enter node ID", QRegularExpressionValidator{QRegularExpression{R"regex(\d+)regex"}})) {
             Skeletonizer::singleton().setActive(*node.get());
             Skeletonizer::singleton().jumpToNode(*node.get());
         }
@@ -1040,7 +1040,7 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
         Skeletonizer::singleton().jumpToNode(correspondingSynapse->getCleft()->nodes.front());
     });
     swapSynapseDirectionAction = nodeContextMenu.addAction("Reverse synapse direction");
-    swapSynapseDirectionAction->setShortcut(Qt::ControlModifier + Qt::ShiftModifier + Qt::Key_C);
+    swapSynapseDirectionAction->setShortcut(Qt::ControlModifier | Qt::ShiftModifier | Qt::Key_C);
     swapSynapseDirectionAction->setShortcutContext(Qt::ApplicationShortcut);
     QObject::connect(swapSynapseDirectionAction, &QAction::triggered, this, &SkeletonView::reverseSynapseDirection);
     addDisabledSeparator(nodeContextMenu);

@@ -806,12 +806,12 @@ void Segmentation::selectObjectFromSubObject(const uint64_t soid, const Coordina
     selectObject(objectFromSubobject(subobjectFromId(soid, position), position));
 }
 
-void Segmentation::selectObject(const uint64_t & objectIndex, const boost::optional<Coordinate> position) {
+void Segmentation::selectObject(const uint64_t & objectIndex, const std::optional<Coordinate> position) {
     if (objectIndex < objects.size()) {
         selectObject(objects[objectIndex]);
     }
-    if (position != boost::none) {
-        objects[objectIndex].location = position.get();
+    if (position) {
+        objects[objectIndex].location = *position;
     }
     emit selectionChanged();
 }

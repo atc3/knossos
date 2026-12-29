@@ -28,7 +28,6 @@
 #include "scriptengine/scripting.h"
 
 #include <QCoreApplication>
-#include <QDesktopWidget>
 #include <QFileDialog>
 #include <QProcess>
 #include <QSettings>

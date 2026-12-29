@@ -748,12 +748,12 @@ QString skelwsSeedHash(const treeListElement & tree) {
     hash.addData(QByteArrayLiteral("skelws seeds 2"));// never equal to a hash of the older form
     for (const auto & node : tree.nodes) {
         const qint64 v[3]{node.position.x, node.position.y, node.position.z};
-        hash.addData(reinterpret_cast<const char *>(v), sizeof v);
+        hash.addData(QByteArrayView{reinterpret_cast<const char *>(v), sizeof v});
         for (const auto & segment : node.segments) {
             if (segment.forward) {
                 const auto it = place.find(&segment.target);
                 const qint64 t = it != std::end(place) ? it->second : -1;
-                hash.addData(reinterpret_cast<const char *>(&t), sizeof t);
+                hash.addData(QByteArrayView{reinterpret_cast<const char *>(&t), sizeof t});
             }
         }
     }
@@ -770,11 +770,11 @@ QString seedHashOfIds(const treeListElement & tree, const std::unordered_map<std
     QCryptographicHash hash(QCryptographicHash::Md5);
     for (const auto & node : tree.nodes) {
         const qint64 v[4]{idOf(node), node.position.x, node.position.y, node.position.z};
-        hash.addData(reinterpret_cast<const char *>(v), sizeof v);
+        hash.addData(QByteArrayView{reinterpret_cast<const char *>(v), sizeof v});
         for (const auto & segment : node.segments) {
             if (segment.forward) {
                 const qint64 t = idOf(segment.target);
-                hash.addData(reinterpret_cast<const char *>(&t), sizeof t);
+                hash.addData(QByteArrayView{reinterpret_cast<const char *>(&t), sizeof t});
             }
         }
     }

@@ -406,7 +406,7 @@ Dataset::list_t Dataset::parseToml(const QUrl & configUrl, QString configData, c
 Dataset::list_t Dataset::parseWebKnossosJson(const QUrl &, const QString & json_raw) {
     const auto jmap = QJsonDocument::fromJson(json_raw.toUtf8()).object();
     decltype(Dataset::datasets) layers;
-    for (const auto & layer : static_cast<const QJsonArray>(jmap["dataSource"]["dataLayers"].toArray())) {
+    for (const QJsonValue layer : static_cast<const QJsonArray>(jmap["dataSource"]["dataLayers"].toArray())) {
         Dataset info;
         info.api = API::WebKnossos;
 
@@ -438,7 +438,7 @@ Dataset::list_t Dataset::parseWebKnossosJson(const QUrl &, const QString & json_
             static_cast<float>(scale_json[2].toDouble()),
         };
 
-        for (const auto & mag : static_cast<const QJsonArray>(layer["resolutions"].toArray())) {
+        for (const QJsonValue mag : static_cast<const QJsonArray>(layer["resolutions"].toArray())) {
             info.scales.emplace_back(info.scale.componentMul(floatCoordinate{
                 static_cast<float>(mag[0].toDouble()),
                 static_cast<float>(mag[1].toDouble()),

@@ -28,6 +28,8 @@
 #include <QThread>
 #include <QTimer>
 
+#include <optional>
+
 class Viewport3D : public ViewportBase {
     Q_OBJECT
     QThread timerThread;
@@ -62,7 +64,7 @@ public:
     explicit Viewport3D(QWidget *parent, ViewportType viewportType);
     virtual ~Viewport3D() override;
     virtual void showHideButtons(bool isShow) override;
-    void refocus(const boost::optional<Coordinate> position = boost::none);
+    void refocus(const std::optional<Coordinate> position = std::nullopt);
     void updateVolumeTexture();
     static inline bool showBoundariesInUm{false};
 

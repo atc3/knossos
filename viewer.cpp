@@ -38,7 +38,6 @@
 
 #include <QApplication>
 #include <QDebug>
-#include <QDesktopWidget>
 #include <QElapsedTimer>
 #include <QFutureSynchronizer>
 #include <QMetaObject>
@@ -1172,7 +1171,7 @@ void Viewer::reslice_notify(const std::size_t layerId) {
     reslice_notify_all(layerId);
 }
 
-void Viewer::reslice_notify_all(const std::size_t layerId, boost::optional<CoordOfCube> cubeCoord) {
+void Viewer::reslice_notify_all(const std::size_t layerId, std::optional<CoordOfCube> cubeCoord) {
     if (layerId >= window->viewportArb->resliceNecessary.size()) {
         return;// loader may notify for layers that don’t exist anymore
     }

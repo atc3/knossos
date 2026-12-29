@@ -57,6 +57,7 @@
  *      network dropped" into a confident, empty, wrong answer that then gets cached. */
 
 #include "dataset.h"
+#include "http1accessmanager.h"
 #include "segmentation/inventoryaccumulator.h"
 #include "segmentation/inventorychange.h"
 
@@ -309,7 +310,7 @@ private:
      * indices are padding. This is what tells the cursor which are real. */
     auto covers() const { return [this](const std::uint64_t code) { return inGrid(code); }; }
 
-    QNetworkAccessManager qnam;
+    Http1AccessManager qnam;
     Accumulator acc;
     ScanSpec spec;
     /* One buffer for all of them. Several replies can be outstanding, but each is decoded

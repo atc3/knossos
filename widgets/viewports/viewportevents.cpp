@@ -349,7 +349,7 @@ void startNodeSelection(const int x, const int y, const ViewportType vpType, con
 
 void ViewportBase::handleLinkToggle(const QMouseEvent & event) {
     auto * activeNode = state->skeletonState->activeNode;
-    auto clickedNode = pickNode(event.x(), event.y(), 10);
+    auto clickedNode = pickNode(event.position().toPoint().x(), event.position().toPoint().y(), 10);
     if (clickedNode && activeNode != nullptr) {
         checkedToggleNodeLink(*activeNode, clickedNode.get());
     }
@@ -377,7 +377,7 @@ void ViewportBase::handleMouseButtonMiddle(const QMouseEvent *event) {
 
 void ViewportOrtho::handleMouseButtonMiddle(const QMouseEvent *event) {
     if (event->modifiers().testFlag(Qt::NoModifier) && Annotation::singleton().annotationMode.testFlag(AnnotationMode::NodeEditing)) {
-        if (auto clickedNode = pickNode(event->x(), event->y(), 10)) {
+        if (auto clickedNode = pickNode(event->position().toPoint().x(), event->position().toPoint().y(), 10)) {
             draggedNode = &clickedNode.get();
         }
     }
@@ -549,11 +549,11 @@ void Viewport3D::handleMouseMotionLeftHold(const QMouseEvent *event) {
     if (event->modifiers() == Qt::NoModifier) {
         if (Segmentation::singleton().volume_render_toggle) {
             auto & seg = Segmentation::singleton();
-            seg.volume_mouse_move_x -= xrel(event->x());
-            seg.volume_mouse_move_y -= yrel(event->y());
+            seg.volume_mouse_move_x -= xrel(event->position().toPoint().x());
+            seg.volume_mouse_move_y -= yrel(event->position().toPoint().y());
         } else {
-            translateX += -xrel(event->x()) / screenPxXPerDataPx * Dataset::current().scales[0].x;
-            translateY += -yrel(event->y()) / screenPxXPerDataPx * Dataset::current().scales[0].x;
+            translateX += -xrel(event->position().toPoint().x()) / screenPxXPerDataPx * Dataset::current().scales[0].x;
+            translateY += -yrel(event->position().toPoint().y()) / screenPxXPerDataPx * Dataset::current().scales[0].x;
         }
         update();
     }
@@ -675,8 +675,8 @@ void ViewportOrtho::handleMouseButtonLeft(const QMouseEvent *event) {
 
 void Viewport3D::handleMouseMotionRightHold(const QMouseEvent *event) {
     if (event->modifiers() == Qt::NoModifier && state->skeletonState->rotationcounter == 0) {
-        state->skeletonState->rotdx += 90.0 * xrel(event->x()) / width();
-        state->skeletonState->rotdy += 90.0 * yrel(event->y()) / height();
+        state->skeletonState->rotdx += 90.0 * xrel(event->position().toPoint().x()) / width();
+        state->skeletonState->rotdy += 90.0 * yrel(event->position().toPoint().y()) / height();
         update();
     }
     ViewportBase::handleMouseMotionRightHold(event);

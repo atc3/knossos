@@ -158,7 +158,7 @@ ButtonListView::ButtonListView(DatasetModel & datasetModel, SortFilterProxy & pr
             auto currentUrl = QUrl(indexToEdit.data().toString());
             auto workingDir = currentUrl.isEmpty() || !currentUrl.isLocalFile() ? QDir::homePath() : QString("file://") + currentUrl.toLocalFile();
             return QFileDialog::getOpenFileUrl(this, "Select a KNOSSOS dataset", workingDir, "Dataset descriptor (*.conf *"
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
                                                                                                 ".k"
 #endif
                                                                                                 ".toml)").toString();
@@ -175,7 +175,7 @@ ButtonListView::ButtonListView(DatasetModel & datasetModel, SortFilterProxy & pr
 }
 
 void ButtonListView::addDatasetUrls(QDropEvent * e) {
-    auto index = indexAt(e->pos());
+    auto index = indexAt(e->position().toPoint());
     if (e->mimeData()->urls().size() == 1 && index.isValid()) {
         const auto droppedDataset = e->mimeData()->urls().first();
         model()->setData(index, droppedDataset);
@@ -339,7 +339,7 @@ DatasetLoadWidget::DatasetLoadWidget(QWidget *parent) : DialogVisibilityNotify(D
         adaptMemoryConsumption(Coordinate{cubeedge, cubeedge, !infos.empty() && infos.front().cubeShape.z == 1 ? 1 : cubeedge});
     });
     QObject::connect(&fovSpin, static_cast<void(QSpinBox::*)(int)>(&QSpinBox::valueChanged), [this](){ adaptMemoryConsumption(); });
-    QObject::connect(&segmentationOverlayCheckbox, &QCheckBox::stateChanged, [this](){ adaptMemoryConsumption(); });
+    QObject::connect(&segmentationOverlayCheckbox, &QCheckBox::toggled, [this](){ adaptMemoryConsumption(); });
     QObject::connect(&payloadSpin, static_cast<void(QSpinBox::*)(int)>(&QSpinBox::valueChanged), [](const int mib){
         Loader::Worker::payloadBudget = static_cast<std::size_t>(mib) * 1024 * 1024;
     });
@@ -432,10 +432,10 @@ void DatasetLoadWidget::updateDatasetInfo(const Dataset::list_t & datas) {
     }
 }
 
-void DatasetLoadWidget::adaptMemoryConsumption(boost::optional<Coordinate> cubeShape) {
+void DatasetLoadWidget::adaptMemoryConsumption(std::optional<Coordinate> cubeShape) {
     static Coordinate lastCubeShape;
     if (cubeShape) {
-        lastCubeShape = cubeShape.get();
+        lastCubeShape = *cubeShape;
     }
     const auto fov = fovSpin.value();
     auto mebibytes = (fov + lastCubeShape.x) * (fov + lastCubeShape.y) / std::pow(1024, 2);

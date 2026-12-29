@@ -206,7 +206,7 @@ NodesTab::NodesTab(QWidget *parent) : QWidget(parent) {
     QObject::connect(&propertyMinMaxButton, &QPushButton::clicked, []() { findAndSetPropertyRange(state->viewerState->highlightedNodePropertyByColor); });
     QObject::connect(&propertyLUTButton, &QPushButton::clicked, [this]() { loadNodeLUTRequest(); });
 
-    createGlobalAction(state->mainWindow, Qt::CTRL + Qt::Key_R, [this](){// R for radius
+    createGlobalAction(state->mainWindow, Qt::CTRL | Qt::Key_R, [this](){// R for radius
         overrideNodeRadiusCheck.toggle();
         overrideNodeRadiusCheck.clicked(overrideNodeRadiusCheck.isChecked());
     });

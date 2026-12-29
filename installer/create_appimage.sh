@@ -11,6 +11,7 @@ chmod +x linuxdeploy linuxdeploy-plugin-qt-x86_64.AppImage linuxdeploy-plugin-ch
 cd ..
 
 rm -vf depl/usr/bin/knossos
+export QMAKE=$(command -v qmake6 || command -v qmake)  # linuxdeploy-plugin-qt takes Qt from it; Arch calls Qt 6's qmake6
 time env NO_STRIP=true deploy-tools/linuxdeploy --appdir depl -e knossos -d ../knossos/installer/knossos.desktop -i ../knossos/resources/icons/knossos.png --plugin qt --plugin checkrt
 
 #time deploy-tools/linuxdeploy --appdir depl --output appimage
@@ -53,7 +54,7 @@ tar -xf $(find /var/cache/pacman/pkg -iname $(expac "%n-%v-*.pkg.tar.zst" glibc)
 
 set -x
 patchelf --add-needed libpthread.so.0 usr/bin/knossos
-patchelf --add-needed libQt5XcbQpa.so.5 usr/bin/knossos
+patchelf --add-needed libQt6XcbQpa.so.6 usr/bin/knossos
 patchelf --add-needed libdl.so.2 usr/bin/knossos
 cp -v usr/bin/knossos usr/bin/knossos-custom-glibc
 patchelf --set-interpreter glibc/usr/lib/ld-linux-x86-64.so.* usr/bin/knossos-custom-glibc
@@ -73,8 +74,10 @@ done
 for lib in OpenGL GLdispatch GLX GL GLU; do
 	optional_lib usr/lib/supplemental /usr/lib/lib$lib.so.*
 done
-optional_lib usr/lib/supplemental usr/lib/libpython*.so*
-rm -vf usr/lib/libpython*.so* # keeping it prioritized will warn about failing »import site«
+if compgen -G "usr/lib/libpython*.so*" >/dev/null; then # only a KNOSSOS_PYTHON build links Python
+	optional_lib usr/lib/supplemental usr/lib/libpython*.so*
+	rm -vf usr/lib/libpython*.so* # keeping it prioritized will warn about failing »import site«
+fi
 
 rm -v AppRun
 cp -v ../../knossos/installer/AppRun .

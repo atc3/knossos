@@ -485,23 +485,23 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
     {
     QSignalBlocker blocker{this};
     xml.readNextStartElement();// <things>
-    const auto rootTag = xml.name();
+    const auto rootTag = xml.name().toString();// a copy: on Qt 6 name() views the reader's buffer, which reading on overwrites
     while(xml.readNextStartElement()) {
-        if(xml.name() == "parameters") {
+        if(xml.name() == u"parameters") {
             while(xml.readNextStartElement()) {
                 QXmlStreamAttributes attributes = xml.attributes();
 
-                if (xml.name() == "experiment") {
+                if (xml.name() == u"experiment") {
                     experimentName = attributes.value("name").toString();
-                } else if (xml.name() == "createdin") {
+                } else if (xml.name() == u"createdin") {
                     skeletonState.skeletonCreatedInVersion = attributes.value("version").toString();
-                } else if(xml.name() == "lastsavedin") {
+                } else if(xml.name() == u"lastsavedin") {
                     skeletonState.skeletonLastSavedInVersion = attributes.value("version").toString();
-                } else if (xml.name() == "nodes_0_based") {
+                } else if (xml.name() == u"nodes_0_based") {
                     matlabCoordinates = false;
-                } else if (xml.name() == "node_position_numbering") {// legacy tag
+                } else if (xml.name() == u"node_position_numbering") {// legacy tag
                     matlabCoordinates = attributes.value("index_origin").toInt();
-                } else if(xml.name() == "MovementArea") {
+                } else if(xml.name() == u"MovementArea") {
                     const auto movementAreaMin = Annotation::singleton().movementAreaMin;
                     const auto movementAreaMax = Annotation::singleton().movementAreaMax;
                     const auto movementAreaSize = movementAreaMax - movementAreaMin;
@@ -538,19 +538,19 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
                         addNode(boost::none, movementAreaMax, tree, {{tr("movementAreaMax"),{}}});
                         Annotation::singleton().resetMovementArea();
                     }
-                } else if(xml.name() == "brush_lock") {
+                } else if(xml.name() == u"brush_lock") {
                     const auto mag = attributes.value("mag").toInt();
                     Annotation::singleton().magLock = Dataset::current().api == Dataset::API::PyKnossos ? mag - 1 : static_cast<int>(std::log2(mag));
-                } else if(xml.name() == "time") { // in case of a merge the current annotation's time is kept.
+                } else if(xml.name() == u"time") { // in case of a merge the current annotation's time is kept.
                     if (!merge) {
                         const auto ms = attributes.value("ms").toULongLong();
                         Annotation::singleton().setAnnotationTime(ms);
                     }
-                } else if(xml.name() == "activeNode") {
+                } else if(xml.name() == u"activeNode") {
                     if (!merge) {
                         activeNodeID = attributes.value("id").toULongLong();
                     }
-                } else if(xml.name() == "segmentation") {
+                } else if(xml.name() == u"segmentation") {
                     Segmentation::singleton().setBackgroundId(attributes.value("backgroundId").toULongLong());
                     Segmentation::singleton().setLockNewObjects(attributes.hasAttribute("lockNewObjects") ? static_cast<bool>(attributes.value("lockNewObjects").toInt()) : false);
                     if (attributes.hasAttribute("defaultMergeClass")) {
@@ -579,14 +579,14 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
                     if (attributes.hasAttribute("fillEnclosedHoles")) {
                         Segmentation::singleton().setFillEnclosedHoles(attributes.value("fillEnclosedHoles").toInt() != 0);
                     }
-                } else if(xml.name() == "editPosition") {
+                } else if(xml.name() == u"editPosition") {
                     loadedPosition = floatCoordinate(attributes.value("x").toDouble(), attributes.value("y").toDouble(), attributes.value("z").toDouble());
                     if (nmlScale) {
                         loadedPosition = (nmlScale.get() / Dataset::current().scales[0]).componentMul(loadedPosition.get()) - matlabCoordinates;
                     } else {
                         loadedPosition = loadedPosition.get() - matlabCoordinates;
                     }
-                } else if(xml.name() == "skeletonVPState") {
+                } else if(xml.name() == u"skeletonVPState") {
                     if (!merge) {
                           // non-working code for skelvp rotation and translation restoration
 //                        for (int j = 0; j < 16; ++j) {
@@ -595,8 +595,8 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
 //                        skeletonState.translateX = attributes.value("translateX").toFloat();
 //                        skeletonState.translateY = attributes.value("translateY").toFloat();
                     }
-                } else if(xml.name() == "vpSettingsZoom") {
-                    QStringRef attribute = attributes.value("XYPlane");
+                } else if(xml.name() == u"vpSettingsZoom") {
+                    auto attribute = attributes.value("XYPlane");
                     if(attribute.isNull() == false) {
                         state->viewer->window->viewportXY->texture.FOV = attribute.toString().toFloat();
                     }
@@ -611,8 +611,8 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
                     if (!attributes.value("SkelVP").isEmpty()) {
                         // zoom can only be applied meaningfully with working rotation and translation
                     }
-                } else if(xml.name() == "RadiusLocking") {
-                    QStringRef attribute = attributes.value("enableCommentLocking");
+                } else if(xml.name() == u"RadiusLocking") {
+                    auto attribute = attributes.value("enableCommentLocking");
                     if(attribute.isNull() == false) {
                         skeletonState.lockPositions = attribute.toString().toInt();
                     }
@@ -624,9 +624,9 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
                     if(attribute.isNull() == false) {
                         skeletonState.lockingComment = attribute.toString();
                     }
-                } else if(xml.name() == "idleTime") { // in case of a merge the current annotation's idleTime is kept.
+                } else if(xml.name() == u"idleTime") { // in case of a merge the current annotation's idleTime is kept.
                     if (!merge) {
-                        QStringRef attribute = attributes.value("ms");
+                        auto attribute = attributes.value("ms");
                         if (attribute.isNull() == false) {
                             const auto annotationTime = Annotation::singleton().getAnnotationTime();
                             const auto idleTime = attribute.toString().toInt();
@@ -634,7 +634,7 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
                             Annotation::singleton().setAnnotationTime(annotationTime - idleTime);
                         }
                     }
-                } else if(xml.name() == "scale") {
+                } else if(xml.name() == u"scale") {
                     const auto & attributes = xml.attributes();
                     nmlScale = floatCoordinate(attributes.value("x").toDouble(), attributes.value("y").toDouble(), attributes.value("z").toDouble());
                 } else if (knownElements.find(xml.name().toString()) == std::end(knownElements)) {// known but unused legacy elements are not reported
@@ -642,9 +642,9 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
                 }
                 xml.skipCurrentElement();
             }
-        } else if(xml.name() == "properties") {
+        } else if(xml.name() == u"properties") {
             while(xml.readNextStartElement()) {
-                if(xml.name() == "property") {
+                if(xml.name() == u"property") {
                     const auto attributes = xml.attributes();
                     const auto name = attributes.value("name").toString();
                     const auto type = attributes.value("type").toString();
@@ -660,11 +660,11 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
                 }
                 xml.skipCurrentElement();
             }
-        } else if(xml.name() == "branchpoints") {
+        } else if(xml.name() == u"branchpoints") {
             while(xml.readNextStartElement()) {
-                if(xml.name() == "branchpoint") {
+                if(xml.name() == u"branchpoint") {
                     QXmlStreamAttributes attributes = xml.attributes();
-                    QStringRef attribute = attributes.value("id");
+                    auto attribute = attributes.value("id");
                     if(attribute.isNull() == false) {
                         std::uint64_t nodeID = attribute.toULongLong();;
                         branchVector.emplace_back(nodeID);
@@ -674,14 +674,14 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
                 }
                 xml.skipCurrentElement();
             }
-        } else if(xml.name() == "comments") {
+        } else if(xml.name() == u"comments") {
             // comments must be buffered and can only be set after thing nodes were parsed
             // and the skeleton structure was created. This is necessary, because sometimes the
             // comments node comes before the thing nodes.
             while(xml.readNextStartElement()) {
-                if(xml.name() == "comment") {
+                if(xml.name() == u"comment") {
                     QXmlStreamAttributes attributes = xml.attributes();
-                    QStringRef attribute = attributes.value("node");
+                    auto attribute = attributes.value("node");
                     std::uint64_t nodeID = attribute.toULongLong();
                     attribute = attributes.value("content");
                     if((!attribute.isNull()) && (!attribute.isEmpty())) {
@@ -692,7 +692,7 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
                 }
                 xml.skipCurrentElement();
             }
-        } else if(xml.name() == "thing") {
+        } else if(xml.name() == u"thing") {
             decltype(treeListElement::treeID) treeID{0};
             bool render = true;
             bool okr{false}, okg{false}, okb{false}, oka{false};
@@ -701,21 +701,21 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
             for (const auto & attribute : xml.attributes()) {
                 const auto & name = attribute.name();
                 const auto & value = attribute.value();
-                if (name == "id") {
+                if (name == u"id") {
                     bool ok;
                     treeID = value.toULongLong(&ok);
                     if (!ok) {
                         treeID = value.toDouble();
                     }
-                } else if (name == "visible") {
+                } else if (name == u"visible") {
                     render = value.toInt();
-                } else if (name == "color.r") {
+                } else if (name == u"color.r") {
                     red = value.toFloat(&okr);
-                } else if (name == "color.g") {
+                } else if (name == u"color.g") {
                     green = value.toFloat(&okg);
-                } else if (name == "color.b") {
+                } else if (name == u"color.b") {
                     blue = value.toFloat(&okb);
-                } else if (name == "color.a") {
+                } else if (name == u"color.a") {
                     alpha = value.toFloat(&oka);
                 } else {
                     properties.insert(name.toString(), value.toString());
@@ -737,9 +737,9 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
             }
 
             while (xml.readNextStartElement()) {
-                if(xml.name() == "nodes") {
+                if(xml.name() == u"nodes") {
                     while(xml.readNextStartElement()) {
-                        if(xml.name() == "node") {
+                        if(xml.name() == u"node") {
                             boost::optional<decltype(nodeListElement::nodeID)> nodeID;
                             float radius = skeletonState.defaultNodeRadius;
                             Coordinate currentCoordinate;
@@ -750,23 +750,23 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
                             for (const auto & attribute : xml.attributes()) {
                                 const auto & name = attribute.name();
                                 const auto & value = attribute.value();
-                                if (name == "id") {
+                                if (name == u"id") {
                                     nodeID = value.toULongLong();
-                                } else if (name == "radius") {
+                                } else if (name == u"radius") {
                                     radius = (nmlScale ? nmlScale->x / Dataset::current().scales[0].x : 1) * value.toDouble();
-                                } else if (name == "x") {
+                                } else if (name == u"x") {
                                     currentCoordinate.x = std::round((nmlScale ? nmlScale->x / Dataset::current().scales[0].x : 1) * value.toDouble()) - matlabCoordinates;
-                                } else if (name == "y") {
+                                } else if (name == u"y") {
                                     currentCoordinate.y = std::round((nmlScale ? nmlScale->y / Dataset::current().scales[0].y : 1) * value.toDouble()) - matlabCoordinates;
-                                } else if (name == "z") {
+                                } else if (name == u"z") {
                                     currentCoordinate.z = std::round((nmlScale ? nmlScale->z / Dataset::current().scales[0].z : 1) * value.toDouble()) - matlabCoordinates;
-                                } else if (name == "inVp") {
+                                } else if (name == u"inVp") {
                                     inVP = static_cast<ViewportType>(value.toInt());
-                                } else if (name == "inMag") {
+                                } else if (name == u"inMag") {
                                     inMag = {value.toInt()};
-                                } else if (name == "time") {
+                                } else if (name == u"time") {
                                     ms = {value.toULongLong()};
-                                } else if (name != "comment") { // comments are added later in the comments section
+                                } else if (name != u"comment") { // comments are added later in the comments section
                                     const auto property = name.toString();
                                     properties.insert(property, value.toString());
                                 }
@@ -783,9 +783,9 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
                         }
                         xml.skipCurrentElement();
                     } // end while nodes
-                } else if(xml.name() == "edges") {
+                } else if(xml.name() == u"edges") {
                     while(xml.readNextStartElement()) {
-                        if(xml.name() == "edge") {
+                        if(xml.name() == u"edge") {
                             const auto attributes = xml.attributes();
                             std::uint64_t sourceNodeId = attributes.value("source").toULongLong();
                             std::uint64_t targetNodeId = attributes.value("target").toULongLong();
@@ -810,7 +810,7 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
         throw std::runtime_error(tr("loadXmlSkeleton xml error in line %2: »%1«").arg(xml.errorString()).arg(xml.lineNumber()).toStdString());
     }
     if (rootTag != "things") {
-        throw std::runtime_error{tr("loadXmlSkeleton: expected root tag <things>, got »%1«").arg(xml.name()).toStdString()};
+        throw std::runtime_error{tr("loadXmlSkeleton: expected root tag <things>, got »%1«").arg(rootTag).toStdString()};
     }
 
 

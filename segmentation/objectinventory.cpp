@@ -278,7 +278,7 @@ CacheContents readCache(const QString & path, const Dataset & layer, const int m
     crcIn.setByteOrder(QDataStream::LittleEndian);
     crcIn >> storedCrc;
     const auto checked = blob + aheadBlob;// version 1 has no ahead blob, so this is unchanged for it
-    if (storedCrc != qChecksum(checked.constData(), static_cast<uint>(checked.size()))) {
+    if (storedCrc != qChecksum(QByteArrayView{checked})) {
         return out;
     }
     out.records.resize(recordCount);
@@ -344,7 +344,7 @@ bool writeCacheFile(const QString & path, const Dataset & layer, const int mag, 
     {
         QDataStream out(&crc, QIODevice::WriteOnly);
         out.setByteOrder(QDataStream::LittleEndian);
-        out << static_cast<quint32>(qChecksum(checked.constData(), static_cast<uint>(checked.size())));
+        out << static_cast<quint32>(qChecksum(QByteArrayView{checked}));
     }
     file.write(crc);
     return file.commit();

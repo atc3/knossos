@@ -126,9 +126,9 @@ CommentsTab::CommentsTab(QWidget *parent) : QWidget(parent) {
     checkboxLayout->addWidget(&useCommentColorCheckbox);
     checkboxLayout->addWidget(&useCommentRadiusCheckbox);
     checkboxLayout->addWidget(&appendCommentCheckbox);
-    QObject::connect(&useCommentColorCheckbox, &QCheckBox::stateChanged, [this](bool checked) { CommentSetting::useCommentNodeColor = checked; commentsTable.header()->setSectionHidden(2, !checked); });
-    QObject::connect(&useCommentRadiusCheckbox, &QCheckBox::stateChanged, [this](bool checked) { CommentSetting::useCommentNodeRadius = checked; commentsTable.header()->setSectionHidden(3, !checked); });
-    QObject::connect(&appendCommentCheckbox, &QCheckBox::stateChanged, [](bool checked) { CommentSetting::appendComment = checked;});
+    QObject::connect(&useCommentColorCheckbox, &QCheckBox::toggled, [this](bool checked) { CommentSetting::useCommentNodeColor = checked; commentsTable.header()->setSectionHidden(2, !checked); });
+    QObject::connect(&useCommentRadiusCheckbox, &QCheckBox::toggled, [this](bool checked) { CommentSetting::useCommentNodeRadius = checked; commentsTable.header()->setSectionHidden(3, !checked); });
+    QObject::connect(&appendCommentCheckbox, &QCheckBox::toggled, [](bool checked) { CommentSetting::appendComment = checked;});
 
     commentsTable.setModel(&commentModel);
     commentsTable.setAllColumnsShowFocus(true);
@@ -162,7 +162,7 @@ void CommentsTab::loadSettings() {
     }
     useCommentColorCheckbox.setChecked(settings.value(CUSTOM_COMMENT_NODECOLOR, true).toBool());
     useCommentRadiusCheckbox.setChecked(settings.value(CUSTOM_COMMENT_NODERADIUS, false).toBool());
-    useCommentRadiusCheckbox.stateChanged(useCommentRadiusCheckbox.isChecked());
+    emit useCommentRadiusCheckbox.toggled(useCommentRadiusCheckbox.isChecked());
     appendCommentCheckbox.setChecked(settings.value(CUSTOM_COMMENT_APPEND, false).toBool());
     settings.endGroup();
 }

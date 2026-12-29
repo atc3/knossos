@@ -794,7 +794,7 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
                                "in that one step. Delete or Backspace does it while this list has focus, and\n"
                                "%1 from anywhere, on the object . and , last moved to.\n"
                                "Backspace in a viewport erases the object selected there instead, every\n"
-                               "label of it, whether or not the list is on it.").arg(QKeySequence(Qt::CTRL + Qt::Key_Backspace).toString(QKeySequence::NativeText))
+                               "label of it, whether or not the list is on it.").arg(QKeySequence(Qt::CTRL | Qt::Key_Backspace).toString(QKeySequence::NativeText))
                                                                                 .arg(QKeySequence(Qt::CTRL).toString(QKeySequence::NativeText).remove('+')));
     magCombo.setToolTip(tr("How much detail to read. Coarser is much faster but misses small objects."));
     minVoxelsSpin.setRange(0, 1000000000);
@@ -1276,7 +1276,7 @@ void ObjectInventoryView::applyFilterFromControls(const bool keepOrder) {
     }
     appliedIdRange = {minIdEdit.text(), maxIdEdit.text()};
     const auto tagChoice = tagCombo.currentData();
-    if (tagChoice.type() == QVariant::String) {
+    if (tagChoice.typeId() == QMetaType::QString) {
         // a tag nobody carries interns to 0, which would mean "no filter": show nothing instead
         const auto id = objinv::Inventory::singleton().tagIdOf(tagChoice.toString());
         f.tag = id != 0 ? id : objinv::Filter::ANY_TAG - 1;
@@ -1294,7 +1294,7 @@ void ObjectInventoryView::applyFilterFromControls(const bool keepOrder) {
 void ObjectInventoryView::refreshTagCombo() {
     const auto previous = tagCombo.currentData();
     auto names = objinv::Inventory::singleton().tagsInUse();
-    if (previous.type() == QVariant::String && !names.contains(previous.toString())) {
+    if (previous.typeId() == QMetaType::QString && !names.contains(previous.toString())) {
         names << previous.toString();
     }
     const QSignalBlocker blocker(tagCombo);

@@ -30,7 +30,6 @@
 
 #include <QApplication>
 #include <QClipboard>
-#include <QDesktopWidget>
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QSpacerItem>
