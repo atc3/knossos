@@ -1266,7 +1266,14 @@ bool SkeletonView::eventFilter(QObject * watched, QEvent * event) {
             // claim the key first: Return is also the application shortcut that accepts an interpolated
             // shape, and the view itself would open a comment for editing with it on macOS
             event->accept();
-            if (event->type() == QEvent::KeyPress) {
+            /* Only a Return the table itself got goes to the tree. One typed into a comment being
+             * edited reaches the table too, passed on by the editor after its delegate has queued
+             * saving the comment; going to the tree then marked it visited, which rebuilt the table
+             * and closed the editor before the comment was saved. Swallowed here, it saves the
+             * comment and hands the focus back to the table, so the next Return goes to the tree. */
+            const auto * focus = QApplication::focusWidget();
+            const bool fromEditor = focus != nullptr && focus != &treeView && treeView.isAncestorOf(focus);
+            if (event->type() == QEvent::KeyPress && !fromEditor) {
                 jumpToSelectedTree();
             }
             return true;
