@@ -169,6 +169,8 @@ class DatasetLoadWidget : public DialogVisibilityNotify {
     QCheckBox segmentationOverlayCheckbox{"load segmentation overlay"};
     QSpinBox payloadSpin;// MiB of downloaded blocks kept in memory (Loader::Worker::payloadBudget)
     QLabel payloadLabel{tr("MiB of recently downloaded blocks kept in memory")};
+    QSpinBox diskCacheSpin;// MiB of downloaded blocks kept on disk (RevalidatingDiskCache::budgetMib)
+    QLabel diskCacheLabel{tr("MiB of downloaded blocks kept on disk")};
     QLabel reloadRequiredLabel{tr("Reload dataset for changes to take effect.")};
     QHBoxLayout buttonHLayout;
     QPushButton processButton{"Load Dataset"};

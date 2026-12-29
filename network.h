@@ -4,6 +4,7 @@
 #include <QByteArray>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
+#include <QNetworkDiskCache>
 #include <QObject>
 #include <QPair>
 #include <QString>
@@ -12,6 +13,7 @@
 #include <QtCore/QtGlobal>
 #include <QtGlobal>
 
+#include <atomic>
 #include <iterator>
 #include <utility>
 
@@ -41,6 +43,31 @@ template <typename T> struct WidgetDisabler {
             focusWidget->setFocus();
         }
     }
+};
+
+/* Downloads kept on disk between sessions. It never trusts its own copy: every use asks the
+ * server whether the file changed (If-None-Match / If-Modified-Since), and only a 304 serves the
+ * copy. So a dataset regenerated on the server is never shown stale, and an unchanged one costs a
+ * round trip instead of the whole file.
+ *
+ * Only public Google Cloud Storage objects are kept: no user name or password in the URL, and no
+ * query, which is where signed URLs and CDN tokens go. Anything that needs credentials (an
+ * Ariadne dataset, say) never reaches the disk. One per QNetworkAccessManager, used on its
+ * thread, each in its own folder. */
+class RevalidatingDiskCache : public QNetworkDiskCache {
+  public:
+    // MiB budget for downloaded blocks, from the dataset dialog; 0 keeps nothing and empties the cache
+    static std::atomic<qint64> budgetMib;
+    // folder name under the cache location; at most capMib of the budget
+    RevalidatingDiskCache(const QString& name, qint64 capMib = -1);
+    static bool keeps(const QUrl& url);
+    QNetworkCacheMetaData metaData(const QUrl& url) override;
+    QIODevice* prepare(const QNetworkCacheMetaData& metaData) override;
+    void updateMetaData(const QNetworkCacheMetaData& metaData) override;
+
+  private:
+    qint64 capMib;
+    void applyBudget();
 };
 
 class Network : public QObject {

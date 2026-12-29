@@ -185,6 +185,13 @@ Loader::Controller::MemoryReport Loader::Controller::memoryReport() {
         report.slotsCapacity = worker->slotPool.size() * static_cast<std::size_t>(std::pow(state->M, 3));
         report.payloadBlocks = worker->payloadLru.size();
         report.payloadBytes = worker->payloadBytes;
+        if (const auto * cache = qobject_cast<QNetworkDiskCache *>(worker->qnam.cache())) {
+            report.diskBytes = cache->cacheSize();
+            report.diskCapacity = cache->maximumCacheSize();
+            report.diskFolder = cache->cacheDirectory();
+        }
+        report.downloads = worker->fromNetwork + worker->fromPrefetch;
+        report.fromDisk = worker->fromDiskCache;
         QMutexLocker lock{&worker->snappyCacheMutex};
         for (const auto & layer : worker->snappyCache) {
             for (const auto & mag : layer) {
@@ -316,6 +323,7 @@ std::vector<CoordOfCube> Loader::Worker::DcoiFromPos(const Coordinate & cpos, co
 
 Loader::Worker::Worker() {
     qnam.setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);// default is manual redirect
+    qnam.setCache(new RevalidatingDiskCache{"loader"});// owned by qnam, so it moves to the loader thread with it
 }
 
 Loader::Worker::~Worker() {
@@ -848,6 +856,7 @@ auto Loader::Worker::dropPrefetch(decltype(prefetches)::iterator it) -> decltype
         payloadStore(key.layerId, key.mag, key.cube, reply->read(reply->bytesAvailable()));// arrived, not yet handled
         prefetchDone.insert(key);
         ++fromPrefetch;
+        fromDiskCache += reply->attribute(QNetworkRequest::SourceIsFromCacheAttribute).toBool();
     } else if (reply->isFinished() && reply->error() != QNetworkReply::OperationCanceledError) {
         prefetchFailed.insert(key);
     } else {
@@ -982,6 +991,7 @@ void Loader::Worker::startPrefetches() {
                 payloadStore(key.layerId, key.mag, key.cube, reply->read(reply->bytesAvailable()));
                 prefetchDone.insert(key);
                 ++fromPrefetch;
+                fromDiskCache += reply->attribute(QNetworkRequest::SourceIsFromCacheAttribute).toBool();
             } else if (reply->error() != QNetworkReply::OperationCanceledError) {
                 prefetchFailed.insert(key);// a 404, say: asking again would only get another
             }
@@ -1282,6 +1292,7 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                     buffer->open(QIODevice::ReadOnly);
                     payloadStore(layerId, loaderMagnification, cubeCoord, std::move(bytes));
                     ++fromNetwork;
+                    fromDiskCache += maybeReply->attribute(QNetworkRequest::SourceIsFromCacheAttribute).toBool();
                     downloads.erase(cubeCoord);
                     io.deleteLater();
                     decompressFrom(*buffer);

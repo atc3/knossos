@@ -5,12 +5,14 @@
 #include "stateInfo.h"
 #include "viewer.h"
 
+#include <QDateTime>
 #include <QDebug>
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QJsonValue>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QStandardPaths>
 #include <QUrl>
 #include <QVariant>
 #include <QtCore/qglobal.h>
@@ -23,9 +25,74 @@
 #include <stdexcept>
 #include <vector>
 
+std::atomic<qint64> RevalidatingDiskCache::budgetMib{4096};
+
+namespace {
+QByteArray cachedHeader(const QNetworkCacheMetaData& metaData, const QByteArray& name) {
+    for (const auto& header : metaData.rawHeaders()) {
+        if (header.first.compare(name, Qt::CaseInsensitive) == 0) {
+            return header.second;
+        }
+    }
+    return {};
+}
+/* Past its expiry, so Qt asks the server before every use. That also makes it safe to keep a
+ * "no-cache" reply, which only forbids using it unasked: GCS sends that for annotations. */
+QNetworkCacheMetaData stale(QNetworkCacheMetaData metaData) {
+    metaData.setExpirationDate(QDateTime::fromSecsSinceEpoch(0, Qt::UTC));
+    metaData.setSaveToDisk(true);
+    return metaData;
+}
+} // namespace
+
+RevalidatingDiskCache::RevalidatingDiskCache(const QString& name, const qint64 capMib) :
+    capMib{capMib} {
+    setCacheDirectory(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
+                      "/network/" + name);
+}
+
+bool RevalidatingDiskCache::keeps(const QUrl& url) {
+    const auto host = url.host();
+    const bool gcs = host == "storage.googleapis.com" || host.endsWith(".storage.googleapis.com");
+    return gcs && url.scheme() == "https" && url.userInfo().isEmpty() && !url.hasQuery();
+}
+
+void RevalidatingDiskCache::applyBudget() {
+    const auto mib = capMib < 0 ? budgetMib.load() : std::min(budgetMib.load(), capMib);
+    if (maximumCacheSize() != mib * 1024 * 1024) {
+        setMaximumCacheSize(mib * 1024 * 1024); // smaller: removes the oldest files now
+    }
+}
+
+QNetworkCacheMetaData RevalidatingDiskCache::metaData(const QUrl& url) {
+    applyBudget();
+    if (!keeps(url) || maximumCacheSize() == 0) {
+        return {};
+    }
+    const auto metaData = QNetworkDiskCache::metaData(url);
+    return metaData.isValid() ? stale(metaData) : metaData;
+}
+
+QIODevice* RevalidatingDiskCache::prepare(const QNetworkCacheMetaData& metaData) {
+    applyBudget();
+    const bool validator =
+        !cachedHeader(metaData, "etag").isEmpty() || metaData.lastModified().isValid();
+    if (!metaData.isValid() || !keeps(metaData.url()) || maximumCacheSize() == 0 || !validator ||
+        cachedHeader(metaData, "cache-control").toLower().contains("no-store")) {
+        return nullptr; // without an ETag or a date to ask about, every use would download it again
+    }
+    return QNetworkDiskCache::prepare(stale(metaData));
+}
+
+void RevalidatingDiskCache::updateMetaData(const QNetworkCacheMetaData&) {
+    // after a 304 the stored copy stands; rewriting it would copy the whole file for a new date
+}
+
 Network::Network(const QObject*) {
     manager.setRedirectPolicy(
         QNetworkRequest::NoLessSafeRedirectPolicy); // default is manual redirect
+    // dataset files and annotations opened from a URL: a .k.zip can be large, and is often reopened
+    manager.setCache(new RevalidatingDiskCache{"main", 1024});
 }
 
 std::pair<int, int> Network::checkOnlineMags(const QUrl& url) {
