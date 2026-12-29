@@ -5,12 +5,20 @@
 #include "stateInfo.h"
 #include "viewer.h"
 
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
 #include <QDebug>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QMultiMap>
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QJsonValue>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QStandardPaths>
 #include <QUrl>
 #include <QVariant>
 #include <QtCore/qglobal.h>
@@ -18,14 +26,164 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <numeric>
 #include <stdexcept>
 #include <vector>
 
+std::atomic<qint64> RevalidatingDiskCache::budgetMib{2048};
+
+namespace {
+QByteArray cachedHeader(const QNetworkCacheMetaData& metaData, const QByteArray& name) {
+    for (const auto& header : metaData.rawHeaders()) {
+        if (header.first.compare(name, Qt::CaseInsensitive) == 0) {
+            return header.second;
+        }
+    }
+    return {};
+}
+/* Past its expiry, so Qt asks the server before every use. That also makes it safe to keep a
+ * "no-cache" reply, which only forbids using it unasked: GCS sends that for annotations. */
+QNetworkCacheMetaData stale(QNetworkCacheMetaData metaData) {
+    metaData.setExpirationDate(QDateTime::fromSecsSinceEpoch(0, Qt::UTC));
+    metaData.setSaveToDisk(true);
+    return metaData;
+}
+} // namespace
+
+RevalidatingDiskCache::RevalidatingDiskCache(const Use use) : use{use} {
+    setCacheDirectory(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
+                      (use == Use::Blocks ? "/network/loader" : "/network/main"));
+}
+
+qint64 RevalidatingDiskCache::shareMib(const Use use) {
+    const auto total = budgetMib.load();
+    const auto files = std::min<qint64>(total / 4, 512); // a starter annotation is ~15 MB
+    return use == Use::Files ? files : total - files;
+}
+
+bool RevalidatingDiskCache::keeps(const QUrl& url) {
+    const auto host = url.host();
+    const bool gcs = host == "storage.googleapis.com" || host.endsWith(".storage.googleapis.com");
+    return gcs && url.scheme() == "https" && url.userInfo().isEmpty() && !url.hasQuery();
+}
+
+void RevalidatingDiskCache::applyBudget() {
+    const auto bytes = shareMib(use) * 1024 * 1024;
+    if (maximumCacheSize() != bytes) {
+        setMaximumCacheSize(bytes); // smaller: expire() makes room now
+    }
+}
+
+QNetworkCacheMetaData RevalidatingDiskCache::metaData(const QUrl& url) {
+    applyBudget();
+    if (!keeps(url) || maximumCacheSize() == 0) {
+        return {};
+    }
+    const auto metaData = QNetworkDiskCache::metaData(url);
+    return metaData.isValid() ? stale(metaData) : metaData;
+}
+
+/* QNetworkDiskCache keeps the name private, so this repeats it: a SHA-1 of the URL without its
+ * password and fragment, its first 8 bytes printed in base 36 and cut to 8 characters, in one of
+ * 16 folders picked by the last of them. Only used to stamp a file when it is read; should a Qt
+ * version name its files otherwise, nothing is found to stamp and eviction goes by download
+ * order instead, which is QNetworkDiskCache's own. */
+QString RevalidatingDiskCache::fileFor(const QString& cacheDirectory, const QUrl& url) {
+    QUrl clean{url};
+    clean.setPassword({});
+    clean.setFragment({});
+    const auto sha = QCryptographicHash::hash(clean.toEncoded(), QCryptographicHash::Sha1);
+    qlonglong first8;// signed, as Qt reads it; Qt 6 writes a negative one with a minus sign, Qt 5 without
+    std::memcpy(&first8, sha.constData(), sizeof(first8));
+    const auto id = QByteArray::number(first8, 36).left(8);
+    const auto folder = static_cast<uint>(id.at(id.size() - 1)) % 16;
+    const int version{QT_VERSION_MAJOR >= 6 ? 9 : 8};// QNetworkDiskCache's CACHE_VERSION: its folder is data<version>
+    return QDir{cacheDirectory}.filePath(QString{"data%1/%2/%3.d"}.arg(version).arg(folder, 0, 16).arg(QString::fromLatin1(id)));
+}
+
+QIODevice* RevalidatingDiskCache::data(const QUrl& url) {
+    auto* device = QNetworkDiskCache::data(url);
+    if (device != nullptr) { // served after a 304: stamp it read now, for expire()
+        QFile file{fileFor(cacheDirectory(), url)};
+        // writable, which Windows wants for a time stamp; ExistingOnly, so a name that misses creates nothing
+        if (file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly)) {
+            file.setFileTime(QDateTime::currentDateTimeUtc(), QFileDevice::FileModificationTime);
+        }
+    }
+    return device;
+}
+
+QIODevice* RevalidatingDiskCache::prepare(const QNetworkCacheMetaData& metaData) {
+    applyBudget();
+    const bool validator =
+        !cachedHeader(metaData, "etag").isEmpty() || metaData.lastModified().isValid();
+    if (!metaData.isValid() || !keeps(metaData.url()) || maximumCacheSize() == 0 || !validator ||
+        cachedHeader(metaData, "cache-control").toLower().contains("no-store")) {
+        return nullptr; // without an ETag or a date to ask about, every use would download it again
+    }
+    return QNetworkDiskCache::prepare(stale(metaData));
+}
+
+void RevalidatingDiskCache::updateMetaData(const QNetworkCacheMetaData&) {
+    // after a 304 the stored copy stands; rewriting it would copy the whole file for a new date
+}
+
+void RevalidatingDiskCache::insert(QIODevice* device) {
+    // QNetworkDiskCache calls expire() before it writes the file, so expire() counts it from here
+    inserting = device != nullptr ? device->size() + 1024 : 0; // 1024 for the header, as Qt estimates it
+    if (knownBytes >= 0) {
+        knownBytes += inserting;
+    }
+    QNetworkDiskCache::insert(device);
+    inserting = 0;
+}
+
+/* Called by QNetworkDiskCache after an insert, when the maximum shrinks, and to measure it once.
+ * Its own version drops the files downloaded first, so the blocks of the dataset used every day
+ * would go before ones read once a month ago. This drops what has gone unread the longest:
+ * data() stamps a file each time it is served, and a new file is stamped when written. Down to
+ * 90%, as QNetworkDiskCache does, so that it is not run again for the next file. */
+qint64 RevalidatingDiskCache::expire() {
+    if (knownBytes >= 0 && knownBytes <= maximumCacheSize()) {
+        return knownBytes; // asked after every insert: walking the folder each time would be slow
+    }
+    QMultiMap<QDateTime, QString> byLastUse;
+    qint64 total{0};
+    const auto now = QDateTime::currentDateTimeUtc();
+    QDirIterator it{cacheDirectory(), QDir::Files, QDirIterator::Subdirectories};
+    while (it.hasNext()) {
+        const auto path = it.next();
+        const auto info = it.fileInfo();
+        if (!path.endsWith(".d")) {
+            continue;
+        }
+        if (path.contains("/prepared/")) { // a download being written, or left behind by a crash
+            if (info.fileTime(QFileDevice::FileModificationTime).secsTo(now) > 24 * 3600) {
+                QFile::remove(path);
+            }
+            continue;
+        }
+        byLastUse.insert(info.fileTime(QFileDevice::FileModificationTime), path);
+        total += info.size();
+    }
+    const auto goal = maximumCacheSize() * 9 / 10;
+    for (auto entry = byLastUse.cbegin(); entry != byLastUse.cend() && total + inserting > goal; ++entry) {
+        const auto size = QFileInfo{entry.value()}.size();
+        if (QFile::remove(entry.value())) {
+            total -= size;
+        }
+    }
+    knownBytes = total + inserting;
+    return knownBytes;
+}
+
 Network::Network(const QObject*) {
     manager.setRedirectPolicy(
         QNetworkRequest::NoLessSafeRedirectPolicy); // default is manual redirect
+    // dataset files and annotations opened from a URL: a .k.zip can be large, and is often reopened
+    manager.setCache(new RevalidatingDiskCache{RevalidatingDiskCache::Use::Files});
 }
 
 std::pair<int, int> Network::checkOnlineMags(const QUrl& url) {

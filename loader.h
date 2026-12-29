@@ -250,6 +250,8 @@ public://matsch
     /* Where blocks came from, for the shape-interpolation commit's log line: one count per
      * block made resident, by source. Only ever read as a difference across an operation. */
     std::atomic<std::uint64_t> fromNetwork{0}, fromPayloadCache{0}, fromEdits{0}, fromPrefetch{0};
+    // of the replies counted in fromNetwork and fromPrefetch, those the server said were unchanged, read from disk
+    std::atomic<std::uint64_t> fromDiskCache{0};
     using CacheQueue = std::unordered_set<CoordOfCube>;
     std::vector<std::vector<CacheQueue>> modifiedCacheQueue;
     using SnappySet = std::unordered_map<CoordOfCube, std::string>;
@@ -351,6 +353,9 @@ public:
         std::size_t slotsTotal{0}, slotsFree{0}, slotBytes{0}, slotsCapacity{0};
         std::size_t snappyCubes{0}, snappyBytes{0};
         std::size_t payloadBlocks{0}, payloadBytes{0};
+        qint64 diskBytes{0}, diskCapacity{0};// RevalidatingDiskCache
+        QString diskFolder;
+        std::uint64_t downloads{0}, fromDisk{0};
     };
     MemoryReport memoryReport();
 
