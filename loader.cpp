@@ -327,6 +327,7 @@ Loader::Worker::Worker() {
 }
 
 Loader::Worker::~Worker() {
+    quitting = true;
     abortDownloadsFinishDecompression();
 
     qDebug() << "solitaryConfinement waiting for" << solitaryConfinement.size();
@@ -425,10 +426,7 @@ void Loader::Worker::snappyCacheSupplySnappy(const std::size_t layerId, const Co
         if (openIt != std::end(slotOpen[layerId])) {
             openIt->second->cancel();
         }
-        auto downloadIt = slotDownload[layerId].find(cubeCoord);
-        if (downloadIt != std::end(slotDownload[layerId])) {
-            downloadIt->second->abort();
-        }
+        cancelDownload(layerId, cubeCoord);
         auto decompressionIt = slotDecompression[layerId].find(cubeCoord);
         if (decompressionIt != std::end(slotDecompression[layerId])) {
             decompressionIt->second->waitForFinished();
@@ -454,9 +452,7 @@ void Loader::Worker::snappyCacheReplace(const std::size_t layerId, const quint64
             if (auto openIt = slotOpen[layerId].find(cubeCoord); openIt != std::end(slotOpen[layerId])) {
                 openIt->second->cancel();
             }
-            if (auto downloadIt = slotDownload[layerId].find(cubeCoord); downloadIt != std::end(slotDownload[layerId])) {
-                downloadIt->second->abort();
-            }
+            cancelDownload(layerId, cubeCoord);
             if (auto decompressionIt = slotDecompression[layerId].find(cubeCoord); decompressionIt != std::end(slotDecompression[layerId])) {
                 decompressionIt->second->waitForFinished();
             }
@@ -519,17 +515,180 @@ void Loader::Worker::moveToThread(QThread *targetThread) {
     QObject::moveToThread(targetThread);
 }
 
-template<typename Downloads, typename Func>
-void abortDownloads(Downloads & downloads, Func keep) {
-    std::vector<CoordOfCube> abortQueue;
-    for (auto && elem : downloads) {
-        if (!keep(elem.first)) {
-            abortQueue.emplace_back(elem.first);
-        }
+/* Block downloads over HTTP/2.
+ *
+ * Over HTTP/2 all blocks from a server share one connection instead of Qt's six, so no download
+ * waits for a free connection, and a cancelled one costs a stream reset rather than a closed
+ * connection and a new TLS handshake. Only over https, where the server picks the protocol: one
+ * without HTTP/2 answers in HTTP/1.1 as before, and is then treated as such (http1Hosts).
+ *
+ * Resets are what make it fragile, for two reasons:
+ * - Qt 6 remembers only the last 100 streams it reset (QHttp2Connection, 6.12). A frame the
+ *   server had already sent on an older one counts as the server misbehaving: Qt closes the
+ *   connection ("DATA on invalid stream"), and every download on it fails.
+ * - Google's servers answer a client that resets streams by the hundred, as in the "rapid reset"
+ *   attack, with GOAWAY ENHANCE_YOUR_CALM.
+ * A move that leaves most of the supercube behind cancels up to 250 downloads at once. With all
+ * of them asked for at the start, as over HTTP/1.1, a few jumps and fast pans on heart_6 reset
+ * ~3,000 streams in 90 s; ~1,100 blocks failed, and a pan was left with blocks missing for good.
+ *
+ * So over HTTP/2:
+ * - At most MAX_ON_THE_WIRE blocks are asked for at a time. The rest wait in queuedGets, in the
+ *   order the move wants them, and dropping one from there costs nothing.
+ * - A download already asked for is cancelled with a reset only while fewer than RESET_BUDGET
+ *   were made in the last RESET_WINDOW_MS. Past that it is left to finish, and the disk cache
+ *   keeps it; until it does it counts as on the wire, so it cannot crowd out what the move wants.
+ * - A block whose download the connection failed under is asked for again, first in line and
+ *   over HTTP/1.1, up to MAX_RETRIES times: after an error GOAWAY, Qt fails requests on the old
+ *   connection for a while. FALLBACK_AFTER such failures on HTTP/2, at least 2 s apart, put the
+ *   rest of the session back on HTTP/1.1.
+ * Prefetches stay on HTTP/1.1: up to MAX_IN_FLIGHT of them, all cancelled at every move. So do
+ * WebKnossos and Brainmaps, which were not tested over HTTP/2. */
+namespace {
+constexpr std::size_t MAX_ON_THE_WIRE = 32;
+constexpr std::size_t RESET_BUDGET = 40;
+constexpr qint64 RESET_WINDOW_MS = 2000;
+constexpr int TRANSFER_TIMEOUT_MS = 15000;// no data for this long: the connection is taken for stuck
+constexpr int MAX_RETRIES = 2;
+constexpr int FALLBACK_AFTER = 3;
+const char * const QUEUED_GET = "knossosQueuedGet";// set on a reply startQueuedGets() asked for
+const char * const CANCELLED = "knossosCancelled";// set before cancelDownload() aborts one
+}
+
+bool Loader::Worker::queueable(const Dataset & dataset) const {
+    return http2 && dataset.url.scheme() == "https" && http1Hosts.count(dataset.url.host()) == 0
+            && dataset.api != Dataset::API::WebKnossos && dataset.api != Dataset::API::GoogleBrainmaps;
+}
+
+void Loader::Worker::enqueueGet(QueuedGet get, const bool first) {
+    if (first) {
+        queuedGets.push_front(std::move(get));
+    } else {
+        queuedGets.push_back(std::move(get));
     }
-    for (auto && elem : abortQueue) {
-        downloads[elem]->abort();//abort running downloads
+    scheduleQueuedGets();
+}
+
+void Loader::Worker::scheduleQueuedGets() {
+    // after the caller returns: a move queues all of its blocks before the first is asked for
+    if (!startScheduled && !queuedGets.empty() && onTheWire < MAX_ON_THE_WIRE) {
+        startScheduled = true;
+        QTimer::singleShot(0, this, [this](){ startQueuedGets(); });
     }
+}
+
+void Loader::Worker::startQueuedGets() {
+    startScheduled = false;
+    while (onTheWire < MAX_ON_THE_WIRE && !queuedGets.empty()) {
+        auto get = std::move(queuedGets.front());
+        queuedGets.pop_front();
+        auto request = get.request;
+        const bool overHttp2 = http2 && !get.http1;
+        request.setAttribute(QNetworkRequest::Http2AllowedAttribute, overHttp2);
+        request.setTransferTimeout(TRANSFER_TIMEOUT_MS);
+        auto * reply = qnam.get(request);
+        reply->setProperty(QUEUED_GET, true);
+        ++onTheWire;
+        slotDownload[get.layerId][get.cube] = reply;
+        QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, overHttp2, get = std::move(get)]() mutable {
+            --onTheWire;
+            scheduleQueuedGets();
+            const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
+            if (overHttp2 && status.isValid() && !reply->attribute(QNetworkRequest::Http2WasUsedAttribute).toBool()) {
+                http1Hosts.insert(reply->url().host());
+            }
+            const auto error = reply->error();
+            /* The connection failed under it; a server refusing the block answers with an error
+             * status instead. A GOAWAY fails the streams it cuts off with its own error code:
+             * Google's ENHANCE_YOUR_CALM is UnknownServerError. A timeout is OperationCanceledError
+             * before Qt 6.12; a cancel of KNOSSOS's own is marked. */
+            const bool connectionFailed = !reply->property(CANCELLED).toBool() && !(status.isValid() && status.toInt() >= 400)
+                    && (error == QNetworkReply::ProtocolFailure || error == QNetworkReply::ProtocolUnknownError
+                        || error == QNetworkReply::RemoteHostClosedError || error == QNetworkReply::TimeoutError
+                        || error == QNetworkReply::OperationCanceledError || error == QNetworkReply::UnknownServerError
+                        || error == QNetworkReply::InternalServerError || error == QNetworkReply::UnknownNetworkError);
+            if (connectionFailed) {
+                if (overHttp2) {
+                    noteConnectionFailure(reply->errorString());
+                }
+                if (get.retries < MAX_RETRIES) {
+                    slotDownload[get.layerId].erase(get.cube);
+                    reply->deleteLater();
+                    ++get.retries;
+                    get.http1 = true;// an HTTP/2 connection that failed may take a while to go
+                    enqueueGet(std::move(get), true);
+                    return;
+                }
+            }
+            get.process(*reply, false);
+        });
+    }
+}
+
+bool Loader::Worker::mayReset() {
+    if (!resetClock.isValid()) {
+        resetClock.start();
+    }
+    const auto now = resetClock.elapsed();
+    while (!recentResets.empty() && now - recentResets.front() >= RESET_WINDOW_MS) {
+        recentResets.pop_front();
+    }
+    if (recentResets.size() >= RESET_BUDGET) {
+        return false;
+    }
+    recentResets.push_back(now);
+    return true;
+}
+
+void Loader::Worker::noteConnectionFailure(const QString & error) {
+    if (!resetClock.isValid()) {
+        resetClock.start();
+    }
+    const auto now = resetClock.elapsed();
+    if (lastConnectionFailure >= 0 && now - lastConnectionFailure < 2000) {
+        return;// the same failure, as the connection's other downloads see it
+    }
+    lastConnectionFailure = now;
+    ++connectionFailures;
+    qWarning() << "block downloads: connection failed, asking again:" << error;
+    if (http2 && connectionFailures >= FALLBACK_AFTER) {
+        http2 = false;
+        qWarning() << "block downloads: back on HTTP/1.1 for this session, after" << connectionFailures << "connection failures";
+    }
+}
+
+template<typename Func>
+void Loader::Worker::dropQueuedGets(const std::size_t layerId, Func keep) {
+    queuedGets.erase(std::remove_if(std::begin(queuedGets), std::end(queuedGets), [layerId, &keep](const QueuedGet & get){
+        return get.layerId == layerId && !keep(get.cube);
+    }), std::end(queuedGets));
+}
+
+void Loader::Worker::cancelDownload(const std::size_t layerId, const CoordOfCube & cube) {
+    dropQueuedGets(layerId, [&cube](const CoordOfCube & other){ return other != cube; });
+    auto & downloads = slotDownload[layerId];
+    const auto it = downloads.find(cube);
+    if (it == std::end(downloads)) {
+        return;
+    }
+    auto * reply = it->second;
+    reply->setProperty(CANCELLED, true);
+    const bool streamReset = reply->property(QUEUED_GET).toBool() && !reply->isFinished()
+            && reply->request().attribute(QNetworkRequest::Http2AllowedAttribute).toBool()
+            && (!reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).isValid() || reply->attribute(QNetworkRequest::Http2WasUsedAttribute).toBool());
+    if (quitting || !streamReset || mayReset()) {
+        reply->abort();// its finished handler takes it out of downloads
+        return;
+    }
+    // left to finish, see startQueuedGets(): on the wire until it does
+    downloads.erase(it);
+    QObject::disconnect(reply, nullptr, this, nullptr);
+    QObject::connect(reply, &QNetworkReply::finished, this, [this, reply](){
+        --onTheWire;
+        scheduleQueuedGets();
+        reply->deleteLater();
+    });
+    broadcastProgress();
 }
 
 void Loader::Worker::abortDownloadsFinishDecompression() {
@@ -562,7 +721,16 @@ void Loader::Worker::abortDownloadsFinishDecompression(std::size_t layerId, Func
         [](const auto & val){ return val->isFinished(); }), std::end(solitaryConfinement));
     slotOpen[layerId].clear();
     broadcastProgress();
-    abortDownloads(slotDownload[layerId], keep);
+    dropQueuedGets(layerId, keep);// first, so a cancelled download cannot start a queued one that goes next
+    std::vector<CoordOfCube> abortQueue;
+    for (auto && elem : slotDownload[layerId]) {
+        if (!keep(elem.first)) {
+            abortQueue.emplace_back(elem.first);
+        }
+    }
+    for (auto && elem : abortQueue) {
+        cancelDownload(layerId, elem);
+    }
     for (auto it = std::begin(slotDecompression[layerId]); it != std::end(slotDecompression[layerId]);) {
         if (!keep(it->first)) {
             it->second->waitForFinished();
@@ -742,6 +910,7 @@ void Loader::Worker::broadcastProgress(bool startup) {
     for (const auto & tup : boost::combine(slotOpen, slotDownload, slotDecompression)) {
         count += tup.get<0>().size() + tup.get<1>().size() + tup.get<2>().size();
     }
+    count += queuedGets.size();
     isFinished = count == 0;
     emit progress(startup, count);
     if (isFinished && !prefetchCentres.empty()) {
@@ -982,6 +1151,7 @@ void Loader::Worker::startPrefetches() {
         }
         auto request = dataset.apiSwitch(key.cube);
         request.setPriority(QNetworkRequest::LowPriority);
+        request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);// up to MAX_IN_FLIGHT, each cancelled freely: see startQueuedGets()
         auto * reply = qnam.get(request);
         prefetches.emplace(key, reply);
         ++started;
@@ -1051,6 +1221,7 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
     }
     // slotPool[] holds the memory each layer's cubes are loaded into; see SlotPool.
     if (changedDatasets.size() != datasets.size()) {
+        queuedGets.clear();// they refer to the slots by layer; what is still wanted is queued again below
         if (changedDatasets.size() < datasets.size()) {
             unloadCurrentMagnification();
         }
@@ -1139,10 +1310,7 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
             auto snappyIt = snappyCache[layerId][loaderMagnification].find(cubeCoord);
             if (snappyIt != std::end(snappyCache[layerId][loaderMagnification])) {
                 if (pool.available()) {
-                    auto downloadIt = downloads.find(cubeCoord);
-                    if (downloadIt != std::end(downloads)) {
-                        downloadIt->second->abort();
-                    }
+                    cancelDownload(layerId, cubeCoord);
                     auto decompressionIt = decompressions.find(cubeCoord);
                     if (decompressionIt != std::end(decompressions)) {
                         decompressionIt->second->waitForFinished();
@@ -1174,6 +1342,13 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                 }
                 return;
             }
+        }
+        if (const auto queued = std::find_if(std::begin(queuedGets), std::end(queuedGets), [layerId, &cubeCoord](const QueuedGet & get){
+                return get.layerId == layerId && get.cube == cubeCoord; }); queued != std::end(queuedGets)) {
+            auto get = std::move(*queued);// still wanted: from now on in this move's order
+            queuedGets.erase(queued);
+            queuedGets.push_back(std::move(get));
+            return;
         }
         state->protectCube2Pointer.lock();
         const bool cubeNotAlreadyLoaded = cubeHash.count(cubeCoord) == 0;
@@ -1242,38 +1417,13 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
             }
 
             auto request = dataset.apiSwitch(cubeCoord);
-//            request.setAttribute(QNetworkRequest::HttpPipeliningAllowedAttribute, true);
-//            request.setAttribute(QNetworkRequest::SpdyAllowedAttribute, true);
-//            request.setAttribute(QNetworkRequest::BackgroundRequestAttribute, true);
 
             QByteArray payload;
             if (cubeCoord == dataset.global2cube(center)) {
                 //the first download usually finishes last (which is a bug) so we put it alone in the high priority bucket
                 request.setPriority(QNetworkRequest::HighPriority);
             }
-            auto & io = [&]() -> QIODevice & {
-                if (dataset.api == Dataset::API::GoogleBrainmaps) {
-                    const auto inmagCoord = cubeCoord.componentMul(dataset.cubeShape);
-                    request.setRawHeader("Content-Type", "application/octet-stream");
-                    const QString json(R"json({"geometry":{"corner":"%1,%2,%3", "size":"%4,%5,%6", "scale":%7}, "subvolume_format":"SINGLE_IMAGE", "image_format_options":{"image_format":"JPEG", "jpeg_quality":70}})json");
-                    payload = json.arg(inmagCoord.x).arg(inmagCoord.y).arg(inmagCoord.z).arg(dataset.cubeShape.x).arg(dataset.cubeShape.y).arg(dataset.cubeShape.z).arg(loaderMagnification).toUtf8();
-                } else if (dataset.api == Dataset::API::WebKnossos) {
-                    const auto globalCoord = dataset.cube2global(cubeCoord);
-                    request.setRawHeader("Content-Type", "application/json");
-                    payload = QString{R"json([{"position":[%1,%2,%3],"zoomStep":%4,"cubeSize":%5,"fourBit":false}])json"}.arg(globalCoord.x).arg(globalCoord.y).arg(globalCoord.z).arg(static_cast<std::size_t>(std::log2(dataset.magnification))).arg(dataset.cubeShape.x).toUtf8();
-                }
-                if (dataset.url.scheme() == "file") {
-                    return *new QBuffer{};
-                }
-                if (dataset.api == Dataset::API::WebKnossos || dataset.api == Dataset::API::GoogleBrainmaps) {
-                    return *qnam.post(request, payload);
-                } else if (auto * ahead = takePrefetch(layerId, cubeCoord)) {
-                    return *ahead;// already on its way: wait for it rather than ask twice
-                } else {
-                    return *qnam.get(request);
-                }
-            }();
-            auto processDownload = [this, layerId, dataset, &io, cubeCoord, &downloads, &decompressions, &pool, &cubeHash, decompressFrom](bool exists = false){
+            auto processDownload = [this, layerId, dataset, cubeCoord, &downloads, &decompressions, &pool, &cubeHash, decompressFrom](QIODevice & io, bool exists = false){
                 if (!pool.available()) {
                     qCritical() << layerId << cubeCoord << static_cast<int>(dataset.type) << "no slots for decompression" << cubeHash.size() << pool.freeCount();
                     io.deleteLater();
@@ -1350,9 +1500,41 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                     broadcastProgress();
                 }
             };
+            auto * ahead = dataset.url.scheme() != "file" ? takePrefetch(layerId, cubeCoord) : nullptr;// already on its way: wait for it rather than ask twice
+            if (ahead == nullptr && queueable(dataset)) {
+                enqueueGet({layerId, cubeCoord, request, processDownload, 0, false});// asked for by startQueuedGets()
+                broadcastProgress(true);
+                return;
+            }
+            auto & io = [&]() -> QIODevice & {
+                if (dataset.api == Dataset::API::GoogleBrainmaps) {
+                    const auto inmagCoord = cubeCoord.componentMul(dataset.cubeShape);
+                    request.setRawHeader("Content-Type", "application/octet-stream");
+                    const QString json(R"json({"geometry":{"corner":"%1,%2,%3", "size":"%4,%5,%6", "scale":%7}, "subvolume_format":"SINGLE_IMAGE", "image_format_options":{"image_format":"JPEG", "jpeg_quality":70}})json");
+                    payload = json.arg(inmagCoord.x).arg(inmagCoord.y).arg(inmagCoord.z).arg(dataset.cubeShape.x).arg(dataset.cubeShape.y).arg(dataset.cubeShape.z).arg(loaderMagnification).toUtf8();
+                } else if (dataset.api == Dataset::API::WebKnossos) {
+                    const auto globalCoord = dataset.cube2global(cubeCoord);
+                    request.setRawHeader("Content-Type", "application/json");
+                    payload = QString{R"json([{"position":[%1,%2,%3],"zoomStep":%4,"cubeSize":%5,"fourBit":false}])json"}.arg(globalCoord.x).arg(globalCoord.y).arg(globalCoord.z).arg(static_cast<std::size_t>(std::log2(dataset.magnification))).arg(dataset.cubeShape.x).toUtf8();
+                }
+                if (dataset.url.scheme() == "file") {
+                    return *new QBuffer{};
+                }
+                if (ahead != nullptr) {
+                    return *ahead;
+                }
+                request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);// see startQueuedGets()
+                if (dataset.api == Dataset::API::WebKnossos || dataset.api == Dataset::API::GoogleBrainmaps) {
+                    return *qnam.post(request, payload);
+                } else {
+                    return *qnam.get(request);
+                }
+            }();
             if (dataset.url.scheme() != "file") {
                 downloads[cubeCoord] = &dynamic_cast<QNetworkReply &>(io);
-                QObject::connect(downloads[cubeCoord], &QNetworkReply::finished, this, processDownload);
+                QObject::connect(downloads[cubeCoord], &QNetworkReply::finished, this, [processDownload, reply = downloads[cubeCoord]](){
+                    processDownload(*reply, false);
+                });
             } else if (Annotation::singleton().embeddedDataset) {
                 const auto path = QFileInfo{*Annotation::singleton().embeddedDataset}.dir().path() + request.url().toLocalFile();
                 const bool exists = Annotation::singleton().extraFiles.contains(path);
@@ -1360,16 +1542,16 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                     dynamic_cast<QBuffer &>(io).setBuffer(&Annotation::singleton().extraFiles[path]);
                     io.open(QIODevice::ReadOnly | QIODevice::Unbuffered);
                 }
-                processDownload(exists);
+                processDownload(io, exists);
             } else {
                 opens[cubeCoord] = std::make_unique<OpenWatcher>();
                 auto & watcher = *opens[cubeCoord];
                 io.setParent(&watcher);// reparent, so it gets destroyed upon cleanup
                 const auto path = request.url().toLocalFile();
-                QObject::connect(&watcher, &std::remove_reference_t<decltype(watcher)>::finished, this, [this, &watcher, processDownload, &opens, cubeCoord, path](){
+                QObject::connect(&watcher, &std::remove_reference_t<decltype(watcher)>::finished, this, [this, &watcher, processDownload, &opens, cubeCoord, path, io = &io](){
                     if (!watcher.isCanceled()) {
                         if (auto res = watcher.result()) {// skip loadingNr-aborted open
-                            processDownload(res.get() || QFile{path}.exists());
+                            processDownload(*io, res.get() || QFile{path}.exists());
                         }
                     }
                     opens.erase(cubeCoord);
