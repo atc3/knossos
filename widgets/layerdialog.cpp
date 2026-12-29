@@ -308,11 +308,11 @@ LayerDialogWidget::LayerDialogWidget(QWidget *parent) : DialogVisibilityNotify(P
         }
     });
 
-    QObject::connect(&combineSlicesCheck, &QCheckBox::stateChanged, [this](int checkstate){
+    QObject::connect(&combineSlicesCheck, &QCheckBox::toggled, [this](const bool checked){
         const auto& currentIndex = treeView.selectionModel()->currentIndex();
         if (currentIndex.isValid()) {
             std::size_t ordered_index = itemModel.ordered_i(currentIndex.row());
-            Dataset::datasets[ordered_index].renderSettings.combineSlicesEnabled = checkstate == Qt::Checked;
+            Dataset::datasets[ordered_index].renderSettings.combineSlicesEnabled = checked;
             state->viewer->layerRenderSettingsChanged();
             state->viewer->reslice_notify(ordered_index);
         }
@@ -335,29 +335,29 @@ LayerDialogWidget::LayerDialogWidget(QWidget *parent) : DialogVisibilityNotify(P
             state->viewer->reslice_notify(ordered_index);
         }
     });
-    QObject::connect(&combineSlicesXyOnlyCheck, &QCheckBox::stateChanged, [this](int checkstate){
+    QObject::connect(&combineSlicesXyOnlyCheck, &QCheckBox::toggled, [this](const bool checked){
         const auto& currentIndex = treeView.selectionModel()->currentIndex();
         if (currentIndex.isValid()) {
             std::size_t ordered_index = itemModel.ordered_i(currentIndex.row());
-            Dataset::datasets[ordered_index].renderSettings.combineSlicesXyOnly = checkstate == Qt::Checked;
+            Dataset::datasets[ordered_index].renderSettings.combineSlicesXyOnly = checked;
             state->viewer->layerRenderSettingsChanged();
             state->viewer->reslice_notify(ordered_index);
         }
     });
 
-    QObject::connect(&linearFilteringCheckBox, &QCheckBox::stateChanged, [this](int checkstate){
+    QObject::connect(&linearFilteringCheckBox, &QCheckBox::toggled, [this](const bool checked){
         const auto& currentIndex = treeView.selectionModel()->currentIndex();
         if(currentIndex.isValid()) {
             std::size_t ordered_index = itemModel.ordered_i(currentIndex.row());
             auto& layerSettings = Dataset::datasets[ordered_index].renderSettings;
-            layerSettings.textureFilter = (checkstate == Qt::Checked) ? QOpenGLTexture::Linear : QOpenGLTexture::Nearest;
+            layerSettings.textureFilter = checked ? QOpenGLTexture::Linear : QOpenGLTexture::Nearest;
             state->mainWindow->forEachOrthoVPDo([&](ViewportOrtho & orthoVP){
                 orthoVP.applyTextureFilter();
             });
         }
     });
 
-    createGlobalAction(state->mainWindow, Qt::CTRL + Qt::Key_M, [this](){// R for radius
+    createGlobalAction(state->mainWindow, Qt::CTRL | Qt::Key_M, [this](){// R for radius
         combineSlicesCheck.toggle();
         combineSlicesCheck.clicked(combineSlicesCheck.isChecked());
     });

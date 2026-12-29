@@ -40,6 +40,7 @@
 #include <QTimer>
 
 #include <vector>
+#include <optional>
 
 enum class SegCode : std::uint32_t;// a voxel of segmentation, see segmentation/segcode.h
 
@@ -294,7 +295,7 @@ public slots:
     void calculateMissingOrthoGPUCubes(const Dataset & dset, TextureLayer & layer);
     void reslice_notify();
     void reslice_notify(const std::size_t layerId);
-    void reslice_notify_all(const std::size_t layerId, boost::optional<CoordOfCube> globalCoord = boost::none);
+    void reslice_notify_all(const std::size_t layerId, std::optional<CoordOfCube> globalCoord = std::nullopt);
     void segmentation_changed();
     void setMovementAreaFactor(float alpha);
     int highestMag();

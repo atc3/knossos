@@ -85,7 +85,7 @@ std::ostream & operator<< (std::ostream & os, std::pair<std::reference_wrapper<n
                      node.getComment() == "fork point"? 5 :
                      node.getComment() == "end point"? 6 :
                      node.getComment() == "custom"? 7 : /* undefined */ 0;
-    const auto pos = static_cast<floatCoordinate>(node.position) * multiplier;
+    const auto pos = QVector3D{static_cast<floatCoordinate>(node.position)} * QVector3D{multiplier};
     std::string nodeLine;
     os << karma::format_delimited(uint_ << int_ << double_ << double_ << double_ << double_,
                                   boost::spirit::ascii::space,

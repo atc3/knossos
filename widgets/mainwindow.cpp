@@ -64,7 +64,6 @@
 #include <QCursor>
 #include <QDebug>
 #include <QDesktopServices>
-#include <QDesktopWidget>
 #include <QDir>
 #include <QEvent>
 #include <QFile>
@@ -663,7 +662,7 @@ void MainWindow::updateTodosLeft() {
         msgBox.exec();
         if (msgBox.clickedButton() == submit) {
             auto jobFilename = "final_" + QFileInfo(Annotation::singleton().annotationFilename).fileName();
-            auto finishedJobPath = QStandardPaths::writableLocation(QStandardPaths::DataLocation) + "/segmentationJobs/" + jobFilename;
+            auto finishedJobPath = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/segmentationJobs/" + jobFilename;
             annotationFileSave(finishedJobPath);
         }
     }
@@ -818,7 +817,7 @@ void MainWindow::createMenus() {
         if (!message.isEmpty()) {
             statusBar()->showMessage(message, 10000);
         }
-    }, Qt::SHIFT + Qt::Key_W);
+    }, Qt::SHIFT | Qt::Key_W);
     //skeleton
     pushBranchAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Push Branch Node"), this, &MainWindow::pushBranchNodeSlot, Qt::Key_B);
     popBranchAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Pop Branch Node"), this, &checkedPopBranchNode, Qt::Key_J);
@@ -833,11 +832,11 @@ void MainWindow::createMenus() {
         } else if(state->skeletonState->selectedNodes.size() == 2) {
             Skeletonizer::singleton().addSynapseFromNodes(state->skeletonState->selectedNodes);
         }
-    }, Qt::ShiftModifier + Qt::Key_C);
+    }, Qt::ShiftModifier | Qt::Key_C);
 
     swapSynapticNodes = &addApplicationShortcut(actionMenu, QIcon(), tr("Reverse Synapse Direction")
                                                 , &widgetContainer.annotationWidget.skeletonTab, &SkeletonView::reverseSynapseDirection
-                                                , Qt::ShiftModifier + Qt::ControlModifier + Qt::Key_C);
+                                                , Qt::ShiftModifier | Qt::ControlModifier | Qt::Key_C);
     jumpToCycle = &addApplicationShortcut(actionMenu, QIcon(), tr("Jump to Cycle"), this, [this]() {
         auto cycle = Skeletonizer::singleton().findCycle();
         if (!cycle.isEmpty()) {
@@ -876,7 +875,7 @@ void MainWindow::createMenus() {
         statusBar()->showMessage(seed == 0 ? tr("Colors: original palette.")
                                            : tr("Colors: shuffle %1 (Action ▸ Reset Colors goes back to the original).").arg(seed), 4000);
     });
-    generateLUTAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Shuffle Colors"), &Segmentation::singleton(), &Segmentation::shuffleColors, Qt::SHIFT + Qt::Key_L);
+    generateLUTAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Shuffle Colors"), &Segmentation::singleton(), &Segmentation::shuffleColors, Qt::SHIFT | Qt::Key_L);
     generateLUTAction->setToolTip(tr("Re-deal every object's color from the palette. Objects you gave a custom color keep it."));
     resetColorsAction = actionMenu.addAction(tr("Reset Colors"), [](){ Segmentation::singleton().setColorSeed(0); });
     resetColorsAction->setToolTip(tr("Back to the original color for every object."));
@@ -884,9 +883,9 @@ void MainWindow::createMenus() {
     increaseOpacityAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Increase Overlay Opacity"), this, [&]() { changeOverlayOpacity(10); emit overlayOpacityChanged(); }, Qt::Key_Plus);
     decreaseOpacityAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Decrease Overlay Opacity"), this, [&]() { changeOverlayOpacity(-10); emit overlayOpacityChanged(); }, Qt::Key_Minus);
     enlargeBrushAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Increase Brush Size (Shift + Scroll)"), &Segmentation::singleton(),
-        []() { Segmentation::singleton().brush.setRadius(Segmentation::singleton().brush.getRadius() + 0.5 * Dataset::current().scales[0].x); }, Qt::SHIFT + Qt::Key_Plus);
+        []() { Segmentation::singleton().brush.setRadius(Segmentation::singleton().brush.getRadius() + 0.5 * Dataset::current().scales[0].x); }, Qt::SHIFT | Qt::Key_Plus);
     shrinkBrushAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Decrease Brush Size (Shift + Scroll)"), &Segmentation::singleton(),
-        []() { Segmentation::singleton().brush.setRadius(Segmentation::singleton().brush.getRadius() - 0.5 * Dataset::current().scales[0].x); }, Qt::SHIFT + Qt::Key_Minus);
+        []() { Segmentation::singleton().brush.setRadius(Segmentation::singleton().brush.getRadius() - 0.5 * Dataset::current().scales[0].x); }, Qt::SHIFT | Qt::Key_Minus);
 
     actionMenu.addSeparator();
     undoAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Undo segmentation edit"), this, [this]() {
@@ -969,7 +968,7 @@ void MainWindow::createMenus() {
         segmentation_flood_fill(state->viewerState->currentPosition, *vp, threeDimensional);
     };
     fill2dAction = &addApplicationShortcut(actionMenu, QIcon(), tr("2D Fill at Pointer"), this, [fillUnderPointer]() { fillUnderPointer(false); }, Qt::Key_G);
-    fill3dAction = &addApplicationShortcut(actionMenu, QIcon(), tr("3D Fill at Pointer"), this, [fillUnderPointer]() { fillUnderPointer(true); }, Qt::SHIFT + Qt::Key_G);
+    fill3dAction = &addApplicationShortcut(actionMenu, QIcon(), tr("3D Fill at Pointer"), this, [fillUnderPointer]() { fillUnderPointer(true); }, Qt::SHIFT | Qt::Key_G);
     for (auto * action : {fill2dAction, fill3dAction}) {
         action->setToolTip(tr("Fills where the mouse is pointing, the same spot a middle click would. "
                               "With the pointer outside the xy/xz/zy viewports it falls back to the crosshair."));
@@ -1059,7 +1058,7 @@ void MainWindow::createMenus() {
      * Application-wide because the object it acts on is chosen with . and , from the viewport,
      * where focus stays; see ObjectInventoryView::eraseCurrentEntry() for the safeguards. */
     eraseInventoryObjectAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Erase Current Inventory Object"), this,
-        [this](){ widgetContainer.annotationWidget.inventoryTab.eraseCurrentEntry(); }, Qt::CTRL + Qt::Key_Backspace);
+        [this](){ widgetContainer.annotationWidget.inventoryTab.eraseCurrentEntry(); }, Qt::CTRL | Qt::Key_Backspace);
     eraseInventoryObjectAction->setAutoRepeat(false);
     eraseInventoryObjectAction->setToolTip(tr("Set every voxel of the object the inventory is on to background, after asking."));
     actionMenu.addAction(tr("Memory Report"), [this]() {
@@ -1166,7 +1165,7 @@ void MainWindow::createMenus() {
         si.setPreviewEnabled(!si.previewEnabled());
         shapeInterpolationPreviewAction->setChecked(si.previewEnabled());
         state->viewer->run();
-    }, Qt::CTRL + Qt::Key_P);
+    }, Qt::CTRL | Qt::Key_P);
     shapeInterpolationPreviewAction->setCheckable(true);
     shapeInterpolationPreviewAction->setChecked(true);
     /* How key slices are lined up before blending — see ShapeInterpolation::Alignment. A
@@ -1232,14 +1231,14 @@ void MainWindow::createMenus() {
         ShapeInterpolation::singleton().copySliceAt(
             axisGet(state->viewerState->currentPosition, ShapeInterpolation::singleton().normalAxis()), note);
         warnShapeInterpolation(note);
-    }, Qt::CTRL + Qt::SHIFT + Qt::Key_C);
+    }, Qt::CTRL | Qt::SHIFT | Qt::Key_C);
     pasteSliceAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Paste Key Slice Here"), this, [this]() {
         auto & si = ShapeInterpolation::singleton();
         const auto depth = axisGet(state->viewerState->currentPosition, si.normalAxis());
         const auto result = state->viewer->suspend([this, &si, depth]{ return si.pasteSliceAt(depth, this); });
         statusBar()->showMessage(result.message, 8000);
         state->viewer->run();
-    }, Qt::CTRL + Qt::SHIFT + Qt::Key_V);
+    }, Qt::CTRL | Qt::SHIFT | Qt::Key_V);
     copySliceAction->setToolTip(tr("Copy the outline at this slice — painted or interpolated — so it can be stamped onto another."));
     pasteSliceAction->setToolTip(tr("Write the copied outline at this slice and make it a key slice, ready to adjust with the brush."));
 
@@ -1327,11 +1326,11 @@ void MainWindow::createMenus() {
     }, Qt::Key_S);
     jumpToActiveNodeAction = &jumpToActiveNode;
     addApplicationShortcut(*viewMenu, QIcon(), tr("Forward-traverse Tree"), &Skeletonizer::singleton(), []() { Skeletonizer::singleton().goToNode(NodeGenerator::Direction::Forward); }, Qt::Key_X);
-    addApplicationShortcut(*viewMenu, QIcon(), tr("Backward-traverse Tree"), &Skeletonizer::singleton(), []() { Skeletonizer::singleton().goToNode(NodeGenerator::Direction::Backward); }, Qt::SHIFT + Qt::Key_X);
+    addApplicationShortcut(*viewMenu, QIcon(), tr("Backward-traverse Tree"), &Skeletonizer::singleton(), []() { Skeletonizer::singleton().goToNode(NodeGenerator::Direction::Backward); }, Qt::SHIFT | Qt::Key_X);
     nextNodeInTableAction = &addApplicationShortcut(*viewMenu, QIcon(), tr("Next Node in Table"), this, [this](){widgetContainer.annotationWidget.skeletonTab.jumpToNextNode(true);}, Qt::Key_N);
     addApplicationShortcut(*viewMenu, QIcon(), tr("Previous Node in Table"), this, [this](){widgetContainer.annotationWidget.skeletonTab.jumpToNextNode(false);}, Qt::Key_P);
     nextInTableAction = &addApplicationShortcut(*viewMenu, QIcon(), tr("Go to Next Tree in Table"), this, [this](){ jumpInTable(true); }, Qt::Key_Z);
-    prevInTableAction = &addApplicationShortcut(*viewMenu, QIcon(), tr("Go to Previous Tree in Table"), this, [this](){ jumpInTable(false); }, Qt::SHIFT + Qt::Key_Z);
+    prevInTableAction = &addApplicationShortcut(*viewMenu, QIcon(), tr("Go to Previous Tree in Table"), this, [this](){ jumpInTable(false); }, Qt::SHIFT | Qt::Key_Z);
     QObject::connect(&widgetContainer.annotationWidget.tabs, &QTabWidget::currentChanged, this, &MainWindow::refreshTableJumpActions);
     QObject::connect(&widgetContainer.annotationWidget, &DialogVisibilityNotify::visibilityChanged, this, &MainWindow::refreshTableJumpActions);
     /* Skeletons in the slice viewports, on or off. Preferences ▸ Trees owns the setting (and
@@ -1342,7 +1341,7 @@ void MainWindow::createMenus() {
     auto * showSkeletonsCheck = &widgetContainer.annotationWidget.skeletonTab.showSkeletonsCheck;
     showSkeletonsAction = &addApplicationShortcut(*viewMenu, QIcon(), tr("Show Skeletons"), this, [this, treesTab](){
         treesTab->setShowInOrtho(showSkeletonsAction->isChecked());
-    }, Qt::CTRL + Qt::SHIFT + Qt::Key_T);
+    }, Qt::CTRL | Qt::SHIFT | Qt::Key_T);
     showSkeletonsAction->setCheckable(true);
     showSkeletonsAction->setChecked(treesTab->showsInOrtho());
     showSkeletonsCheck->setChecked(treesTab->showsInOrtho());
@@ -1433,7 +1432,7 @@ void MainWindow::createMenus() {
     helpMenu.addSeparator();
     helpMenu.addAction("Copy Log to Clipboard", this, []() {
         auto *  mimeData = new QMimeData;
-        mimeData->setUrls({QUrl::fromLocalFile(QStandardPaths::writableLocation(QStandardPaths::DataLocation) + "/log.txt")});
+        mimeData->setUrls({QUrl::fromLocalFile(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/log.txt")});
         QApplication::clipboard()->setMimeData(mimeData);
     });
     helpMenu.addSeparator();
@@ -1744,7 +1743,7 @@ bool MainWindow::newAnnotationSlot() {
 void MainWindow::openSlot() {
     const auto choices = tr("KNOSSOS annotation file(s) "
         "(*"
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
         ".k"
 #endif
         ".zip *.nml *.nmx *.ply *.swc)");
@@ -1813,7 +1812,7 @@ bool MainWindow::openAnnotationUrl(QUrl url) {
         return fail(tr("The server answered, but not with a zip archive (%1 bytes). Check that the URL is public and points at the file itself.").arg(bytes.size()));
     }
 
-    const auto folder = QStandardPaths::writableLocation(QStandardPaths::DataLocation) + "/annotationFiles/downloaded";
+    const auto folder = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/annotationFiles/downloaded";
     if (!QDir{}.mkpath(folder)) {
         return fail(tr("Could not create %1.").arg(folder));
     }
@@ -1901,7 +1900,7 @@ void MainWindow::saveAsSlot(const bool onlySelectedTrees, const bool saveTime, c
 
     QString fileName = state->viewer->suspend([this, suggestedFile]{
         return QFileDialog::getSaveFileName(this, "Save the KNOSSSOS annotation file", suggestedFile
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
                                             , "KNOSSOS annotation file (*.k.zip)"
 #endif
                                             );
@@ -2022,11 +2021,13 @@ void MainWindow::saveInBackground(QString filename, const bool allocIncrement, c
             return QString::fromUtf8(error.what());
         }
     });
-    backgroundSave = BackgroundSave{filename, Annotation::singleton().changeCount, written};
+    static std::uint64_t saves{0};
+    const auto serial = ++saves;
+    backgroundSave = BackgroundSave{filename, Annotation::singleton().changeCount, written, serial};
     auto * watcher = new QFutureWatcher<QString>(this);
-    QObject::connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher](){
+    QObject::connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, serial](){
         watcher->deleteLater();
-        if (backgroundSave && backgroundSave->written == watcher->future()) {
+        if (backgroundSave && backgroundSave->serial == serial) {
             waitForSave();
         }// else waitForSave() came first
     });

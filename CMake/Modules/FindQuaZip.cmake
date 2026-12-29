@@ -22,12 +22,12 @@
 
 # provides an imported target for the quazip library
 
-find_package(QuaZip-Qt5 CONFIG)
+find_package(QuaZip-Qt6 CONFIG)
 
 if (NOT TARGET QuaZip::QuaZip)
     find_package(ZLIB REQUIRED)
-    find_library(QUAZIP_LIBRARY NAMES quazip quazip5 PATH_SUFFIXES "QuaZip")
-    find_path(QUAZIP_INCLUDE_DIR quazip.h PATH_SUFFIXES quazip quazip5)
+    find_library(QUAZIP_LIBRARY NAMES quazip1-qt6 quazip PATH_SUFFIXES "QuaZip")
+    find_path(QUAZIP_INCLUDE_DIR quazip.h PATH_SUFFIXES QuaZip-Qt6-1.7.2/quazip quazip)
 
     include(FindPackageHandleStandardArgs)
     find_package_handle_standard_args(QuaZip
@@ -39,7 +39,6 @@ if (NOT TARGET QuaZip::QuaZip)
         set_target_properties(QuaZip::QuaZip PROPERTIES
             IMPORTED_LOCATION ${QUAZIP_LIBRARY}
             # workaround conflicting crypt.h header
-            # use #include <quazip5/*>
             INTERFACE_INCLUDE_DIRECTORIES ${QUAZIP_INCLUDE_DIR}
             INTERFACE_LINK_LIBRARIES ZLIB::ZLIB
         )

@@ -111,14 +111,34 @@ Split an object by placing one skeleton tree inside each piece it should become,
 - **Action ▸ Shuffle Colors (Shift+L)** re-deals every color from the palette; **Reset Colors** goes back to the original. Remembered across launches; custom colors are kept.
 - The segmentation palette has no near-white colors. The 26 creams, pale pinks and pastel blues that were hard to see on EM are replaced with saturated ones at the same indices, so all other objects keep their colors. Trees keep the original palette.
 
+### Qt 6
+- **KNOSSOS now runs on Qt 6** instead of Qt 5.15, whose open-source support has ended. Settings, annotations and datasets carry over unchanged.
+- **No Python for now.** The Python console, the Plugin Manager and plugins are not in the Qt 6 build until PythonQt is ported; a `.k.zip`'s scripts are kept but not run.
+- Downloads still use HTTP/1.1. Qt 6 would use HTTP/2, but its HTTP/2 ends the whole connection, every download on it included, when data still arrives for a cube download KNOSSOS has canceled.
+
 ### Fixes
 Crashes and freezes fixed include: dangling pointers into caches that evict under their readers; a large interpolation's preview freezing the application; the Layers panel crashing on a precomputed layer; inventory scans that hung, double-counted blocks on resume, or hid objects that grew past the size filter. Many smaller fixes to fills, undo and the interpolation chain are described in the commit history.
 
-### Building on macOS
-Local builds are signed automatically if a signing certificate exists, so macOS keeps folder permissions across rebuilds. Create one once with `ci/macos_make_signing_cert.sh`; without it the build is unchanged.
+### Building
+KNOSSOS builds with **Qt 6**, version 6.4 or newer; Qt 5 is no longer supported. QtKeychain and QuaZip are built by `ci/build_deps.sh`, which installs them into `~/knossos-deps`. On macOS:
+
+```bash
+brew install qtbase boost snappy ninja
+ci/build_deps.sh
+cmake -G Ninja -S . -B build -DCMAKE_PREFIX_PATH="$(brew --prefix qtbase);$HOME/knossos-deps"
+cmake --build build
+# the app finds QtKeychain and QuaZip in its own Frameworks folder
+mkdir -p build/knossos.app/Contents/Frameworks && ln -sf ~/knossos-deps/lib/*.dylib build/knossos.app/Contents/Frameworks/
+```
+
+Leave Homebrew's qtbase linked, as `brew install` leaves it. Qt finds its plugins, the macOS platform and TLS among them, under `/opt/homebrew`, so a build-tree app without them does not start. `ci/package_macos_dmg.sh` makes a self-contained app and DMG.
+
+On Ubuntu 24.04, the packages are listed in `.github/workflows/ci.yml`. On Windows, `ci/build_windows.sh` builds statically with MSYS2's `qt6-static`. This fork's CI builds only Linux and macOS, so the Windows script has not been run since the move to Qt 6.
+
+Local macOS builds are signed automatically if a signing certificate exists, so macOS keeps folder permissions across rebuilds. Create one once with `ci/macos_make_signing_cert.sh`; without it the build is unchanged.
 
 ### Building without Python
-Configure with `-DKNOSSOS_PYTHON=OFF` to build without Python and PythonQt. That leaves out the Python console, the Plugin Manager, the Scripting menu and the events plugins listen to. A `.k.zip`'s scripts are then never run: they stay in the annotation and are saved with it, and the status bar says why they did not run. The default is ON.
+`KNOSSOS_PYTHON` is OFF by default, because KNOSSOS's PythonQt has no Qt 6 version yet. A build without Python leaves out the Python console, the Plugin Manager, the Scripting menu and the events plugins listen to. A `.k.zip`'s scripts are then never run: they stay in the annotation and are saved with it, and the status bar says why they did not run. `-DKNOSSOS_PYTHON=ON` needs a Qt 6 build of PythonQt (`Qt6Python3xx`), which `ci/build_deps.sh` does not build.
 
 ### Tests
 Standalone tests for the numerical and geometric code — distance transforms, interpolation slicing and block planning, hole filling, morphology, the inventory, the precomputed format, the skeleton watershed — are in `tests/`; see `tests/README.md` for how to build and run them.

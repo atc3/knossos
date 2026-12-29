@@ -155,7 +155,7 @@ TreesTab::TreesTab(QWidget *parent) : QWidget(parent) {
             state->viewerState->skeletonDisplayVPOrtho.setFlag(TreeDisplay::OnlySelected, clicked);
         }
     });
-    createGlobalAction(state->mainWindow, Qt::CTRL + Qt::Key_T, [this](){// T for trees
+    createGlobalAction(state->mainWindow, Qt::CTRL | Qt::Key_T, [this](){// T for trees
         vp3dButtonGroup.button(!vp3dButtonGroup.checkedId())->setChecked(true);
     });
 }

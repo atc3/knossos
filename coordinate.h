@@ -47,12 +47,6 @@ public:
         }
         std::tie(x, y, z) = std::make_tuple(l[0], l[1], l[2]);
     }
-    CoordinateBase(QVector<ComponentType> l) {
-        if (l.size() != 3) {
-            throw std::runtime_error("QVector too short for coordinate");
-        }
-        std::tie(x, y, z) = std::make_tuple(l[0], l[1], l[2]);
-    }
     constexpr CoordinateBase(ComponentType x, ComponentType y, ComponentType z) : x(x), y(y), z(z) {}
 
     constexpr ComponentType sum() const {

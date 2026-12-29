@@ -36,7 +36,6 @@
 #include <QLabel>
 #include <QAbstractItemView>
 #include <QApplication>
-#include <QDesktopWidget>
 #include <QSplitter>
 
 AnnotationWidget::AnnotationWidget(QWidget *parent) : DialogVisibilityNotify(ANNOTATION_WIDGET, parent) {

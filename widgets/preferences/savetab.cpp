@@ -75,7 +75,7 @@ SaveTab::SaveTab(QWidget * parent) : QWidget(parent) {
     mainLayout.addStretch();
     setLayout(&mainLayout);
 
-    QObject::connect(&autoincrementFileNameButton, &QCheckBox::stateChanged, [](const bool on) {
+    QObject::connect(&autoincrementFileNameButton, &QCheckBox::toggled, [](const bool on) {
         Annotation::singleton().autoFilenameIncrementBool = on;
     });
     QObject::connect(&autosaveIntervalSpinBox, static_cast<void(QSpinBox::*)(int)>(&QSpinBox::valueChanged), [this](const int value) {
@@ -104,7 +104,7 @@ SaveTab::SaveTab(QWidget * parent) : QWidget(parent) {
 
 void SaveTab::loadSettings(const QSettings & settings) {
     autoincrementFileNameButton.setChecked(settings.value(AUTOINC_FILENAME, true).toBool());
-    autoincrementFileNameButton.stateChanged(autoincrementFileNameButton.checkState());
+    emit autoincrementFileNameButton.toggled(autoincrementFileNameButton.isChecked());
     saveTimeButton.setChecked(settings.value(SAVE_ANNOTATION_TIME, true).toBool());
     saveTimeButton.setChecked(settings.value(SAVE_DATASET_PATH, true).toBool());
 

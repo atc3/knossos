@@ -6,6 +6,9 @@
 
 #include "tinyply.h"
 
+#include <QLocale>
+#include <QObject>
+
 #include <stdexcept>
 
 using namespace tinyply;
@@ -55,7 +58,7 @@ PlyFile::PlyFile(QIODevice & device) {
 
 bool PlyFile::parse_header(QIODevice & device) {
     QString line;
-    while ((line = device.readLine()) > 0) {
+    while (!(line = device.readLine()).isEmpty()) {
         QTextStream ls(&line);
         QString token;
         ls >> token;

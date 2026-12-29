@@ -187,7 +187,7 @@ QPair<bool, QByteArray> Network::login(const QUrl& url, const QString& username,
 QPair<bool, QByteArray> Network::send(const QUrl& url, const QString& method,
                                       const QString& contentTypeHeader, const QByteArray& data) {
     if (method != "post" && method != "put") {
-        return QPair(false, QByteArray());
+        return qMakePair(false, QByteArray());
     }
 
     QNetworkRequest request(url);

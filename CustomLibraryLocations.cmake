@@ -23,6 +23,7 @@
 #specify extraordinary locations for convenience here (forward slashes essential)
 #cmake searches for headers and libraries both directly and inside include/lib folders below
 list(APPEND CMAKE_PREFIX_PATH
-# For Mac development: required to find packages from Homebrew
-    "/usr/local/opt/qt5/bin"
+# For Mac development: Homebrew's Qt 6 (qtbase), Apple Silicon and Intel
+    "/opt/homebrew/opt/qtbase"
+    "/usr/local/opt/qtbase"
 )

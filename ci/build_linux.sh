@@ -4,7 +4,8 @@ set -euxo pipefail
 time pacman -Sy archlinux-keyring --noconfirm
 time pacman -Syu --noconfirm
 sed -i 's/Required/Never/' /etc/pacman.conf
-time pacman --noconfirm -U https://github.com/knossos-project/knossos/releases/download/nightly-dev/{pythonqt-knossos-git,qtkeychain-qt5,quazip-qt5}--x86_64.pkg.tar.zst
+# Arch packages both QtKeychain and QuaZip for Qt 6; no PythonQt, as a Qt 6 KNOSSOS is built without Python
+time pacman --noconfirm --needed -S qt6-base qtkeychain-qt6 quazip-qt6
 
 cd ~
 git config --global --add safe.directory /root/knossos

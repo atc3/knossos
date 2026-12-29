@@ -1,5 +1,7 @@
 #pragma once
 
+#include "http1accessmanager.h"
+
 #include <QApplication>
 #include <QByteArray>
 #include <QJsonObject>
@@ -47,7 +49,7 @@ class Network : public QObject {
     Q_OBJECT
 
   public:
-    QNetworkAccessManager manager;
+    Http1AccessManager manager;
 
     explicit Network(const QObject* parent = nullptr);
     static Network& singleton() {

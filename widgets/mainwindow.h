@@ -253,6 +253,7 @@ class MainWindow : public QMainWindow {
         QString filename;
         std::uint64_t changeCount;// Annotation::changeCount when the copy was taken
         QFuture<QString> written;// the error, empty if none
+        std::uint64_t serial;// tells this save from a later one: QFuture has no ==
     };
     std::optional<BackgroundSave> backgroundSave;
     QThreadPool saveThread;// one thread, so saves are written in the order they were made

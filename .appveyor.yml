@@ -59,20 +59,10 @@ for:
     - brew pin appveyor-build-agent # https://github.com/appveyor/ci/issues/3763#issuecomment-1003168277
     #- time brew update
     - time brew upgrade || true # skipped upgrades for pinned packages don’t return cleanly
-    - time brew remove qt6 || true
-    - time brew install boost ninja python qt5 snappy
-    - time python3 -m pip install requests --break-system-packages
-    - time brew install --overwrite cmake # for building from source, brew needs its own cmake, which conflicts with the preinstalled one
-    - time brew tap --force homebrew/core
-    - sed -e 's/depends_on "qt5compat"//' -e 's/"qtbase"/"qt@5"/' -i bak $(brew edit --print-path quazip)
-    # Warning: `brew install` ignores locally edited casks and formulae if HOMEBREW_NO_INSTALL_FROM_API is not set.
-    - time env HOMEBREW_NO_INSTALL_FROM_API=1 brew install -s quazip # build from source (with patched qt5 dependency)
-    - sed -e 's/"qtbase"/"qt@5"/' -e 's/-DBUILD_WITH_QT6=ON/-DBUILD_WITH_QT6=OFF -DBUILD_WITH_QT5=ON -DCMAKE_PREFIX_PATH=\/usr\/local\/opt\/qt@5\//' -i bak "$(brew edit --print-path qtkeychain)"
-    # Warning: `brew install` ignores locally edited casks and formulae if HOMEBREW_NO_INSTALL_FROM_API is not set.
-    - time env HOMEBREW_NO_INSTALL_FROM_API=1 brew install -s qtkeychain # build from source (with patched qt5 dependency)
-    - sh ci/build_macos_PythonQt.sh
+    - time brew install boost ninja qtbase snappy # QtKeychain and QuaZip: ci/build_macos.sh builds them
+    - time brew install --overwrite cmake # the preinstalled one conflicts with brew's
   build_script:
-    - sh ci/build_macos.sh
+    - bash ci/build_macos.sh
   test_script:
     - ../knossos-build/KNOSSOS.app/Contents/MacOS/knossos exit
   artifacts:
@@ -112,7 +102,6 @@ for:
 test_script:
   - cmd: curl --fail -JLO https://github.com/pal1000/mesa-dist-win/releases/download/%MESA_DIST_WIN_VER%/mesa3d-%MESA_DIST_WIN_VER%-release-msvc.7z
   - cmd: 7z e "-i!x64/*.dll" "-i!x64/*.json" "mesa3d-*-release-msvc.7z"
-  - cmd: cp -v C:/Python3*-x64/python3*.dll . || true
   - cmd: win.%APPVEYOR_REPO_BRANCH2%-KNOSSOS.nightly.exe exit || true
   # custom screen specification is required for 1604, because the default used to be only 8 bit
   - sh: time xvfb-run -e /dev/stdout --auto-servernum -s '-screen 0 1024x768x24' ./linux.$APPVEYOR_REPO_BRANCH2-KNOSSOS.nightly.AppImage exit

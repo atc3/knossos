@@ -58,7 +58,7 @@ CoordinateImportWidget::CoordinateImportWidget(const QStringList & filenames, QW
         {
         LoadingCursor loadingCursor;
         QSignalBlocker blocker{Skeletonizer::singleton()};
-        for (const auto & filename : qAsConst(this->filenames)) {
+        for (const auto & filename : std::as_const(this->filenames)) {
             QFile file{filename};
             if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
                 QTextStream stream{&file};

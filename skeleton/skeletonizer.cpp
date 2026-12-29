@@ -485,7 +485,7 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
     {
     QSignalBlocker blocker{this};
     xml.readNextStartElement();// <things>
-    const auto rootTag = xml.name();
+    const auto rootTag = xml.name().toString();// a copy: on Qt 6 name() views the reader's buffer, which reading on overwrites
     while(xml.readNextStartElement()) {
         if(xml.name() == "parameters") {
             while(xml.readNextStartElement()) {
@@ -596,7 +596,7 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
 //                        skeletonState.translateY = attributes.value("translateY").toFloat();
                     }
                 } else if(xml.name() == "vpSettingsZoom") {
-                    QStringRef attribute = attributes.value("XYPlane");
+                    auto attribute = attributes.value("XYPlane");
                     if(attribute.isNull() == false) {
                         state->viewer->window->viewportXY->texture.FOV = attribute.toString().toFloat();
                     }
@@ -612,7 +612,7 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
                         // zoom can only be applied meaningfully with working rotation and translation
                     }
                 } else if(xml.name() == "RadiusLocking") {
-                    QStringRef attribute = attributes.value("enableCommentLocking");
+                    auto attribute = attributes.value("enableCommentLocking");
                     if(attribute.isNull() == false) {
                         skeletonState.lockPositions = attribute.toString().toInt();
                     }
@@ -626,7 +626,7 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
                     }
                 } else if(xml.name() == "idleTime") { // in case of a merge the current annotation's idleTime is kept.
                     if (!merge) {
-                        QStringRef attribute = attributes.value("ms");
+                        auto attribute = attributes.value("ms");
                         if (attribute.isNull() == false) {
                             const auto annotationTime = Annotation::singleton().getAnnotationTime();
                             const auto idleTime = attribute.toString().toInt();
@@ -664,7 +664,7 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
             while(xml.readNextStartElement()) {
                 if(xml.name() == "branchpoint") {
                     QXmlStreamAttributes attributes = xml.attributes();
-                    QStringRef attribute = attributes.value("id");
+                    auto attribute = attributes.value("id");
                     if(attribute.isNull() == false) {
                         std::uint64_t nodeID = attribute.toULongLong();;
                         branchVector.emplace_back(nodeID);
@@ -681,7 +681,7 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
             while(xml.readNextStartElement()) {
                 if(xml.name() == "comment") {
                     QXmlStreamAttributes attributes = xml.attributes();
-                    QStringRef attribute = attributes.value("node");
+                    auto attribute = attributes.value("node");
                     std::uint64_t nodeID = attribute.toULongLong();
                     attribute = attributes.value("content");
                     if((!attribute.isNull()) && (!attribute.isEmpty())) {
@@ -810,7 +810,7 @@ std::unordered_map<decltype(treeListElement::treeID), std::reference_wrapper<tre
         throw std::runtime_error(tr("loadXmlSkeleton xml error in line %2: »%1«").arg(xml.errorString()).arg(xml.lineNumber()).toStdString());
     }
     if (rootTag != "things") {
-        throw std::runtime_error{tr("loadXmlSkeleton: expected root tag <things>, got »%1«").arg(xml.name()).toStdString()};
+        throw std::runtime_error{tr("loadXmlSkeleton: expected root tag <things>, got »%1«").arg(rootTag).toStdString()};
     }
 
 

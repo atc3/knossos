@@ -32,7 +32,6 @@
 
 #include <QApplication>
 #include <QDebug>
-#include <QDesktopWidget>
 #include <QPainter>
 #include <QSettings>
 #include <QSignalBlocker>

@@ -95,16 +95,16 @@ void IntensityWindowPlot::dragTo(const double x) {
 
 void IntensityWindowPlot::mousePressEvent(QMouseEvent * event) {
     if (event->button() == Qt::LeftButton) {
-        dragging = handleAt(event->localPos().x(), true);// a click anywhere moves the nearer point there
-        dragTo(event->localPos().x());
+        dragging = handleAt(event->position().x(), true);// a click anywhere moves the nearer point there
+        dragTo(event->position().x());
     }
 }
 
 void IntensityWindowPlot::mouseMoveEvent(QMouseEvent * event) {
     if (dragging != Handle::None && (event->buttons() & Qt::LeftButton)) {
-        dragTo(event->localPos().x());
+        dragTo(event->position().x());
     } else {
-        setCursor(handleAt(event->localPos().x(), false) != Handle::None ? Qt::SizeHorCursor : Qt::ArrowCursor);
+        setCursor(handleAt(event->position().x(), false) != Handle::None ? Qt::SizeHorCursor : Qt::ArrowCursor);
     }
 }
 

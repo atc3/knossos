@@ -31,7 +31,6 @@
 
 #include <QApplication>
 #include <QClipboard>
-#include <QDesktopWidget>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QMessageBox>

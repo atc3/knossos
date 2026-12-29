@@ -23,6 +23,7 @@
 #pragma once
 
 #include "coordinate.h"
+#include "http1accessmanager.h"
 #include "dataset.h"
 #include "segmentation/segmentation.h"
 #include "usermove.h"
@@ -142,7 +143,7 @@ private:
     QThreadPool decompressionPool;//let pool be alive just after ~Worker
     QFutureSynchronizer<void> sync;
     QThreadPool localPool;
-    QNetworkAccessManager qnam;
+    Http1AccessManager qnam;
 
     template<typename T>
     using ptr = std::unique_ptr<T>;

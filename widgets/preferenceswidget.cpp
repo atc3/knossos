@@ -32,7 +32,6 @@
 #include <QRadioButton>
 #include <QVBoxLayout>
 #include <QApplication>
-#include <QDesktopWidget>
 
 PreferencesWidget::PreferencesWidget(QWidget *parent) : DialogVisibilityNotify(PREFERENCES_WIDGET, parent) {
     setWindowIcon(QIcon(":/resources/icons/preferences.png"));

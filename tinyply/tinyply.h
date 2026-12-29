@@ -7,12 +7,14 @@
 #pragma once
 
 #include <QDataStream>
+#include <QIODevice>
 #include <QTextStream>
 #include <QVector>
 
 #include <algorithm>
 #include <boost/optional/optional.hpp>
 #include <functional>
+#include <map>
 #include <unordered_map>
 #include <memory>
 #include <type_traits>

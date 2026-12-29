@@ -47,8 +47,8 @@
 #include <QQuaternion>
 #include <QVector3D>
 
-#ifdef Q_OS_MAC
-    #include <glu.h>
+#ifdef Q_OS_MACOS
+    #include <OpenGL/glu.h>
 #else
     #include <GL/glu.h>
 #endif
@@ -727,7 +727,7 @@ void ViewportOrtho::renderViewport(const RenderOptions &options) {
     if (options.drawSkeleton && state->viewerState->skeletonDisplayVPOrtho.testFlag(TreeDisplay::ShowInOrthoVPs)) {
         glPushMatrix();
         if (viewportType != VIEWPORT_ARBITRARY) {// arb already is at the pixel center
-            const auto halfPixelOffset = 0.5 * (v1 - v2) * Dataset::current().scale;
+            const auto halfPixelOffset = 0.5f * QVector3D{v1 - v2} * QVector3D{Dataset::current().scale};
             glTranslatef(halfPixelOffset.x(), halfPixelOffset.y(), halfPixelOffset.z());
         }
         renderSkeleton(options);
@@ -748,19 +748,19 @@ void ViewportOrtho::renderViewport(const RenderOptions &options) {
         glLineWidth(1);
         float dataPxX = displayedIsoPx;
         float dataPxY = displayedIsoPx;
-        const auto hOffset = viewportType == VIEWPORT_ARBITRARY ? QVector3D{} : 0.5 * v1 * Dataset::current().scale;
-        const auto vOffset = viewportType == VIEWPORT_ARBITRARY ? QVector3D{} : 0.5 * v2 * Dataset::current().scale;
+        const auto hOffset = viewportType == VIEWPORT_ARBITRARY ? QVector3D{} : 0.5f * QVector3D{v1} * QVector3D{Dataset::current().scale};
+        const auto vOffset = viewportType == VIEWPORT_ARBITRARY ? QVector3D{} : 0.5f * QVector3D{v2} * QVector3D{Dataset::current().scale};
         glBegin(GL_LINES);
             glColor4f(std::abs(v2.z), std::abs(v2.y), std::abs(v2.x), 0.3);
             const auto halfLength = dataPxX * v1;
-            const auto left = -halfLength - vOffset;
+            const auto left = -QVector3D{halfLength} - vOffset;
             const auto right = halfLength - vOffset;
             glVertex3f(left.x(), left.y(), left.z());
             glVertex3f(right.x(), right.y(), right.z());
 
             glColor4f(std::abs(v1.z), std::abs(v1.y), std::abs(v1.x), 0.3);
             const auto halfHeight = dataPxY * v2;
-            const auto top = -halfHeight + hOffset;
+            const auto top = -QVector3D{halfHeight} + hOffset;
             const auto bottom = halfHeight + hOffset;
             glVertex3f(top.x(), top.y(), top.z());
             glVertex3f(bottom.x(), bottom.y(), bottom.z());
@@ -869,7 +869,7 @@ void ViewportOrtho::renderViewport(const RenderOptions &options) {
 void Viewport3D::renderVolumeVP() {
     auto& seg = Segmentation::singleton();
 
-    std::array<double, 3> background_color;
+    std::array<float, 3> background_color;
     seg.volume_background_color.getRgbF(&background_color[0], &background_color[1], &background_color[2]);
     glClearColor(background_color[0], background_color[1], background_color[2], 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -2270,7 +2270,7 @@ void ViewportBase::renderSkeleton(const RenderOptions &options) {
     glDisable(GL_COLOR_MATERIAL);
     if (viewportType != ViewportType::VIEWPORT_SKELETON) {
         // without shader lines and points have no thickness and therefore need an offset to appear above the (see-through) slices
-        const auto offset = state->viewerState->onlyLinesAndPoints * Dataset::current().scale * static_cast<ViewportOrtho&>(*this).n * 0.25;
+        const auto offset = static_cast<float>(state->viewerState->onlyLinesAndPoints) * QVector3D{Dataset::current().scale} * static_cast<ViewportOrtho&>(*this).n * 0.25;
         glTranslatef(offset.x(), offset.y(), offset.z());
     }
     const auto alwaysLinesAndPoints = state->viewerState->cumDistRenderThres > 19.f && options.enableLoddingAndLinesAndPoints;
