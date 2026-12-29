@@ -64,6 +64,8 @@
 #include <QCursor>
 #include <QDebug>
 #include <QDesktopServices>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QEvent>
 #include <QFile>
@@ -74,12 +76,14 @@
 #include <QLabel>
 #include <QLayout>
 #include <QInputDialog>
+#include <QKeyEvent>
 #include <QFutureWatcher>
 #include <QSaveFile>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPlainTextEdit>
 #include <QPropertyAnimation>
 #include <QRegularExpression>
 #include <QSettings>
@@ -90,6 +94,8 @@
 #include <QStringList>
 #include <QToolButton>
 #include <QUrl>
+#include <QVBoxLayout>
+#include <QtMath>
 #include <QtConcurrentRun>
 
 #include <boost/optional.hpp>
@@ -1767,14 +1773,63 @@ void MainWindow::openSlot() {
     }
 }
 
+namespace {
+/* A field for one URL that wraps, so a long one can be read whole rather than scrolled
+ * through, but otherwise behaves like a line edit: Enter presses the dialog's default
+ * button instead of starting a new line, Tab moves the focus, and line breaks in pasted
+ * text are dropped, joining a URL that was broken across lines where it was copied from. */
+class UrlEdit : public QPlainTextEdit {
+    void keyPressEvent(QKeyEvent * event) override {
+        if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+            event->ignore();// passed on to the dialog
+            return;
+        }
+        QPlainTextEdit::keyPressEvent(event);
+    }
+    void insertFromMimeData(const QMimeData * source) override {
+        if (source->hasText()) {// as the base, which leaves the field alone for anything else
+            QMimeData oneLine;
+            oneLine.setText(source->text().remove(u'\r').remove(u'\n'));
+            QPlainTextEdit::insertFromMimeData(&oneLine);
+        }
+    }
+public:
+    UrlEdit() {
+        setTabChangesFocus(true);
+    }
+    QSize sizeHint() const override {
+        return sizeFor(80, 3);
+    }
+    QSize minimumSizeHint() const override {// a scroll area's own leaves room for both scroll bars: 6 lines
+        return sizeFor(20, 1);
+    }
+private:
+    QSize sizeFor(const int characters, const int lines) const {
+        const auto margin = 2 * (frameWidth() + qCeil(document()->documentMargin()));
+        // a laid-out line is the line spacing rounded up, and the scroll range counts
+        // the last line hidden unless a pixel is left below it
+        return {characters * fontMetrics().averageCharWidth() + margin, lines * qCeil(QFontMetricsF{font()}.lineSpacing()) + margin + 1};
+    }
+};
+}
+
 void MainWindow::openUrlSlot() {
     QSettings settings;
-    const auto last = settings.value(ANNOTATION_LAST_URL).toString();
-    bool ok = false;
-    const auto text = state->viewer->suspend([this, &last, &ok]{
-        return QInputDialog::getText(this, tr("Open Annotation From URL"),
-                                     tr("URL of a .k.zip or .nml file (https:// or gs://):"), QLineEdit::Normal, last, &ok);
-    }).trimmed();// pasted URLs often carry a stray space or newline, as in the dataset dialog
+    QDialog dialog{this};
+    dialog.setWindowTitle(tr("Open Annotation From URL"));
+    QLabel label{tr("URL of a .k.zip or .nml file (https:// or gs://):")};
+    UrlEdit edit;
+    edit.setPlainText(settings.value(ANNOTATION_LAST_URL).toString());
+    edit.selectAll();// typing or pasting replaces the last URL
+    QDialogButtonBox buttons{QDialogButtonBox::Ok | QDialogButtonBox::Cancel};
+    QObject::connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QVBoxLayout layout{&dialog};
+    layout.addWidget(&label);
+    layout.addWidget(&edit, 1);// a bigger window gets a bigger field
+    layout.addWidget(&buttons);
+    const bool ok = state->viewer->suspend([&dialog]{ return dialog.exec(); }) == QDialog::Accepted;
+    const auto text = edit.toPlainText().trimmed();// pasted URLs often carry a stray space or newline, as in the dataset dialog
     if (!ok || text.isEmpty()) {
         return;
     }
