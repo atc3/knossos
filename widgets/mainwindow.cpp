@@ -57,6 +57,7 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QColor>
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QCursor>
 #include <QDebug>
@@ -1459,6 +1460,67 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     event->accept();
 }
 
+/* A .k.zip can carry Python scripts, and opening one used to run them at once: whoever made the
+ * file could run anything on the computer of whoever opened it. So show what would run and ask.
+ * A load that a script asks for (silent) has nobody to ask, so it runs none. */
+static void runEmbeddedScripts(const std::vector<EmbeddedScript> & scripts, const QStringList & files, const bool silent, QStatusBar & statusBar) {
+    if (scripts.empty() || state->scripting == nullptr) {
+        return;
+    }
+    QStringList names;
+    for (const auto & script : scripts) {
+        names << script.name;
+    }
+    if (silent) {
+        qWarning() << "not running the Python scripts" << names.join(", ") << "in" << files.join(", ") << "– open the file from the File menu to be asked";
+        return;
+    }
+    const auto pluginDir = state->scripting->getPluginDir();
+    QStringList replaced;
+    QString sources;
+    for (const auto & script : scripts) {
+        const auto pluginName = QFileInfo{script.name}.fileName();// what runFile() installs it as
+        if (QFileInfo::exists(pluginDir + '/' + pluginName)) {
+            replaced << pluginName;
+        }
+        sources += QString("# ── %1 ──\n%2\n\n").arg(script.name, QString::fromUtf8(script.source));
+    }
+    const int maxShown{100'000};
+    if (sources.size() > maxShown) {
+        sources = sources.left(maxShown) + QObject::tr("\n… (cut short)");
+    }
+    const bool one = scripts.size() == 1;
+    QMessageBox prompt{QApplication::activeWindow()};
+    prompt.setIcon(QMessageBox::Warning);
+    prompt.setText(one ? QObject::tr("Run the Python script in this annotation?") : QObject::tr("Run the %1 Python scripts in this annotation?").arg(scripts.size()));
+    prompt.setInformativeText(QObject::tr("%1 contains %2.\n\n"
+                                          "A script can do anything you can do on this computer: read, change or delete your files, and send them over the internet. "
+                                          "Run it only if you trust whoever made the file. Show Details to read it.\n\n"
+                                          "KNOSSOS also adds a script it runs to your plugins in %3%4. "
+                                          "Whether run or not, the scripts stay in the annotation and are saved with it.")
+                              .arg(files.join(", "), names.join(", "), pluginDir
+                                   , replaced.isEmpty() ? QString{} : QObject::tr(", replacing your own %1").arg(replaced.join(", "))));
+    prompt.setDetailedText(sources);
+    const auto * run = prompt.addButton(QObject::tr("Run"), QMessageBox::AcceptRole);
+    auto * dontRun = prompt.addButton(QObject::tr("Don’t Run"), QMessageBox::RejectRole);
+    prompt.setDefaultButton(dontRun);
+    prompt.setEscapeButton(dontRun);
+    prompt.exec();
+    if (prompt.clickedButton() != run) {
+        statusBar.showMessage(QObject::tr("Not run: %1. Kept in the annotation.").arg(names.join(", ")), 10000);
+        return;
+    }
+    for (const auto & script : scripts) {
+        QBuffer buffer;
+        buffer.setData(script.source);
+        try {
+            state->scripting->runFile(buffer, script.name, true);
+        } catch (const std::runtime_error & error) {
+            qWarning() << "running" << script.name << "failed:" << error.what();
+        }
+    }
+}
+
 //file menu functionality
 bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, const bool silent) {
     if (fileNames.empty()) {
@@ -1539,6 +1601,8 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
      * them, undoing every mark made since. */
     Annotation::singleton().extraFiles.remove(OBJECT_INVENTORY_FILE);
     QList<QByteArray> inventoryStates;
+    std::vector<EmbeddedScript> scripts;
+    QStringList scriptFiles;
     try {
         LoadingCursor loadingcursor;
         QSignalBlocker blocker{Skeletonizer::singleton()};
@@ -1560,7 +1624,11 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
         }
         for (const auto & filename : zips) {
             const QString treeCmtOnMultiLoad = multipleFiles ? QFileInfo(filename).fileName() : "";
-            annotationFileLoad(filename, mergeSkeleton, treeCmtOnMultiLoad);
+            auto found = annotationFileLoad(filename, mergeSkeleton, treeCmtOnMultiLoad);
+            if (!found.empty()) {
+                scriptFiles << QFileInfo{filename}.fileName();
+                std::move(std::begin(found), std::end(found), std::back_inserter(scripts));
+            }
             if (Annotation::singleton().extraFiles.contains(OBJECT_INVENTORY_FILE)) {
                 inventoryStates << Annotation::singleton().extraFiles.take(OBJECT_INVENTORY_FILE);
             }
@@ -1626,6 +1694,7 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
     }
 
     state->viewer->window->widgetContainer.zoomWidget.update();
+    runEmbeddedScripts(scripts, scriptFiles, silent, *statusBar());// once all of it is loaded, as a script expects
 
     return true;
 }
@@ -2186,12 +2255,26 @@ void MainWindow::clearSkeletonSlot() {
     }
 }
 
-void MainWindow::loadCustomPreferences(const QString & fileName) {
+void MainWindow::loadCustomPreferences(const QString & fileName, const bool fromAnnotation) {
     saveSettings();
     QSettings globalSettings;
     QSettings settingsToLoad(fileName, QSettings::IniFormat);
+    QStringList kept;
     for (auto && key : settingsToLoad.allKeys()) {
+        /* An annotation can come from anyone, and the Python settings choose the folders Python
+         * imports from and installs plugins into, and its working directory. So only the user's own
+         * preference files set them; a shared annotation can't. */
+        const auto python = key.startsWith(PYTHON_PROPERTY_WIDGET + '/', Qt::CaseInsensitive)
+                || key.startsWith(PYTHON_TERMINAL_WIDGET + '/', Qt::CaseInsensitive)
+                || key.startsWith(PLUGIN_SETTINGS_PREFIX, Qt::CaseInsensitive);
+        if (fromAnnotation && python) {
+            kept << key;
+            continue;
+        }
         globalSettings.setValue(key, settingsToLoad.value(key));
+    }
+    if (!kept.isEmpty()) {
+        qWarning() << "kept your own Python settings, not the annotation’s:" << kept.join(", ");
     }
     loadSettings();
 }

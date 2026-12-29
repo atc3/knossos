@@ -159,7 +159,7 @@ void Scripting::initialize() {
     PythonQt::self()->registerClass(&EmitOnCtorDtor::staticMetaObject);
 
     for (const auto & path : _customPathDirs) {// recorded before Python started
-        evalScript(QString("import sys; sys.path.append('%1')").arg(path));
+        appendSysPath(path);
     }
     evalScript("import sys");
     const auto versionS = evalScript("sys.version", Py_eval_input).toString();
@@ -299,8 +299,15 @@ void Scripting::addPythonPath(const QString &path) {
     }
     _customPathDirs.append(path);
     if (start == Start::Running) {// otherwise initialize() adds it
-        evalScript(QString("import sys; sys.path.append('%1')").arg(path));
+        appendSysPath(path);
     }
+}
+
+void Scripting::appendSysPath(const QString & path) {
+    // passed as a value, not pasted into the code: a folder name can hold a quote, and then the rest of it would run
+    auto mainModule = PythonQt::self()->getMainModule();
+    mainModule.addVariable("_knossos_sys_path_entry", path);
+    evalScript("import sys\nsys.path.append(_knossos_sys_path_entry)\ndel _knossos_sys_path_entry", Py_file_input);
 }
 
 void Scripting::addPresetCustomPythonPaths() {
@@ -376,12 +383,13 @@ void Scripting::runFile(const QString & filepath, bool runExistingFirst) {
     runFile(pyFile, QFileInfo{filepath}.fileName(), runExistingFirst);
 }
 
-void Scripting::runFile(QIODevice & pyFile, const QString & filename, bool runExistingFirst) {
+void Scripting::runFile(QIODevice & pyFile, const QString & path, bool runExistingFirst) {
     if (!ensureStarted()) {
         return;
     }
+    const auto filename = QFileInfo{path}.fileName();// installed in the plugin folder, never beside it (a .k.zip entry can be ../x.py)
     if(!pyFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        throw std::runtime_error("runFile open failed " + filename.toStdString());
+        throw std::runtime_error("runFile open failed " + path.toStdString());
     }
     {
         QSignalBlocker blocker{Skeletonizer::singleton()}; // prevent spam-triggering of slots in plugin, before it is successfully registered

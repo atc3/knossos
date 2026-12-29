@@ -129,6 +129,7 @@ private:
     void createDefaultPluginDir();
     void addPresetCustomPythonPaths();
     void addPythonPath(const QString &customPath);
+    void appendSysPath(const QString & path);
     void addWidgets();
     bool pluginActionError(const QString &actionStr, const QString &pluginName, const QString &errorStr, bool isQuiet);
 signals:

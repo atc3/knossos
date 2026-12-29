@@ -37,7 +37,13 @@
 QString annotationFileDefaultName();
 QString annotationFileDefaultPath();
 void loadDatasetFromAnnotation(class QIODevice & file, bool needOverlay, bool merge);
-void annotationFileLoad(const QString & filename, bool mergeSkeleton, const QString & treeCmtOnMultiLoad = "");
+/* A Python script found in a .k.zip. Loading never runs one: an annotation can come from anyone,
+ * so MainWindow::openFileDispatch() asks first. */
+struct EmbeddedScript {
+    QString name;
+    QByteArray source;
+};
+std::vector<EmbeddedScript> annotationFileLoad(const QString & filename, bool mergeSkeleton, const QString & treeCmtOnMultiLoad = "");
 /* What a .k.zip holds, copied out of the annotation so that it can be written on another thread.
  *
  * Deflating and writing are most of a save of a large annotation, and they need nothing that
