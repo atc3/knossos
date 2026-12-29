@@ -23,17 +23,18 @@
 #pragma once
 
 #include "coordinate.h"
-#include "http1accessmanager.h"
 #include "dataset.h"
 #include "segmentation/segmentation.h"
 #include "usermove.h"
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QFutureSynchronizer>
 #include <QFutureWatcher>
 #include <QMutex>
 #include <QNetworkReply>
 #include <QNetworkAccessManager>
+#include <QNetworkRequest>
 #include <QObject>
 #include <QSemaphore>
 #include <QThread>
@@ -46,6 +47,8 @@
 #include <boost/optional/optional.hpp>
 
 #include <atomic>
+#include <deque>
+#include <functional>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -143,7 +146,7 @@ private:
     QThreadPool decompressionPool;//let pool be alive just after ~Worker
     QFutureSynchronizer<void> sync;
     QThreadPool localPool;
-    Http1AccessManager qnam;
+    QNetworkAccessManager qnam;
 
     template<typename T>
     using ptr = std::unique_ptr<T>;
@@ -180,6 +183,39 @@ private:
     void abortDownloadsFinishDecompression();
     template<typename Func>
     void abortDownloadsFinishDecompression(std::size_t, Func);
+
+    /* Block downloads over HTTP/2: at most MAX_ON_THE_WIRE asked for at a time, the rest
+     * waiting here in the order the move wants them, and few streams reset. See
+     * startQueuedGets() in loader.cpp for why. */
+    using ProcessDownload = std::function<void(QIODevice &, bool)>;
+    struct QueuedGet {
+        std::size_t layerId;
+        CoordOfCube cube;
+        QNetworkRequest request;
+        ProcessDownload process;
+        int retries;// connection failures this block has been asked for again after
+        bool http1;// asked for again: over HTTP/1.1, away from the connection that failed
+    };
+    std::deque<QueuedGet> queuedGets;
+    std::size_t onTheWire{0};// queued gets asked for and not finished, left-behind ones included
+    bool startScheduled{false};
+    std::deque<qint64> recentResets;// msecs on resetClock, oldest first
+    QElapsedTimer resetClock;
+    qint64 lastConnectionFailure{-1};
+    int connectionFailures{0};// on HTTP/2, counted once per 2 s
+    bool http2{true};// off for the rest of the session after repeated connection failures
+    std::unordered_set<QString> http1Hosts;// answered over HTTP/1.1: nothing to be careful about there
+    bool quitting{false};// in ~Worker: cancel everything outright
+    bool queueable(const Dataset & dataset) const;
+    void enqueueGet(QueuedGet get, bool first = false);
+    void scheduleQueuedGets();
+    void startQueuedGets();
+    bool mayReset();// counts the reset if it may be made
+    void noteConnectionFailure(const QString & error);
+    // cancels a block's download, queued or under way, without resetting too many HTTP/2 streams
+    void cancelDownload(std::size_t layerId, const CoordOfCube & cube);
+    template<typename Func>
+    void dropQueuedGets(std::size_t layerId, Func keep);
 
     decltype(Dataset::datasets) datasets;
 
