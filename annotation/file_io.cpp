@@ -89,22 +89,22 @@ void loadDatasetFromAnnotation(QIODevice & file, bool needOverlay, bool merge = 
     QXmlStreamReader xml(&file);
     xml.readNextStartElement();// <things>
     while (xml.readNextStartElement()) {
-        if (xml.name() == "parameters") {
+        if (xml.name() == u"parameters") {
             while (xml.readNextStartElement()) {
                 QXmlStreamAttributes attributes = xml.attributes();
-                if (xml.name() == "experiment") {
+                if (xml.name() == u"experiment") {
                     experimentName = attributes.value("name").toString();
-                } else if(xml.name() == "dataset") {
+                } else if(xml.name() == u"dataset") {
                     embedded = attributes.hasAttribute("embedded");
                     path = attributes.value(embedded ? "embedded" : "path").toString();
                     if (attributes.hasAttribute("overlay")) {
                         overlay = static_cast<bool>(attributes.value("overlay").toInt());
                     }
-                } else if (xml.name() == "guiMode") {
+                } else if (xml.name() == u"guiMode") {
                     if (attributes.value("mode").toString() == "proof reading") {
                         Annotation::singleton().guiMode = GUIMode::ProofReading;
                     }
-                } else if(xml.name() == "MovementArea") {
+                } else if(xml.name() == u"MovementArea") {
                     std::unordered_map<QString, int> attrs;
                     for (const auto & a : attributes) {
                         attrs[a.name().toString()] = a.value().toInt();
@@ -490,7 +490,7 @@ QString updatedFileName(QString fileName) {
     QRegularExpression versionRegEx{R"regex((\.)(?P<version>[0-9]+)(\.k.zip))regex"};
     const auto match = versionRegEx.match(fileName);
     if (match.hasMatch()) {
-        const auto incrementedVersion = match.capturedView("version").toInt() + 1;
+        const auto incrementedVersion = match.capturedView(u"version").toInt() + 1;
         return fileName.replace(match.capturedStart("version"), match.capturedLength("version"), QString("%1").arg(incrementedVersion, 3, 10, QChar('0')));// replace version chars, pad with zeroes to minimum length of 3
     } else {
         QFileInfo info(fileName);
