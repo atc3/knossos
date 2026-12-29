@@ -25,7 +25,6 @@
 #include "annotation/annotation.h"
 #include "loader.h"
 #include "widgets/mainwindow.h"
-#include "scriptengine/scripting.h"
 #include "segmentation/segmentation.h"
 #include "skeleton/skeletonizer.h"
 #include "stateInfo.h"

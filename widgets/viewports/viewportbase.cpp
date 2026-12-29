@@ -23,7 +23,9 @@
 #include "viewportbase.h"
 
 #include "dataset.h"
+#ifdef KNOSSOS_PYTHON
 #include "scriptengine/scripting.h"
+#endif
 #include "segmentation/segmentation.h"
 #include "skeleton/skeletonizer.h"
 #include "stateInfo.h"
@@ -432,7 +434,9 @@ void ViewportBase::mousePressEvent(QMouseEvent *event) {
 }
 
 void ViewportBase::mouseReleaseEvent(QMouseEvent *event) {
+#ifdef KNOSSOS_PYTHON
     EmitOnCtorDtor eocd(&SignalRelay::Signal_Viewort_mouseReleaseEvent, state->signalRelay, this, event);
+#endif
 
     Qt::KeyboardModifiers modifiers = event->modifiers();
     const auto ctrl = modifiers.testFlag(Qt::ControlModifier);

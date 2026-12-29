@@ -28,8 +28,10 @@
 #include "datasetloadwidget.h"
 #include "GuiConstants.h"
 #include "preferenceswidget.h"
+#ifdef KNOSSOS_PYTHON
 #include "pythoninterpreterwidget.h"
 #include "pythonpropertywidget.h"
+#endif
 #include "historywidget.h"
 #include "morphologywidget.h"
 #include "snapshotwidget.h"
@@ -41,7 +43,10 @@
 struct WidgetContainer {
     WidgetContainer(QWidget * parent)
         : aboutDialog(parent), annotationWidget(parent), datasetBrowser(parent), datasetLoadWidget(parent), layerDialogWidget(parent)
-        , preferencesWidget(parent), pythonInterpreterWidget(parent), pythonPropertyWidget(parent)
+        , preferencesWidget(parent)
+#ifdef KNOSSOS_PYTHON
+        , pythonInterpreterWidget(parent), pythonPropertyWidget(parent)
+#endif
         , historyWidget(parent), morphologyWidget(parent), snapshotWidget(parent), zoomWidget(parent, &datasetLoadWidget)
     {
         QObject::connect(&datasetLoadWidget, &DatasetLoadWidget::datasetSwitchZoomDefaults, &zoomWidget, &ZoomWidget::zoomDefaultsClicked);
@@ -54,8 +59,10 @@ struct WidgetContainer {
     DatasetLoadWidget datasetLoadWidget;
     LayerDialogWidget layerDialogWidget;
     PreferencesWidget preferencesWidget;
+#ifdef KNOSSOS_PYTHON
     PythonInterpreterWidget pythonInterpreterWidget;
     PythonPropertyWidget pythonPropertyWidget;
+#endif
     HistoryWidget historyWidget;
     MorphologyWidget morphologyWidget;
     SnapshotWidget snapshotWidget;
@@ -67,8 +74,10 @@ struct WidgetContainer {
         datasetBrowser.setVisible(settings.value(DATASET_BROWSER + '/' + VISIBLE, false).toBool());
         layerDialogWidget.setVisible(settings.value(LAYER_DIALOG_WIDGET + '/' + VISIBLE, false).toBool());
         preferencesWidget.setVisible(settings.value(PREFERENCES_WIDGET + '/' + VISIBLE, false).toBool());
+#ifdef KNOSSOS_PYTHON
         pythonInterpreterWidget.setVisible(settings.value(PYTHON_TERMINAL_WIDGET + '/' + VISIBLE, false).toBool());
         pythonPropertyWidget.setVisible(settings.value(PYTHON_PROPERTY_WIDGET + '/' + VISIBLE, false).toBool());
+#endif
         historyWidget.setVisible(settings.value(HISTORY_WIDGET + '/' + VISIBLE, false).toBool());
         morphologyWidget.setVisible(settings.value(MORPHOLOGY_WIDGET + '/' + VISIBLE, false).toBool());
         snapshotWidget.setVisible(settings.value(SNAPSHOT_WIDGET + '/' + VISIBLE, false).toBool());
@@ -76,8 +85,12 @@ struct WidgetContainer {
     }
 
     void hideAll() {
-        for (QWidget * widget : QVector<QWidget*>{&aboutDialog, &annotationWidget, &datasetBrowser, &layerDialogWidget, &preferencesWidget, &pythonPropertyWidget, &pythonInterpreterWidget, &historyWidget, &morphologyWidget, &snapshotWidget, &zoomWidget}) {
+        for (QWidget * widget : QVector<QWidget*>{&aboutDialog, &annotationWidget, &datasetBrowser, &layerDialogWidget, &preferencesWidget, &historyWidget, &morphologyWidget, &snapshotWidget, &zoomWidget}) {
             widget->hide();
         }
+#ifdef KNOSSOS_PYTHON
+        pythonPropertyWidget.hide();
+        pythonInterpreterWidget.hide();
+#endif
     }
 };

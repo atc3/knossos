@@ -25,7 +25,9 @@
 #include "dataset.h"
 #include "loader.h"
 #include "network.h"
+#ifdef KNOSSOS_PYTHON
 #include "scriptengine/scripting.h"
+#endif
 #include "segmentation/objectinventory.h"
 #include "stateInfo.h"
 #include "viewer.h"
@@ -211,6 +213,7 @@ int main(int argc, char * argv[]) { boost::leaf::try_handle_all([argc, &argv]() 
     QApplication app(argc, argv);
     if (smokeTest) {
         QTimer::singleShot(5000, &app, [](){
+#ifdef KNOSSOS_PYTHON
             if (::state->scripting) {// evalScript() starts Python, which KNOSSOS otherwise leaves until first use
                 qDebug() << QDir::currentPath();
                 for (const auto script : {"import ssl", "from PythonQt import QtGui", "from PythonQt.QtGui import QPushButton"}) {
@@ -218,6 +221,7 @@ int main(int argc, char * argv[]) { boost::leaf::try_handle_all([argc, &argv]() 
                     ::state->scripting->evalScript(script, 257);
                 }
             }
+#endif
             Loader::Controller::singleton().suspendLoader();
             Loader::Controller::singleton().worker.reset();// have to make really sure loader is done
             QCoreApplication::quit();
@@ -259,8 +263,10 @@ int main(int argc, char * argv[]) { boost::leaf::try_handle_all([argc, &argv]() 
     stateInfo state;
     ::state = &state;
 
+#ifdef KNOSSOS_PYTHON
     SignalRelay signalRelay;
     Scripting scripts;
+#endif
     Viewer viewer;
     QTimer::singleShot(0, [&](){// get into the event loop first
         state.mainWindow->loadSettings();// load settings after viewer and window are accessible through state and viewer
