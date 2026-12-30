@@ -1590,7 +1590,18 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
         }
         mergeSegmentation = prompt.clickedButton() == keepAllButton || prompt.clickedButton() == segmentationKeepButton;
         mergeSkeleton = prompt.clickedButton() == keepAllButton || prompt.clickedButton() == skeletonKeepButton;
-        if (prompt.clickedButton() == overrideAllButton) {
+        /* Overwriting used to drop changes not saved yet without a word: this prompt says
+         * what exists, not what is unsaved, so "Overwrite" read as harmless. */
+        const bool overwrite = prompt.clickedButton() == overrideAllButton;
+        const auto opening = fileNames.size() == 1 ? tr("Opening “%1”").arg(QFileInfo{fileNames.front()}.fileName()) : tr("Opening %n files", "", fileNames.size());
+        const auto consequence = overwrite ? tr("%1 replaces it.").arg(opening)
+                               : existingSegmentation && !mergeSegmentation ? tr("%1 replaces its segmentation.").arg(opening)
+                               : existingSkeleton && !mergeSkeleton ? tr("%1 replaces its skeleton.").arg(opening)
+                               : QString{};// all of it kept: merged into, nothing lost
+        if (!consequence.isEmpty() && !saveChangesFirst(consequence)) {
+            return false;
+        }
+        if (overwrite) {
             Annotation::singleton().clearAnnotation();
             updateTitlebar();
         } else {
@@ -1733,22 +1744,37 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
 }
 
 bool MainWindow::newAnnotationSlot() {
-    waitForSave();
-    if (Annotation::singleton().unsavedChanges) {
-        QMessageBox question{QApplication::activeWindow()};
-        question.setIcon(QMessageBox::Question);
-        question.setText(tr("Create new annotation despite changes?"));
-        question.setInformativeText(tr("Creating a new annotation will make you lose what you’ve done."));
-        question.addButton(tr("&Abandon changes – Start from scratch"), QMessageBox::AcceptRole);
-        const auto * const cancelButton = question.addButton(QMessageBox::Cancel);
-        question.exec();
-        if (question.clickedButton() == cancelButton) {
-            return false;
-        }
+    if (!saveChangesFirst(tr("Starting a new annotation clears it."))) {
+        return false;
     }
     Annotation::singleton().clearAnnotation();
     updateTitlebar();
     return true;
+}
+
+bool MainWindow::saveChangesFirst(const QString & consequence) {
+    waitForSave();
+    if (!Annotation::singleton().unsavedChanges) {
+        return true;
+    }
+    const auto & filename = Annotation::singleton().annotationFilename;
+    QMessageBox question{QApplication::activeWindow()};
+    question.setIcon(QMessageBox::Warning);
+    question.setText(filename.isEmpty() ? tr("Save the changes to the open annotation first?")
+                                        : tr("Save the changes to “%1” first?").arg(QFileInfo{filename}.fileName()));
+    question.setInformativeText(consequence + ' ' + tr("Changes that are not saved are lost."));
+    question.setStandardButtons(QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);// Discard reads “Don’t Save” on macOS
+    question.setDefaultButton(QMessageBox::Save);
+    const auto choice = question.exec();
+    if (choice == QMessageBox::Discard) {
+        return true;
+    }
+    if (choice != QMessageBox::Save) {
+        return false;
+    }
+    saveSlot();// as File ▸ Save: may ask about an interpolation, or for a name
+    waitForSave();// written before anything replaces it
+    return !Annotation::singleton().unsavedChanges;
 }
 
 /**

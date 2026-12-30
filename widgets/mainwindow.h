@@ -338,6 +338,11 @@ public slots:
 
     /* skeleton menu */
     bool newAnnotationSlot();
+    /* Before the open annotation is replaced or cleared: if it has changes not saved yet,
+     * offers to save them first. `consequence` says what is about to happen to it. False when
+     * the user cancelled, or chose Save and the annotation still is not saved (Save As
+     * cancelled, or the save failed), so the caller must leave the annotation alone. */
+    bool saveChangesFirst(const QString & consequence);
     void openSlot();
     void openUrlSlot();
     bool openAnnotationUrl(QUrl url);
