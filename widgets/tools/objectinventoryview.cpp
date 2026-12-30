@@ -78,7 +78,7 @@ void scanVoxelNm(double (& nm)[3]) {
         return;
     }
     const auto & layer = Dataset::datasets[layerId];
-    const auto magIndex = static_cast<std::size_t>(std::lround(std::log2(std::max(1, objinv::Inventory::singleton().scanMag()))));
+    const auto magIndex = static_cast<std::size_t>(std::lround(std::log2(objinv::Inventory::singleton().scanMag())));
     if (layer.scales.empty()) {
         return;
     }
