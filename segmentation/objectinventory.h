@@ -355,7 +355,10 @@ public:
 
     State state() const { return currentState; }
     QString detail() const { return currentDetail; }
-    int scanMag() const { return mag; }
+    /* The magnification the list's counts and boxes are in. Before any scan (mag 0) the list
+     * holds only what the annotation painted, which is in magnification-1 voxels: 1, so the
+     * table hides "≈ Voxels at 1×" there too and nothing reads "0×". */
+    int scanMag() const { return std::max(1, mag); }
     const std::vector<Record> & records() const { return recs; }
     std::optional<std::size_t> indexOfId(std::uint64_t) const;
     std::optional<Coordinate> jumpTargetOf(std::uint64_t id) const;// its row's, if it has one
@@ -641,7 +644,7 @@ private:
     QVector<MagOption> mags;
     State currentState{State::Idle};
     QString currentDetail;
-    int mag{0};
+    int mag{0};// the scan's; 0 before any scan, see scanMag()
     quint64 done{0}, total{0};
     QDateTime timestamp;
     bool probedThisDataset{false};
