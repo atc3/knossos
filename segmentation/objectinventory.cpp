@@ -1792,7 +1792,7 @@ void Inventory::scanAnnotation(QWidget * const parent, const QString & why) {
     }
 }
 
-Inventory::Erased Inventory::eraseOne(const quint64 soid, QWidget * const parent) {
+Inventory::Erased Inventory::replaceOne(const quint64 soid, const quint64 to, QWidget * const parent) {
     const auto at = indexOfId(soid);
     if (!at) {
         emit warning(tr("That object is not in the list."));
@@ -1804,8 +1804,10 @@ Inventory::Erased Inventory::eraseOne(const quint64 soid, QWidget * const parent
     }
     const auto & layer = Dataset::datasets[layerId];
     const auto background = Segmentation::singleton().getBackgroundId();
+    const bool erasing = to == background;
     if (soid == background) {
-        emit warning(tr("That is the background id; there is nothing to erase."));
+        emit warning(erasing ? tr("That is the background id; there is nothing to erase.")
+                             : tr("That is the background id; there is nothing to reassign."));
         return {};
     }
     const auto record = recs[*at];// by value: the walk below moves the crosshair and loads blocks
@@ -1829,10 +1831,11 @@ Inventory::Erased Inventory::eraseOne(const quint64 soid, QWidget * const parent
                                        * std::max(1, (cubeEnd.y - cubeBegin.y))
                                        * std::max(1, (cubeEnd.z - cubeBegin.z)));
 
-    const UndoScope undoScope(tr("Erase object %1").arg(soid));
+    const UndoScope undoScope(erasing ? tr("Erase object %1").arg(soid) : tr("Reassign object %1 to %2").arg(soid).arg(to));
     // an autosave would save the object half erased, so it waits
     const QSignalBlocker noAutosave(Annotation::singleton().autoSaveTimer);
-    QProgressDialog progress(tr("Erasing object %1…").arg(soid), tr("Cancel"), 0, blocks, parent);
+    QProgressDialog progress(erasing ? tr("Erasing object %1…").arg(soid) : tr("Reassigning object %1 to %2…").arg(soid).arg(to),
+                             tr("Cancel"), 0, blocks, parent);
     progress.setWindowModality(Qt::ApplicationModal);
     progress.setMinimumDuration(400);
     const LabelOnlyLoading labelOnly;// the image data is irrelevant here
@@ -1894,7 +1897,7 @@ Inventory::Erased Inventory::eraseOne(const quint64 soid, QWidget * const parent
         if (resident(b)) {
             ++visited;
             const auto region = regionOf(b);
-            erased += processRegionReplacing(region.first, region.second, soid, background);
+            erased += processRegionReplacing(region.first, region.second, soid, to);
         } else {
             elsewhere.push_back(b);
         }
@@ -1940,7 +1943,7 @@ Inventory::Erased Inventory::eraseOne(const quint64 soid, QWidget * const parent
                 continue;
             }
             const auto region = regionOf(b);
-            erased += processRegionReplacing(region.first, region.second, soid, background);
+            erased += processRegionReplacing(region.first, region.second, soid, to);
         }
     }
     progress.setValue(blocks);
@@ -1961,22 +1964,39 @@ bool Inventory::eraseObject(const quint64 soid, QWidget * const parent) {
 }
 
 bool Inventory::eraseObjects(const std::vector<quint64> & soids, QWidget * const parent) {
+    return replaceObjects(soids, Segmentation::singleton().getBackgroundId(), parent);
+}
+
+bool Inventory::reassignObjects(const std::vector<quint64> & soids, const quint64 to, QWidget * const parent) {
+    std::vector<quint64> others;// a label that is `to` already has nothing to change
+    std::copy_if(std::begin(soids), std::end(soids), std::back_inserter(others), [to](const quint64 id){ return id != to; });
+    if (others.empty()) {
+        emit warning(tr("Object %1 has that id already.").arg(to));
+        return false;
+    }
+    return replaceObjects(others, to, parent);
+}
+
+bool Inventory::replaceObjects(const std::vector<quint64> & soids, const quint64 to, QWidget * const parent) {
     if (soids.empty()) {
         return false;
     }
+    const bool erasing = to == Segmentation::singleton().getBackgroundId();
     /* The step each walk opens collapses into this one (UndoScope nests), and the autosave
      * is held between walks as well as during them: a save then would keep half the set.
      * What the walks say they left nothing of is for this step: cleared once it has closed. */
     const auto forThisStep = qScopeGuard([this](){ clearLeftNothing(); });
-    const UndoScope undoScope(soids.size() == 1 ? tr("Erase object %1").arg(soids.front())
-                                                : tr("Erase %n labels", "", static_cast<int>(soids.size())));
+    const auto n = static_cast<int>(soids.size());
+    const UndoScope undoScope(erasing ? (n == 1 ? tr("Erase object %1").arg(soids.front()) : tr("Erase %n labels", "", n))
+                                      : (n == 1 ? tr("Reassign object %1 to %2").arg(soids.front()).arg(to)
+                                                : tr("Reassign %n labels to %1", "", n).arg(to)));
     const QSignalBlocker noAutosave(Annotation::singleton().autoSaveTimer);
     // one for the whole set, so the view is reloaded once, after the last label (LabelOnlyLoading)
     const LabelOnlyLoading labelOnly;
     Erased total;
     std::size_t walked = 0;
     for (const auto soid : soids) {
-        const auto one = eraseOne(soid, parent);
+        const auto one = replaceOne(soid, to, parent);
         total.voxels += one.voxels;
         total.missing += one.missing;
         total.ran |= one.ran;
@@ -1987,21 +2007,32 @@ bool Inventory::eraseObjects(const std::vector<quint64> & soids, QWidget * const
         }
     }
     if (!total.ran) {
-        return false;// eraseOne() said why
+        return false;// replaceOne() said why
     }
-    const auto what = soids.size() == 1 ? tr("object %1").arg(soids.front())
-                                        : tr("%n labels", "", static_cast<int>(soids.size()));
-    if (total.missing != 0) {
-        // never silently: a skipped block means part of the object is still there
-        emit warning(tr("Erased %1 voxels of %2, but %3 block(s) would not load and were skipped — "
-                        "some of it may remain.").arg(total.voxels).arg(what).arg(total.missing));
+    const auto what = n == 1 ? tr("object %1").arg(soids.front()) : tr("%n labels", "", n);
+    if (erasing) {
+        if (total.missing != 0) {
+            // never silently: a skipped block means part of the object is still there
+            emit warning(tr("Erased %1 voxels of %2, but %3 block(s) would not load and were skipped — "
+                            "some of it may remain.").arg(total.voxels).arg(what).arg(total.missing));
+        } else if (total.cancelled) {
+            emit warning(n == 1
+                         ? tr("Cancelled after erasing %1 voxels of %2. What was erased is kept.").arg(total.voxels).arg(what)
+                         : tr("Cancelled during label %1 of %2, after erasing %3 voxels. What was erased is kept.")
+                           .arg(walked).arg(n).arg(total.voxels));
+        } else {
+            emit warning(tr("Erased %1 voxels of %2.").arg(total.voxels).arg(what));
+        }
+    } else if (total.missing != 0) {
+        emit warning(tr("Reassigned %1 voxels of %2 to %3, but %4 block(s) would not load and were skipped — "
+                        "some of it may still have its old id.").arg(total.voxels).arg(what).arg(to).arg(total.missing));
     } else if (total.cancelled) {
-        emit warning(soids.size() == 1
-                     ? tr("Cancelled after erasing %1 voxels of %2. What was erased is kept.").arg(total.voxels).arg(what)
-                     : tr("Cancelled during label %1 of %2, after erasing %3 voxels. What was erased is kept.")
-                       .arg(walked).arg(soids.size()).arg(total.voxels));
+        emit warning(n == 1
+                     ? tr("Cancelled after reassigning %1 voxels of %2 to %3. What was reassigned is kept.").arg(total.voxels).arg(what).arg(to)
+                     : tr("Cancelled during label %1 of %2, after reassigning %3 voxels to %4. What was reassigned is kept.")
+                       .arg(walked).arg(n).arg(total.voxels).arg(to));
     } else {
-        emit warning(tr("Erased %1 voxels of %2.").arg(total.voxels).arg(what));
+        emit warning(tr("Reassigned %1 voxels of %2 to %3.").arg(total.voxels).arg(what).arg(to));
     }
     return total.voxels != 0;
 }

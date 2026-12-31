@@ -31,6 +31,9 @@
 #include "widgets/GuiConstants.h"
 
 #include <QBrush>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QVBoxLayout>
 #include <QKeyEvent>
 #include <QHeaderView>
 #include <QRegularExpressionValidator>
@@ -796,6 +799,10 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
                                "Backspace in a viewport erases the object selected there instead, every\n"
                                "label of it, whether or not the list is on it.").arg(QKeySequence(Qt::CTRL | Qt::Key_Backspace).toString(QKeySequence::NativeText))
                                                                                 .arg(QKeySequence(Qt::CTRL).toString(QKeySequence::NativeText).remove('+')));
+    reassignButton.setToolTip(tr("Give every voxel of the selected object another id, for a piece that belongs\n"
+                                 "to another object. Asks for the id; if an object is selected in a viewport,\n"
+                                 "its id is filled in. Walks the object's bounding box as Erase does and is one\n"
+                                 "undo step. With several rows selected, all of them get the id."));
     magCombo.setToolTip(tr("How much detail to read. Coarser is much faster but misses small objects."));
     minVoxelsSpin.setRange(0, 1000000000);
     minVoxelsSpin.setSingleStep(50);
@@ -823,6 +830,7 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     statusLabel.setWordWrap(true);
 
     controlLayout.addWidget(&scanButton);
+    controlLayout.addWidget(&reassignButton);
     controlLayout.addWidget(&deleteButton);
     controlLayout.addWidget(&magLabel);
     controlLayout.addWidget(&magCombo);
@@ -974,6 +982,7 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
             inv.scan(magCombo.currentData().toInt(), this);
         }
     });
+    QObject::connect(&reassignButton, &QPushButton::clicked, this, &ObjectInventoryView::reassignCurrentEntry);
     QObject::connect(&deleteButton, &QPushButton::clicked, this, &ObjectInventoryView::eraseCurrentEntry);
     /* Delete and Backspace erase the highlighted object while the list has focus.
      *
@@ -1390,6 +1399,7 @@ void ObjectInventoryView::refreshControls() {
     const auto selected = selectedRowCount();
     deleteButton.setText(selected > 1 ? tr("Erase %n objects", "", static_cast<int>(selected)) : tr("Erase object"));
     deleteButton.setEnabled(!scanning && (table.currentIndex().isValid() || selected != 0));
+    reassignButton.setEnabled(deleteButton.isEnabled());
     magCombo.setEnabled(usable && !scanning);
     progressBar.setVisible(scanning);
     if (scanning && progressBar.maximum() == 0) {
@@ -1590,6 +1600,116 @@ void ObjectInventoryView::confirmAndErase(const std::vector<quint64> & ids, cons
         inv.eraseObjects(ids, this);
         refreshVisibleRows();
     }
+}
+
+/* Reassign: Erase's walk, writing another id instead of background.
+ *
+ * For a piece of one object that the segmentation gave an id of its own: go to it with . and
+ * , (or select its row), click the object it belongs to in a viewport, then Reassign and
+ * Return. The id clicked is filled in, because jumping to a row selects that row's object, so
+ * any other selected object was picked on purpose. With nothing else selected the box starts
+ * empty. The dialog says what the id is: an object in the list and its size, or one the list
+ * does not have. Background is refused, since Erase does that. */
+void ObjectInventoryView::reassignCurrentEntry() {
+    std::vector<quint64> ids;
+    if (selectedRowCount() > 0) {
+        ids = selectedRowIds();
+    }
+    if (ids.empty()) {
+        if (const auto * record = model.recordAt(currentRow())) {
+            ids = {record->id};
+        }
+    }
+    if (ids.empty()) {
+        emit message(tr("Reassign: select an object in the inventory first, or move to one with . and ,"));
+        return;
+    }
+    auto & inv = objinv::Inventory::singleton();
+    if (inv.state() == objinv::State::Scanning) {
+        emit message(tr("Reassign: pause the inventory scan first."));
+        return;
+    }
+    std::uint64_t voxels = 0;
+    for (const auto id : ids) {
+        if (const auto at = inv.indexOfId(id)) {
+            voxels += inv.records()[*at].voxels;
+        }
+    }
+    const auto background = Segmentation::singleton().getBackgroundId();
+    const auto own = [&ids](const quint64 id){ return std::find(std::begin(ids), std::end(ids), id) != std::end(ids); };
+    std::vector<std::uint64_t> picked;// selected in the segmentation, other than these rows and background
+    for (const auto id : Segmentation::singleton().selectedSubobjectIds()) {
+        if (id != background && !own(id)) {
+            picked.push_back(id);
+        }
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Reassign object"));
+    QVBoxLayout box(&dialog);
+    QLabel prompt(ids.size() == 1 ? tr("Give every voxel of object %1 the id:").arg(ids.front())
+                                  : tr("Give every voxel of these %n labels the id:", "", static_cast<int>(ids.size())));
+    QLineEdit idEdit;
+    idEdit.setValidator(new QRegularExpressionValidator(QRegularExpression("\\d{0,20}"), &idEdit));
+    idEdit.setPlaceholderText(tr("object id"));
+    if (picked.size() == 1) {
+        idEdit.setText(QString::number(picked.front()));
+        idEdit.selectAll();
+    }
+    QLabel about;
+    about.setWordWrap(true);
+    QStringList detail;
+    if (ids.size() > 1) {
+        detail << idList(ids) + ".";
+    }
+    detail << tr("About %1 voxels at the scanned magnification. This is one undo step.").arg(voxels);
+    QLabel note(detail.join("\n\n"));
+    note.setWordWrap(true);
+    QDialogButtonBox buttons;
+    auto * reassign = buttons.addButton(tr("Reassign"), QDialogButtonBox::AcceptRole);
+    buttons.addButton(QDialogButtonBox::Cancel);
+    reassign->setDefault(true);
+    box.addWidget(&prompt);
+    box.addWidget(&idEdit);
+    box.addWidget(&about);
+    box.addWidget(&note);
+    box.addWidget(&buttons);
+    QObject::connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    quint64 to = 0;
+    const auto check = [&](){
+        bool ok = false;
+        to = idEdit.text().toULongLong(&ok);
+        QString text;
+        if (idEdit.text().isEmpty()) {
+            ok = false;
+        } else if (!ok) {
+            text = tr("Not an id: past the largest a label can have.");
+        } else if (to == background) {
+            ok = false;
+            text = tr("That is the background. Use Erase to clear the object instead.");
+        } else if (ids.size() == 1 && to == ids.front()) {
+            ok = false;
+            text = tr("That is this object's own id.");
+        } else {
+            const auto at = inv.indexOfId(to);
+            text = at ? tr("It joins object %1, listed at about %2 voxels.").arg(to).arg(inv.records()[*at].voxels)
+                      : tr("No object %1 in the inventory list: the voxels make it.").arg(to);
+            if (own(to)) {
+                text += " " + tr("%1 is one of the selected labels, so it stays as it is and the others join it.").arg(to);
+            }
+        }
+        about.setText(text);
+        reassign->setEnabled(ok);
+    };
+    QObject::connect(&idEdit, &QLineEdit::textChanged, &dialog, check);
+    check();
+    idEdit.setFocus();
+    if (dialog.exec() != QDialog::Accepted || !reassign->isEnabled()) {
+        return;
+    }
+    inv.reassignObjects(ids, to, this);
+    refreshVisibleRows();
 }
 
 void ObjectInventoryView::jumpToNextEntry(const bool forward) {
