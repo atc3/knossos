@@ -75,6 +75,7 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QLayout>
+#include <QLocale>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QFutureWatcher>
@@ -100,6 +101,8 @@
 
 #include <boost/optional.hpp>
 
+#include <utility>
+
 LoadingCursor::LoadingCursor() {
     QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
 }
@@ -122,6 +125,7 @@ MainWindow::MainWindow(QWidget * parent) : QMainWindow{parent}, evilHack{[this](
     this->setWindowIcon(QIcon(":/resources/icons/logo.ico"));
 
     skeletonFileHistory.reserve(FILE_DIALOG_HISTORY_MAX_ENTRIES);
+    claimSession();
 
     QObject::connect(state->viewer, &Viewer::coordinateChangedSignal, this, &MainWindow::updateCoordinateBar);
     static auto updatePositionLabel = [this]{
@@ -1761,6 +1765,9 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
         Annotation::singleton().annotationFilename = multipleFiles ? "" : !nmls.empty() ? nmls.front() : !plys.empty() ? plys.front() : !swcs.empty() ? swcs.front() : zips.front();
     }
     updateTitlebar();
+    if (!silent) {// a script’s loads are its own business
+        recordSessionAnnotation(Annotation::singleton().annotationFilename);
+    }
 
     if (Segmentation::singleton().job.id != 0) { // we need to apply job mode here to ensure that all necessary parts are loaded by now.
         setJobModeUI(true);
@@ -1805,6 +1812,31 @@ bool MainWindow::saveChangesFirst(const QString & consequence) {
     saveSlot();// as File ▸ Save: may ask about an interpolation, or for a name
     waitForSave();// written before anything replaces it
     return !Annotation::singleton().unsavedChanges;
+}
+
+void MainWindow::offerCrashRecovery() {
+    if (!std::exchange(crashed, false)) {
+        return;
+    }
+    const auto path = std::exchange(crashedSessionAnnotation, QString{});
+    const QFileInfo info{path};
+    if (path.isEmpty() || !info.exists()) {
+        statusBar()->showMessage(tr("KNOSSOS did not quit normally last time, and left no annotation file to reopen."), 15000);
+        return;
+    }
+    QMessageBox box{this};
+    box.setIcon(QMessageBox::Warning);
+    box.setText(tr("KNOSSOS did not quit normally last time."));
+    box.setInformativeText(tr("The last annotation it saved or opened is “%1”, saved %2. Open it? Anything changed after that save is not in it.")
+                           .arg(info.fileName(), QLocale{}.toString(info.lastModified(), QLocale::ShortFormat)));
+    box.setDetailedText(QDir::toNativeSeparators(path));
+    auto * open = box.addButton(tr("Open"), QMessageBox::AcceptRole);
+    box.addButton(tr("Not Now"), QMessageBox::RejectRole);
+    box.setDefaultButton(open);
+    box.exec();
+    if (box.clickedButton() == open) {
+        openFileDispatch({path});
+    }
 }
 
 /**
@@ -2119,6 +2151,35 @@ void MainWindow::finishSave(const QString & filename) {
     Annotation::singleton().annotationFilename = filename;
     updateRecentFile(filename);
     updateTitlebar();
+    recordSessionAnnotation(filename);
+}
+
+void MainWindow::claimSession() {
+    const auto folder = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    QDir{}.mkpath(folder);
+    const auto path = folder + "/session.lock";
+    const bool leftBehind = QFileInfo::exists(path);
+    sessionLock.emplace(path);
+    sessionLock->setStaleLockTime(0);// stale only once its process is gone, however long that one ran
+    if (!sessionLock->tryLock(0)) {
+        sessionLock.reset();// another KNOSSOS is running, and it keeps the record
+        return;
+    }
+    QSettings settings;
+    crashed = leftBehind;
+    if (crashed) {
+        crashedSessionAnnotation = settings.value(SESSION_ANNOTATION).toString();
+    }
+    settings.remove(SESSION_ANNOTATION);// this session’s own from here on
+}
+
+void MainWindow::recordSessionAnnotation(const QString & path) {
+    if (!sessionLock || path.isEmpty()) {
+        return;
+    }
+    QSettings settings;
+    settings.setValue(SESSION_ANNOTATION, path);
+    settings.sync();// now: a crash is when it is needed
 }
 
 // shown without a nested event loop, which could start another save inside waitForSave()

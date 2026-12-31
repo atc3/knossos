@@ -33,6 +33,7 @@
 #include "widgets/subobjectidedit.h"
 #include "widgets/viewportlayouts.h"
 
+#include <QLockFile>
 #include <QTimer>
 #include <QComboBox>
 #include <QFuture>
@@ -282,6 +283,16 @@ class MainWindow : public QMainWindow {
     void toggleSegments();
 
     Cheatsheet cheatsheet;
+
+    /* KNOSSOS holds session.lock while it runs and lets go when it quits. Finding the file left
+     * behind by a process that is gone means the last session crashed, was force quit or lost
+     * power. A second KNOSSOS running alongside finds the lock held, and records nothing. */
+    std::optional<QLockFile> sessionLock;
+    bool crashed{false};// the session before this one did not quit
+    QString crashedSessionAnnotation;// what it last saved or opened, if anything
+    void claimSession();
+    // remembers what this session last saved or opened, for the next start if this one crashes
+    void recordSessionAnnotation(const QString & path);
 public:
     static constexpr auto docUrl = "https://knossos.app/documentation/KNOSSOS_full_doc.html";
 
@@ -349,6 +360,9 @@ public slots:
      * the user cancelled, or chose Save and the annotation still is not saved (Save As
      * cancelled, or the save failed), so the caller must leave the annotation alone. */
     bool saveChangesFirst(const QString & consequence);
+    /* At startup, after a session that did not quit: offers to open the annotation it last
+     * saved or opened, an autosave usually. Asks once; later calls do nothing. */
+    void offerCrashRecovery();
     void openSlot();
     void openUrlSlot();
     bool openAnnotationUrl(QUrl url);
