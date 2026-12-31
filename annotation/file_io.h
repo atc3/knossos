@@ -25,6 +25,7 @@
 #include <QByteArray>
 #include <QHash>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 #include <cstdint>
@@ -76,4 +77,5 @@ void annotationWrite(AnnotationSnapshot & snapshot);
 void annotationFileSave(const QString & filename, const bool onlySelectedTrees = false, const bool saveTime = true, const bool saveDatasetPath = true);
 void nmlExport(const QString & filename);
 QString updatedFileName(QString fileName);
+QStringList pruneNumberedCopies(const QString & savedFile, int keep);
 std::vector<std::tuple<uint8_t, uint8_t, uint8_t>> loadLookupTable(const QString & path);

@@ -45,6 +45,14 @@ SaveTab::SaveTab(QWidget * parent) : QWidget(parent) {
     autosaveLocationLabel.setWordWrap(true);
 
     generalLayout.addWidget(&autoincrementFileNameButton);
+    keepCopiesSpinBox.setRange(0, 1000);
+    keepCopiesSpinBox.setPrefix(tr("Keep the newest "));
+    keepCopiesSpinBox.setSuffix(tr(" numbered copies of each annotation"));
+    keepCopiesSpinBox.setSpecialValueText(tr("Keep every numbered copy"));
+    keepCopiesSpinBox.setToolTip(tr("With auto increment, every save and autosave writes another full copy (name.001.k.zip, name.002.k.zip, …).\n"
+                                    "After a save, older numbered copies of the same name in the same folder beyond this many are deleted.\n"
+                                    "A file without a number, such as a downloaded starter, is never deleted. 0 keeps every copy."));
+    generalLayout.addWidget(&keepCopiesSpinBox);
 
     locationFormLayout.addRow("Default location: ", &autosaveLocationLabel);
     generalLayout.addLayout(&locationFormLayout);
@@ -75,8 +83,12 @@ SaveTab::SaveTab(QWidget * parent) : QWidget(parent) {
     mainLayout.addStretch();
     setLayout(&mainLayout);
 
-    QObject::connect(&autoincrementFileNameButton, &QCheckBox::toggled, [](const bool on) {
+    QObject::connect(&autoincrementFileNameButton, &QCheckBox::toggled, [this](const bool on) {
         Annotation::singleton().autoFilenameIncrementBool = on;
+        keepCopiesSpinBox.setEnabled(on);// without numbered copies there is nothing to keep
+    });
+    QObject::connect(&keepCopiesSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), [](const int value) {
+        Annotation::singleton().keepNumberedCopies = value;
     });
     QObject::connect(&autosaveIntervalSpinBox, static_cast<void(QSpinBox::*)(int)>(&QSpinBox::valueChanged), [this](const int value) {
         if (autosaveGroup.isChecked()) {
@@ -105,6 +117,8 @@ SaveTab::SaveTab(QWidget * parent) : QWidget(parent) {
 void SaveTab::loadSettings(const QSettings & settings) {
     autoincrementFileNameButton.setChecked(settings.value(AUTOINC_FILENAME, true).toBool());
     emit autoincrementFileNameButton.toggled(autoincrementFileNameButton.isChecked());
+    keepCopiesSpinBox.setValue(settings.value(KEEP_NUMBERED_COPIES, 20).toInt());
+    Annotation::singleton().keepNumberedCopies = keepCopiesSpinBox.value();
     saveTimeButton.setChecked(settings.value(SAVE_ANNOTATION_TIME, true).toBool());
     saveTimeButton.setChecked(settings.value(SAVE_DATASET_PATH, true).toBool());
 
@@ -119,6 +133,7 @@ void SaveTab::loadSettings(const QSettings & settings) {
 
 void SaveTab::saveSettings(QSettings & settings) {
     settings.setValue(AUTOINC_FILENAME, autoincrementFileNameButton.isChecked());
+    settings.setValue(KEEP_NUMBERED_COPIES, keepCopiesSpinBox.value());
     settings.setValue(AUTO_SAVING, autosaveGroup.isChecked());
     settings.setValue(PLY_SAVE_AS_BIN, plySaveAsBinRadio.isChecked());
     settings.setValue(SAVE_ANNOTATION_TIME, saveTimeButton.isChecked());
