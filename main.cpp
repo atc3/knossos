@@ -282,6 +282,9 @@ int main(int argc, char * argv[]) { boost::leaf::try_handle_all([argc, &argv]() 
             splash.reset();// its image and its window, ~3 MB each at 2x, are not needed again
         }
 #endif
+        if (!smokeTest) {// once the window is up; the annotation may name another dataset, which then loads
+            QTimer::singleShot(0, state.mainWindow, [&state](){ state.mainWindow->offerCrashRecovery(); });
+        }
     });
     // ensure killed QNAM’s before QNetwork deinitializes
     std::unique_ptr<Loader::Controller> loader_deleter{&Loader::Controller::singleton()};
