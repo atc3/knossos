@@ -39,6 +39,8 @@ class Viewport3D : public ViewportBase {
     void resetWiggle();
     virtual void zoom(const float zoomStep) override;
     virtual float zoomStep() const override;
+    virtual void pinchZoom(const QPointF & pos, float magnification) override;
+    void zoomAround(const QPointF & pos, float step);
     virtual void paintGL() override;
     bool wiggleDirection{true};
     int wiggle{0};
