@@ -43,6 +43,7 @@
 #include <QString>
 
 #include <chrono>
+#include <optional>
 
 CategoryDelegate::CategoryDelegate(CategoryModel & categoryModel) : categoryModel{categoryModel} {}
 
@@ -498,9 +499,18 @@ SegmentationView::SegmentationView(QWidget * const parent) : QWidget(parent), ca
         QObject::connect(contextMenu.addAction("Assign new data id"), &QAction::triggered, [](){
             state->viewer->suspend([](){
                 const auto defaultValue = QString::number(Segmentation::singleton().nextFreeSubobjectId());
-                bool ok;
-                const auto newid = QInputDialog::getText(QApplication::activeWindow(), "", "", QLineEdit::Normal, defaultValue).toULongLong(&ok);
-                if (ok) {
+                bool accepted{false};
+                const auto text = QInputDialog::getText(QApplication::activeWindow(), QObject::tr("Assign New Data ID"),
+                                                        QObject::tr("Within the movement area, give every voxel of the selected objects this id\n"
+                                                                    "(the next unused one is filled in):"),
+                                                        QLineEdit::Normal, defaultValue, &accepted);
+                bool ok{false};
+                const auto newid = text.trimmed().toULongLong(&ok);
+                if (accepted && !ok) {
+                    QMessageBox::warning(QApplication::activeWindow(), QObject::tr("Assign New Data ID"),
+                                         QObject::tr("“%1” is not an id, so nothing was changed. An id is a whole number of 0 or more.").arg(text));
+                }
+                if (accepted && ok) {
                     QElapsedTimer time;
                     time.start();
                     assignNewIdInMovementArea(newid);
@@ -510,8 +520,23 @@ SegmentationView::SegmentationView(QWidget * const parent) : QWidget(parent), ca
             });
         });
         QObject::connect(contextMenu.addAction("Set category"), &QAction::triggered, []() {
-            bool ok;
-            const auto newCategory = QInputDialog::getText(QApplication::activeWindow(), "", "", QLineEdit::Normal, "", &ok);
+            auto & seg = Segmentation::singleton();
+            // the category they already share, if they share one, so a small edit stays small
+            std::optional<QString> current;
+            bool shared{true};
+            for (const auto idx : seg.selectedObjectIndices) {
+                if (!current) {
+                    current = seg.objects[idx].category;
+                } else {
+                    shared = shared && seg.objects[idx].category == *current;
+                }
+            }
+            bool ok{false};
+            const auto count = static_cast<int>(seg.selectedObjectIndices.size());
+            const auto newCategory = QInputDialog::getText(QApplication::activeWindow(), QObject::tr("Set Category"),
+                                                           count == 1 ? QObject::tr("Category of the selected object:")
+                                                                      : QObject::tr("Category of the %1 selected objects:").arg(count),
+                                                           QLineEdit::Normal, shared ? current.value_or(QString{}) : QString{}, &ok);
             if (ok) {
                 for (const auto idx : Segmentation::singleton().selectedObjectIndices) {
                     Segmentation::singleton().changeCategory(Segmentation::singleton().objects[idx], newCategory);
