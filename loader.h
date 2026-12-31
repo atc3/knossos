@@ -315,6 +315,8 @@ public://matsch
     virtual ~Worker() override;
 signals:
     void progress(bool incremented, int count);
+    // a block the server refused or the connection failed to deliver, after any retries; why, briefly
+    void blockFailed(const QString & why);
 public slots:
     void cleanup(const Coordinate center, const Loader::CubeFilter & only);
     void downloadAndLoadCubes(const unsigned int loadingNr, const Coordinate center, const UserMoveType userMoveType, const floatCoordinate & direction, Dataset::list_t changedDatasets, const size_t cacheSize, const Loader::CubeFilter only);
@@ -401,6 +403,7 @@ public slots:
     bool hasSnappyCache();
 signals:
     void progress(int count);
+    void blockFailed(const QString & why);
     void refCountChange(bool isIncrement, int refCount);
     void unloadCurrentMagnificationSignal();
     void loadSignal(const unsigned int loadingNr, const Coordinate center, const UserMoveType userMoveType, const floatCoordinate & direction, const Dataset::list_t & changedDatasets, const quint64 cacheSize, const Loader::CubeFilter & only);

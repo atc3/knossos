@@ -123,6 +123,9 @@ QAction & addApplicationShortcut(Menu & menu, const QIcon & icon, const QString 
 }
 
 namespace {
+constexpr int BLOCK_RETRY_FIRST_MS = 5000;// see noteBlockFailure()
+constexpr int BLOCK_RETRY_MAX_MS = 60000;
+
 /* Return in a text field, spin box or table goes to that widget, not to an application shortcut.
  *
  * Accept Interpolated Shape is an application shortcut on Return, and Qt offers a key to a
@@ -192,6 +195,7 @@ MainWindow::MainWindow(QWidget * parent) : QMainWindow{parent}, evilHack{[this](
     });
     QObject::connect(&Skeletonizer::singleton(), &Skeletonizer::unlockedNode, [this]() { nodeLockingLabel.hide(); });
     QObject::connect(&widgetContainer.datasetLoadWidget, &DatasetLoadWidget::datasetChanged, [this]() {
+        resetBlockFailures();// the old dataset's
         resetWorkModes();
         adjustViewports();// apply 2d/3d default
         widgetContainer.annotationWidget.setSegmentationVisibility(Segmentation::singleton().enabled);
@@ -568,6 +572,16 @@ void MainWindow::createToolbars() {
     loaderProgress->setFixedWidth(25);
     loaderProgress->setAlignment(Qt::AlignCenter);
     QObject::connect(&Loader::Controller::singleton(), &Loader::Controller::progress, this, &MainWindow::updateLoaderProgress);
+    QObject::connect(&Loader::Controller::singleton(), &Loader::Controller::blockFailed, this, &MainWindow::noteBlockFailure);
+    blockRetryTimer.setSingleShot(true);
+    blockRetryTimer.setInterval(BLOCK_RETRY_FIRST_MS);
+    QObject::connect(&blockRetryTimer, &QTimer::timeout, this, [this]() {
+        blockFailures = 0;
+        loaderProgress->setToolTip({});
+        updateLoaderProgress(loaderLastProgress);
+        blockRetryTimer.setInterval(std::min(blockRetryTimer.interval() * 2, BLOCK_RETRY_MAX_MS));
+        state->viewer->loader_notify();// asks for every block of the view not yet in memory
+    });
 
     // segmentation task mode toolbar
     auto prevBtn = new QPushButton("< Last");
@@ -613,6 +627,37 @@ void MainWindow::resetWorkModes() {
     setWorkMode((rawModes.find(currentMode) != std::end(rawModes))? currentMode : defaultMode);
 }
 
+/* A block the loader could not download.
+ *
+ * It used to stay black with nothing to say why, short of the terminal, and was asked for again
+ * only when the view moved: with the network back, a view left alone stayed incomplete. Now the
+ * status bar says how many and why, and the view's missing blocks are asked for again after 5 s,
+ * then after 10, 20, 40 and every 60 s while they keep failing. The message runs out shortly
+ * after each retry, so it is gone once one succeeds; one that fails puts it back. */
+void MainWindow::noteBlockFailure(const QString & why) {
+    if (!lastBlockFailure.isValid() || lastBlockFailure.elapsed() > 2 * BLOCK_RETRY_MAX_MS) {
+        blockRetryTimer.setInterval(BLOCK_RETRY_FIRST_MS);// a new outage, not the last one going on
+    }
+    lastBlockFailure.start();
+    ++blockFailures;
+    if (!blockRetryTimer.isActive()) {
+        blockRetryTimer.start();
+    }
+    const auto seconds = std::max(1, (blockRetryTimer.remainingTime() + 500) / 1000);
+    const auto text = tr("%n block(s) could not be loaded: %1. Asking again in %2 s.", "", blockFailures).arg(why).arg(seconds);
+    statusBar()->showMessage(text, (seconds + 2) * 1000);
+    loaderProgress->setToolTip(text);
+    updateLoaderProgress(loaderLastProgress);// it used to stay a green 0 with blocks missing
+}
+
+void MainWindow::resetBlockFailures() {
+    blockFailures = 0;
+    lastBlockFailure.invalidate();
+    blockRetryTimer.stop();
+    loaderProgress->setToolTip({});
+    updateLoaderProgress(loaderLastProgress);
+}
+
 void MainWindow::updateLoaderProgress(int refCount) {
     if ((refCount % 5 > 0) && (loaderLastProgress > 0)) {
         return;
@@ -620,7 +665,8 @@ void MainWindow::updateLoaderProgress(int refCount) {
     loaderLastProgress = refCount;
     QPalette pal;
     pal.setColor(QPalette::WindowText, Qt::black);
-    pal.setColor(loaderProgress->backgroundRole(), QColor(refCount > 0 ? Qt::red : Qt::green).lighter());
+    // orange: nothing pending, but blocks failed and are about to be asked for again (noteBlockFailure())
+    pal.setColor(loaderProgress->backgroundRole(), (refCount > 0 ? QColor{Qt::red} : blockFailures > 0 ? QColor{255, 165, 0} : QColor{Qt::green}).lighter());
     loaderProgress->setAutoFillBackground(true);
     loaderProgress->setPalette(pal);
     loaderProgress->setText(QString::number(refCount));
