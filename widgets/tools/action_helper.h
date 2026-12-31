@@ -63,7 +63,7 @@ QAction & deleteAction(QMenu & menu, QTreeView & view, QString text, Args &&... 
  * fn+delete). Only for a deletion that asks first or can be undone: Backspace is the key
  * pressed most, and the Segmentation tab's object table deletes with neither, so it keeps
  * Delete alone. */
-static void alsoOnBackspace(QAction & action) {
+inline void alsoOnBackspace(QAction & action) {
 #ifdef Q_OS_MACOS
     action.setShortcuts({QKeySequence{Qt::Key_Backspace}, QKeySequence{Qt::Key_Delete}});// the menu shows the first
 #else
