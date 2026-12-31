@@ -31,6 +31,7 @@
 #include "segmentation/segmentation.h"
 #include "segmentation/shapeinterpolation.h"
 #include "segmentation/skeletonwatershedrun.h"
+#include "segmentation/undostack.h"
 #include "skeleton/node.h"
 #include "skeleton/skeleton_dfs.h"
 #include "skeleton/tree.h"
@@ -51,6 +52,7 @@
 
 #include <cstring>
 #include <deque>
+#include <optional>
 #include <iterator>
 #include <queue>
 #include <type_traits>
@@ -2058,17 +2060,122 @@ void Skeletonizer::activateKeepingSelection(treeListElement & tree, nodeListElem
     notifySelection<treeListElement>();// the tree table marks the active tree
 }
 
+namespace {
+bool claimsFragment(const nodeListElement & node) {
+    return node.properties.contains("subobjectId");// see segmentationSkeletonBridge.cpp
+}
+
+/* A deletion that may unmerge fragments runs inside an undo step that can put the nodes back;
+ * one that claims none is left out of the history, as before (there is no skeleton undo). */
+DeletedSkeleton snapshotForDeletion(const std::vector<nodeListElement *> & nodes, const std::vector<treeListElement *> & trees, const nodeListElement * active) {
+    DeletedSkeleton deleted;
+    std::unordered_set<const nodeListElement *> taken;
+    const auto take = [&](const nodeListElement & node) {
+        if (taken.insert(&node).second) {
+            deleted.nodes.push_back({node.nodeID, node.correspondingTree->treeID, node.radius, node.position, node.createdInMag, node.createdInVp, node.timestamp,
+                                     node.properties, node.isBranchNode, &node == active});
+        }
+    };
+    for (const auto * tree : trees) {
+        deleted.trees.push_back({tree->treeID, tree->colorSetManually ? boost::make_optional(tree->color) : boost::none, tree->properties, tree->render});
+        for (const auto & node : tree->nodes) {
+            take(node);
+        }
+    }
+    for (const auto * node : nodes) {
+        take(*node);
+    }
+    // each segment is listed by both its nodes: taken from the source, or from the target when the source stays
+    for (const auto * node : taken) {
+        for (const auto & segment : node->segments) {
+            if (&segment.source == node || taken.count(&segment.source) == 0) {
+                deleted.segments.emplace_back(segment.source.nodeID, segment.target.nodeID);
+            }
+        }
+    }
+    return deleted;
+}
+
+bool anyClaims(const std::vector<nodeListElement *> & nodes, const std::vector<treeListElement *> & trees) {
+    return std::any_of(std::begin(nodes), std::end(nodes), [](const auto * node){ return claimsFragment(*node); })
+        || std::any_of(std::begin(trees), std::end(trees), [](const auto * tree){
+               return std::any_of(std::begin(tree->nodes), std::end(tree->nodes), claimsFragment);
+           });
+}
+}
+
+void Skeletonizer::restoreDeleted(const DeletedSkeleton & deleted) {
+    for (const auto & tree : deleted.trees) {
+        if (findTreeByTreeID(tree.id) == nullptr) {
+            addTree(tree.id, tree.color, tree.properties).render = tree.render;
+        }
+    }
+    nodeListElement * active{nullptr};
+    for (const auto & node : deleted.nodes) {
+        if (findNodeByNodeID(node.id) != nullptr) {
+            continue;
+        }
+        if (findTreeByTreeID(node.treeId) == nullptr) {// emptied by the deletion, then deleted itself
+            addTree(node.treeId);
+        }
+        // counts its fragment for the tree (updateSubobjectCountFromProperty); the undo then restores the merge itself
+        if (auto added = addNode(node.id, node.radius, node.treeId, node.position, node.inVp, node.inMag, node.time, false, node.properties)) {
+            if (node.branch) {
+                pushBranchNode(added.get());
+            }
+            if (node.active) {
+                active = &added.get();
+            }
+        }
+    }
+    for (const auto & [source, target] : deleted.segments) {
+        auto * from = findNodeByNodeID(source);
+        auto * to = findNodeByNodeID(target);
+        if (from != nullptr && to != nullptr) {
+            addSegment(*from, *to);
+        }
+    }
+    if (active != nullptr) {
+        setActiveNode(active);
+    }
+}
+
 void Skeletonizer::deleteSelectedTrees() {
     // make a copy because the selected objects can change
     const auto treesToDelete = skeletonState.selectedTrees;
+    const std::vector<treeListElement *> trees(std::begin(treesToDelete), std::end(treesToDelete));
+    std::optional<UndoScope> step;
+    if (anyClaims({}, trees)) {
+        step.emplace(trees.size() == 1 ? tr("Delete tree %1").arg(trees.front()->treeID) : tr("Delete %1 trees").arg(trees.size()));
+        UndoStack::singleton().noteDeletedSkeleton(std::make_shared<const DeletedSkeleton>(snapshotForDeletion({}, trees, skeletonState.activeNode)));
+    }
     bulkOperation(treesToDelete, [this](auto & tree){
         delTree(tree.treeID);
     });
 }
 
+void Skeletonizer::deleteTreeRecorded(const decltype(treeListElement::treeID) treeID) {
+    auto * tree = findTreeByTreeID(treeID);
+    if (tree == nullptr) {
+        return;
+    }
+    std::optional<UndoScope> step;
+    if (anyClaims({}, {tree})) {
+        step.emplace(tr("Delete tree %1").arg(treeID));
+        UndoStack::singleton().noteDeletedSkeleton(std::make_shared<const DeletedSkeleton>(snapshotForDeletion({}, {tree}, skeletonState.activeNode)));
+    }
+    delTree(treeID);
+}
+
 void Skeletonizer::deleteSelectedNodes() {
     // make a copy because the selected objects can change
     const auto nodesToDelete = skeletonState.selectedNodes;
+    const std::vector<nodeListElement *> nodes(std::begin(nodesToDelete), std::end(nodesToDelete));
+    std::optional<UndoScope> step;
+    if (anyClaims(nodes, {})) {
+        step.emplace(nodes.size() == 1 ? tr("Delete node %1").arg(nodes.front()->nodeID) : tr("Delete %1 nodes").arg(nodes.size()));
+        UndoStack::singleton().noteDeletedSkeleton(std::make_shared<const DeletedSkeleton>(snapshotForDeletion(nodes, {}, skeletonState.activeNode)));
+    }
     bulkOperation(nodesToDelete, [this](auto & node){
         delNode(0, &node);
     });
