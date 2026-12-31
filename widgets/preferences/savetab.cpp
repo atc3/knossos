@@ -120,7 +120,7 @@ void SaveTab::loadSettings(const QSettings & settings) {
     keepCopiesSpinBox.setValue(settings.value(KEEP_NUMBERED_COPIES, 20).toInt());
     Annotation::singleton().keepNumberedCopies = keepCopiesSpinBox.value();
     saveTimeButton.setChecked(settings.value(SAVE_ANNOTATION_TIME, true).toBool());
-    saveTimeButton.setChecked(settings.value(SAVE_DATASET_PATH, true).toBool());
+    saveDatasetPathButton.setChecked(settings.value(SAVE_DATASET_PATH, true).toBool());
 
     // autosaveGroup.toggled will handle the autosave timer and its time (therefore load the time first)
     autosaveIntervalSpinBox.setValue(settings.value(SAVING_INTERVAL, 5).toInt());
