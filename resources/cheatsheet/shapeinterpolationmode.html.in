@@ -24,6 +24,11 @@
 	</p>
 
 	<p>
+	The chain’s keys — &larr; / &rarr;, Delete / Backspace and Esc — act on the chain from any
+	of the slice viewports, along its axis, wherever the pointer is. Held down, they act once.
+	</p>
+
+	<p>
 	Left click an existing slice to make it the key slice; right click adds a piece to it, so
 	a label split into separate parts in one plane — the two arms of a U above the join — takes
 	one right click each. Either way the whole outline is picked up, not just the part on screen. Paint or erase on an interpolated slice to correct it, and only
