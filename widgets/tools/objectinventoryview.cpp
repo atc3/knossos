@@ -39,6 +39,8 @@
 #include <QRegularExpressionValidator>
 #include <QSignalBlocker>
 #include <QKeySequence>
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QShortcut>
 #include <QMessageBox>
 #include <QJsonArray>
@@ -897,7 +899,16 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     markVisitedAction = contextMenu.addAction(tr("Mark as visited"));
     unmarkVisitedAction = contextMenu.addAction(tr("Mark as not visited"));
     markAboveAction = contextMenu.addAction(tr("Mark everything above as visited"));
+    contextMenu.addSeparator();
+    copyIdsAction = contextMenu.addAction(tr("Copy ID"));
+    contextMenu.addSeparator();
+    // the buttons' actions, for a right-click that is already on the object
+    reassignAction = contextMenu.addAction(tr("Reassign…"));
+    eraseAction = contextMenu.addAction(tr("Erase object"));
     contextMenu.setDefaultAction(jumpAction);
+    QObject::connect(copyIdsAction, &QAction::triggered, this, &ObjectInventoryView::copyIds);
+    QObject::connect(reassignAction, &QAction::triggered, this, &ObjectInventoryView::reassignCurrentEntry);
+    QObject::connect(eraseAction, &QAction::triggered, this, &ObjectInventoryView::eraseCurrentEntry);
 
     QObject::connect(&table, &QTreeView::customContextMenuRequested, this, &ObjectInventoryView::showContextMenu);
     QObject::connect(&table, &QTreeView::doubleClicked, this, [this](const QModelIndex & i) { jumpToRow(i.row()); });
@@ -1502,7 +1513,37 @@ void ObjectInventoryView::showContextMenu(const QPoint & pos) {
     markVisitedAction->setEnabled(selected > 1 || (markHave && !model.visitedAt(markRow)));
     unmarkVisitedAction->setEnabled(selected > 1 || (markHave && model.visitedAt(markRow)));
     markAboveAction->setEnabled(have);
+    const auto ids = idsToActOn();
+    copyIdsAction->setText(ids.size() > 1 ? tr("Copy %n IDs", "", static_cast<int>(ids.size())) : tr("Copy ID"));
+    copyIdsAction->setEnabled(!ids.empty());
+    refreshControls();// the Erase button's text and state, which the menu's entries follow
+    reassignAction->setEnabled(reassignButton.isEnabled());
+    // shown with the key that does the same in the list; text after a tab is only a label, not a shortcut
+    eraseAction->setText(deleteButton.text() + '\t' + QKeySequence(Qt::Key_Backspace).toString(QKeySequence::NativeText));
+    eraseAction->setEnabled(deleteButton.isEnabled());
     contextMenu.exec(table.viewport()->mapToGlobal(pos));
+}
+
+std::vector<quint64> ObjectInventoryView::idsToActOn() const {
+    auto ids = selectedRowCount() > 0 ? selectedRowIds() : std::vector<quint64>{};
+    if (ids.empty()) {
+        if (const auto * record = model.recordAt(currentRow())) {
+            ids = {record->id};
+        }
+    }
+    return ids;
+}
+
+// one id per line, in list order, to paste into a note, a script or the Reassign… box
+void ObjectInventoryView::copyIds() {
+    QStringList lines;
+    for (const auto id : idsToActOn()) {
+        lines << QString::number(id);
+    }
+    if (!lines.isEmpty()) {
+        QGuiApplication::clipboard()->setText(lines.join('\n'));
+        emit message(tr("Copied %n ID(s).", "", static_cast<int>(lines.size())));
+    }
 }
 
 /* Erase the object on the current row.
