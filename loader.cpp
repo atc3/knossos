@@ -94,6 +94,7 @@ Loader::Controller::Controller() {
     worker->moveToThread(&workerThread);
     QObject::connect(worker.get(), &Loader::Worker::progress, this, [this](bool, int count){emit progress(count);});
     QObject::connect(worker.get(), &Loader::Worker::progress, this, &Loader::Controller::refCountChange);
+    QObject::connect(worker.get(), &Loader::Worker::blockFailed, this, &Loader::Controller::blockFailed);
     QObject::connect(this, &Loader::Controller::loadSignal, worker.get(), &Loader::Worker::downloadAndLoadCubes, Qt::QueuedConnection);// avoid deadlock via snappyCacheClear
     QObject::connect(this, &Loader::Controller::unloadCurrentMagnificationSignal, worker.get(), static_cast<void(Loader::Worker::*)()>(&Loader::Worker::unloadCurrentMagnification), Qt::BlockingQueuedConnection);
     QObject::connect(this, &Loader::Controller::markCubeAsModifiedSignal, worker.get(), &Loader::Worker::markCubeAsModified, Qt::BlockingQueuedConnection);
@@ -1461,6 +1462,13 @@ void Loader::Worker::downloadAndLoadCubes(const unsigned int loadingNr, const Co
                     } else {
                         if(maybeReply != nullptr && maybeReply->error() != QNetworkReply::OperationCanceledError) {
                             qCritical() << layerId << cubeCoord << static_cast<int>(dataset.type) << maybeReply->request().url() << maybeReply->errorString() << maybeReply->readAll();
+                            /* Shown, and asked for again (MainWindow::noteBlockFailure()). Before, this
+                             * line was all: the block stayed black, nothing on screen said why, and it
+                             * was only asked for again once the view moved. */
+                            const auto status = maybeReply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
+                            emit blockFailed(status.isValid() && status.toInt() >= 400
+                                             ? tr("the server answered %1").arg(status.toInt())
+                                             : maybeReply->errorString());
                             if (maybeReply->error() == QNetworkReply::HostNotFoundError) {
                                 /* DNS diagnostics, asynchronous and at most once a minute.
                                  *

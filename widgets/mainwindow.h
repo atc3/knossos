@@ -34,6 +34,7 @@
 #include "widgets/viewportlayouts.h"
 
 #include <QLockFile>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QComboBox>
 #include <QFuture>
@@ -217,6 +218,12 @@ class MainWindow : public QMainWindow {
 
     int loaderLastProgress;
     QLabel *loaderProgress;
+    // blocks whose download failed: counted, shown, and asked for again after a growing pause
+    int blockFailures{0};// since the last time they were asked for again
+    QElapsedTimer lastBlockFailure;
+    QTimer blockRetryTimer;
+    void noteBlockFailure(const QString & why);
+    void resetBlockFailures();
 
     // segmentation job mode
     QToolBar segJobModeToolbar{"Job Navigation"};
