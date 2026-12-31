@@ -389,6 +389,7 @@ public slots:
     // Returns false if the user cancelled the save entirely.
     bool settleShapeInterpolationBeforeSaving();
     void clearSkeletonSlot();
+    void discardSegmentationEdits();
 
     /* preferences menu */
     void loadCustomPreferencesSlot();

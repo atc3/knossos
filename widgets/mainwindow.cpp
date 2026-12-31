@@ -1284,7 +1284,7 @@ void MainWindow::createMenus() {
     });
 
     actionMenu.addSeparator();
-    clearMergelistAction = actionMenu.addAction(QIcon(":/resources/icons/menubar/trash.png"), "Clear Merge List", &Segmentation::singleton(), &Segmentation::clear);
+    clearMergelistAction = actionMenu.addAction(QIcon(":/resources/icons/menubar/trash.png"), tr("Discard All Segmentation Edits…"), this, &MainWindow::discardSegmentationEdits);
     //proof reading mode
     modeSwitchSeparator = actionMenu.addSeparator();
     /* No shortcuts on these two: 1 and 2 now switch to whatever the mode list's first and
@@ -2467,6 +2467,13 @@ void MainWindow::toggleSynapseState() {
 }
 
 void MainWindow::clearSkeletonSlot() {
+    if (Annotation::singleton().unsavedChanges && !state->skeletonState->trees.empty()) {
+        // unsaved work goes with the trees: offer to save it first, as quitting does
+        if (saveChangesFirst(tr("Clearing the skeleton removes every tree and node, and can't be undone."))) {
+            Skeletonizer::singleton().clearSkeleton();
+        }
+        return;
+    }
     if (Annotation::singleton().unsavedChanges || !state->skeletonState->trees.empty()) {
         QMessageBox question{QApplication::activeWindow()};
         question.setIcon(QMessageBox::Question);
@@ -2479,6 +2486,38 @@ void MainWindow::clearSkeletonSlot() {
             Skeletonizer::singleton().clearSkeleton();
         }
     }
+}
+
+/* Action ▸ Discard All Segmentation Edits. It was called Clear Merge List and did this in one
+ * click without a word: every painted voxel goes (the loader drops its edited cubes), every
+ * merge, and the undo history, which can't step back over it. So unsaved work is offered a
+ * save first; with nothing unsaved it still asks. Afterwards it forgets what was split and the
+ * inventory's piece rows, as a merge load that drops the segmentation does. */
+void MainWindow::discardSegmentationEdits() {
+    waitForSave();
+    const auto consequence = tr("Discarding removes every painted voxel and merge, and the undo history.");
+    if (Annotation::singleton().unsavedChanges) {
+        if (!saveChangesFirst(consequence)) {
+            return;
+        }
+    } else {
+        const auto & filename = Annotation::singleton().annotationFilename;
+        QMessageBox prompt{QApplication::activeWindow()};
+        prompt.setIcon(QMessageBox::Warning);
+        prompt.setText(tr("Discard all segmentation edits?"));
+        prompt.setInformativeText(consequence + ' ' + (filename.isEmpty() ? tr("This can't be undone.")
+                                                                           : tr("The saved file, “%1”, keeps them.").arg(QFileInfo{filename}.fileName())));
+        const auto * discard = prompt.addButton(tr("Discard"), QMessageBox::DestructiveRole);
+        prompt.setDefaultButton(prompt.addButton(QMessageBox::Cancel));
+        prompt.exec();
+        if (prompt.clickedButton() != discard) {
+            return;
+        }
+    }
+    Segmentation::singleton().clear();
+    skelwsForgetSplits();
+    objinv::Inventory::singleton().segmentationDropped();
+    Annotation::singleton().setUnsavedChanges(true);// it no longer matches its file
 }
 
 void MainWindow::loadCustomPreferences(const QString & fileName, const bool fromAnnotation) {
