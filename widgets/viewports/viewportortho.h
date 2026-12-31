@@ -42,7 +42,7 @@ void segmentation_flood_fill(const Coordinate & coord, ViewportOrtho & vp, bool 
 class ViewportOrtho : public ViewportBase {
     Q_OBJECT
     // the paint helpers in viewportevents.cpp are part of this class in all but name
-    friend bool magBlocksPainting(ViewportOrtho &);
+    friend bool magBlocksPainting(ViewportOrtho &, bool);
     friend void segmentation_brush_work(const class QMouseEvent *, ViewportOrtho &);
     QAction zoomResetAction{tr("Reset zoom"), &menuButton};
 

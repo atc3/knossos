@@ -32,7 +32,7 @@ A new **Segmentation Shape Interpolation** mode, natively and on the scale of wh
 - **Overwrite control** (toolbar): paint over anything, only unlabelled voxels, or only unlabelled voxels not touching another label, which keeps a one-voxel gap around each object.
 - A **paint-id field** in the toolbar; brush strokes are continuous between mouse samples; the brush size is remembered across launches.
 - **[ / ]** make the brush smaller / larger, and **=** raises the overlay opacity as **-** lowers it. Before, a US keyboard (a Mac's included) had no key that enlarged the brush: Shift+= reaches KNOSSOS as + and raised the opacity instead, so Increase Brush Size (Shift++) could not be pressed. Shift+- and Shift++ still work where they did.
-- **Lock painting to a magnification** (Action menu).
+- **Lock painting to a magnification** (Action menu). A brush stroke or a fill at another magnification is refused with the reason and an offer to switch, and so is one at a magnification other than the one a shape interpolation chain was started at. Before, a fill (G, middle click) under the lock did nothing and said nothing. During a chain it was not checked at all: a fill at another magnification went ahead and became a key slice.
 
 ### Undo
 - **Undo / redo for segmentation edits** (Ctrl+Z / Ctrl+Shift+Z) with a **History** window. Each stroke, fill, interpolation or morphology run is one step; edits to blocks that have since been evicted still undo. The last 30 steps are kept by default; change it with **Keep the last N steps** in the History window (1–500, remembered across launches).
