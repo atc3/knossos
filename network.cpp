@@ -369,10 +369,13 @@ QPair<bool, QByteArray> blockDownloadExtractData(QNetworkReply& reply,
     return {lastDataReply->error() == QNetworkReply::NoError, lastDataReply->readAll()};
 }
 
-QPair<bool, QByteArray> Network::refresh(const QUrl& url) {
+QPair<bool, QByteArray> Network::refresh(const QUrl& url, const int stallTimeoutMs) {
     QNetworkRequest request(url);
     request.setHeader(QNetworkRequest::UserAgentHeader,
                       QApplication::applicationName() + "/" + KREVISION);
+    if (stallTimeoutMs > 0) {
+        request.setTransferTimeout(stallTimeoutMs);
+    }
     auto& reply = *manager.get(request);
     return blockDownloadExtractData(reply, &manager);
 }

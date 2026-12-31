@@ -102,7 +102,8 @@ class Network : public QObject {
 
     QPair<bool, QByteArray> login(const QUrl& url, const QString& username,
                                   const QString& password);
-    QPair<bool, QByteArray> refresh(const QUrl& url);
+    // stallTimeoutMs: give up when no data has arrived for that long; 0 waits for good, as before
+    QPair<bool, QByteArray> refresh(const QUrl& url, int stallTimeoutMs = 0);
     /* A byte range of one object, for formats that pack many things into one file.
      *
      * A Neuroglancer shard holds its index and its chunks in a single object, so reading
