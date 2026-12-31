@@ -259,8 +259,14 @@ class MainWindow : public QMainWindow {
     QThreadPool saveThread;// one thread, so saves are written in the order they were made
     // the file name a save goes to, and the extra files it carries; waits for any save first
     QString prepareSave(QString filename, const bool allocIncrement);
+    // the inventory marks, color keys and viewport layouts a save carries in extraFiles
+    void updateExtraFiles();
     void finishSave(const QString & filename);
     void reportSaveError(const QString & filename, const QString & error);
+    /* After a failed merge cleared the annotation: opens the copy of it taken before the
+     * merge, under the name it had and as saved or unsaved as it was, then deletes the copy.
+     * False, and the copy kept, if it did not open. */
+    bool reopenMergeRecovery(const QString & path, const QString & filename, const bool unsaved);
 
     QTimer activityTimer;
     QParallelAnimationGroup activityAnimation;

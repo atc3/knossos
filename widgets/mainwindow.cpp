@@ -1457,19 +1457,9 @@ void MainWindow::createMenus() {
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
-    waitForSave();
-    if (Annotation::singleton().unsavedChanges) {
-         QMessageBox question{QApplication::activeWindow()};
-         question.setIcon(QMessageBox::Question);
-         question.setText(tr("Really quit KNOSSOS despite changes?"));
-         question.setInformativeText(tr("All unsaved changes will be lost."));
-         question.addButton(tr("&Quit"), QMessageBox::AcceptRole);
-         const QPushButton * const cancelButton = question.addButton(QMessageBox::Cancel);
-         question.exec();
-         if (question.clickedButton() == cancelButton) {
-             event->ignore();
-             return;//we changed our mind – we dont want to quit anymore
-         }
+    if (!saveChangesFirst(tr("Quitting closes it."))) {
+        event->ignore();
+        return;//we changed our mind – we dont want to quit anymore
     }
 #ifdef KNOSSOS_PYTHON
     EmitOnCtorDtor eocd(&SignalRelay::Signal_MainWindow_closeEvent, state->signalRelay, event);
@@ -1562,6 +1552,7 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
     waitForSave();
     bool mergeSegmentation = mergeAll;
     bool mergeSkeleton = mergeAll;
+    bool dropped{false};// part of what was open, cleared to make room
     {
     const bool existingSegmentation = Segmentation::singleton().hasSegData();
     const bool existingSkeleton = !state->skeletonState->trees.empty();
@@ -1601,6 +1592,7 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
         if (!consequence.isEmpty() && !saveChangesFirst(consequence)) {
             return false;
         }
+        dropped = !consequence.isEmpty();
         if (overwrite) {
             Annotation::singleton().clearAnnotation();
             updateTitlebar();
@@ -1620,6 +1612,24 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
             }
         }
     }
+    }
+    /* A merge loads into the open annotation, and a file that fails partway leaves it holding
+     * part of that file, so a failure clears everything below. That used to take what was
+     * open with it, saved or not, when merging was chosen precisely to keep it. So a copy is
+     * taken first, in memory as for a save, and written and reopened only if a file fails. */
+    const bool intoOpen = (mergeSegmentation || mergeSkeleton) && (Segmentation::singleton().hasSegData() || !state->skeletonState->trees.empty());
+    const auto openFilename = Annotation::singleton().annotationFilename;
+    const bool openUnsaved = Annotation::singleton().unsavedChanges || dropped;// differs from its file then
+    std::optional<AnnotationSnapshot> recovery;
+    if (intoOpen) {
+        try {
+            updateExtraFiles();
+            const auto folder = QFileInfo{annotationFileDefaultPath()}.absolutePath();
+            QDir{}.mkpath(folder);
+            recovery = annotationSnapshot(folder + QDateTime::currentDateTime().toString("'/before-merge-'yyyyMMdd'T'HHmmss'.k.zip'"));
+        } catch (std::exception & error) {
+            qWarning() << "no copy of the annotation before the merge:" << error.what();
+        }
     }
 
     bool multipleFiles = fileNames.size() > 1;
@@ -1680,22 +1690,42 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
             mergeSkeleton |= multipleFiles;// multiple files have to be merged
         }
     } catch (std::runtime_error & error) {
+        Annotation::singleton().unsavedChanges = false;// meh, don’t ask
+        newAnnotationSlot();
+        QString keptAt;// where the copy is if it was written but did not reopen
+        bool restored{false};
+        if (recovery) {
+            try {
+                annotationWrite(*recovery);
+                keptAt = recovery->filename;
+                restored = reopenMergeRecovery(keptAt, openFilename, openUnsaved);
+            } catch (std::exception & writeError) {
+                qWarning() << "writing the annotation from before the merge failed:" << writeError.what();
+            }
+            recovery.reset();
+        }
         if (!silent) {
             QMessageBox fileErrorBox{QApplication::activeWindow()};
             fileErrorBox.setIcon(QMessageBox::Warning);
             fileErrorBox.setText(tr("Loading failed."));
-            fileErrorBox.setInformativeText(tr("One of the files could not be loaded successfully."));
+            auto informative = tr("One of the files could not be loaded successfully.");
+            if (restored) {
+                informative += ' ' + tr("The annotation is back as it was before the merge.");
+            } else if (!keptAt.isEmpty()) {
+                informative += ' ' + tr("What was open before the merge is in %1.").arg(QDir::toNativeSeparators(keptAt));
+            } else if (intoOpen) {
+                informative += ' ' + tr("What was open before the merge could not be kept.");
+            }
+            fileErrorBox.setInformativeText(informative);
             fileErrorBox.setDetailedText(error.what());
             fileErrorBox.exec();
         }
-
-        Annotation::singleton().unsavedChanges = false;// meh, don’t ask
-        newAnnotationSlot();
         if (silent) {
             throw;
         }
         return false;
     }
+    recovery.reset();// loaded: not needed
     Skeletonizer::singleton().resetData();
     refreshMagLockAction();// annotation.xml may carry a brush_lock
 
@@ -2037,6 +2067,11 @@ QString MainWindow::prepareSave(QString filename, const bool allocIncrement) {
         }
     }
     emit aboutToSave();
+    updateExtraFiles();
+    return filename;
+}
+
+void MainWindow::updateExtraFiles() {
     // Ride along in the .k.zip via extraFiles, which round trips unrecognised entries
     // verbatim — so saved arrangements travel with the annotation.
     const auto layoutsJson = ViewportLayouts::singleton().userLayoutsJson();
@@ -2057,7 +2092,27 @@ QString MainWindow::prepareSave(QString filename, const bool allocIncrement) {
     } else {
         Annotation::singleton().extraFiles[OBJECT_COLOR_KEYS_FILE] = colorKeysJson;
     }
-    return filename;
+}
+
+bool MainWindow::reopenMergeRecovery(const QString & path, const QString & filename, const bool unsaved) {
+    const auto history = skeletonFileHistory;// the copy is no file of the user’s, so keep it off File ▸ Recent
+    try {
+        openFileDispatch({path}, false, true);// silent: no prompt, and no embedded script runs again
+    } catch (std::exception & error) {
+        qWarning() << "reopening the annotation from before the merge failed:" << error.what();
+        return false;
+    }
+    skeletonFileHistory = history;
+    for (std::size_t i = 0; i < historyEntryActions.size(); ++i) {
+        const auto entry = static_cast<int>(i) < skeletonFileHistory.size() ? skeletonFileHistory[static_cast<int>(i)] : QString{};
+        historyEntryActions[i]->setText(entry);
+        historyEntryActions[i]->setVisible(!entry.isEmpty());
+    }
+    Annotation::singleton().annotationFilename = filename;
+    Annotation::singleton().setUnsavedChanges(unsaved);
+    updateTitlebar();
+    QFile::remove(path);
+    return true;
 }
 
 void MainWindow::finishSave(const QString & filename) {
