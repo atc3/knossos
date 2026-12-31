@@ -51,10 +51,20 @@ static void copyAction(QMenu & menu, QTreeView & view) {
     });
 }
 
+/* Delete or Backspace, while the table itself has the focus, so not from an open cell editor.
+ * Backspace is the key a Mac keyboard labels delete (Delete there is fn+delete), and it was
+ * not bound, so on a Mac these tables seemed to have no delete key at all. */
 template<typename... Args>
 void deleteAction(QMenu & menu, QTreeView & view, QString text, Args &&... args) {
     auto & deleteAction = *menu.addAction(QIcon(":/resources/icons/menubar/trash.png"), text);
-    QObject::connect(widgetShortcut(view, deleteAction, Qt::Key_Delete), &QAction::triggered, args...);
+    widgetShortcut(view, deleteAction, Qt::Key_Delete);
+#ifdef Q_OS_MACOS
+    deleteAction.setShortcuts({QKeySequence{Qt::Key_Backspace}, QKeySequence{Qt::Key_Delete}});// the menu shows the first
+#else
+    deleteAction.setShortcuts({QKeySequence{Qt::Key_Delete}, QKeySequence{Qt::Key_Backspace}});
+#endif
+    deleteAction.setAutoRepeat(false);// held down: once
+    QObject::connect(&deleteAction, &QAction::triggered, args...);
 }
 
 static void addDisabledSeparator(QMenu & contextMenu) {
