@@ -24,6 +24,9 @@ class QUrl;
 
 QPair<bool, QByteArray> blockDownloadExtractData(QNetworkReply& reply,
                                                  QNetworkAccessManager* manager = nullptr);
+/* Why a reply failed, as a sentence for a message: the HTTP status the server answered, or
+ * what went wrong before it could answer (no such host, connection refused, no such file). */
+QString describeReplyError(const QNetworkReply& reply);
 
 template <typename T> struct WidgetDisabler {
     T& w;
@@ -109,6 +112,9 @@ class Network : public QObject {
     QPair<bool, QByteArray> refreshRange(const QUrl& url, quint64 begin, quint64 end);
     QPair<bool, QByteArray> send(const QUrl& url, const QString& method,
                                  const QString& contentTypeHeader, const QByteArray& data);
+    /* Why the last of the calls above on this thread failed (describeReplyError()), or empty
+     * if it succeeded. Read it straight after the call: the next one replaces it. */
+    static QString lastError();
     std::pair<int, int> checkOnlineMags(const QUrl& url);
 
   signals:

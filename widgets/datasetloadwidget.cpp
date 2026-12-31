@@ -327,9 +327,10 @@ DatasetLoadWidget::DatasetLoadWidget(QWidget *parent) : DialogVisibilityNotify(D
         QUrl dataset;
         bad = bad || (dataset = tableWidget.selectionModel()->selectedIndexes().front().data().toString()).isEmpty();
         decltype(Network::singleton().refresh(std::declval<QUrl>())) download;
+        const bool fetched = !bad;
         bad = bad || !(download = Network::singleton().refresh(dataset)).first;
         if (bad) {
-            infoLabel.setText("");
+            infoLabel.setText(fetched ? unreadableConfigText() : QString{});
         } else {
             updateDatasetInfo(dataset, download.second);
         }
@@ -379,9 +380,14 @@ void DatasetLoadWidget::datasetCellChanged(const QModelIndex & topLeft, const QM
         if (download.first) {
             updateDatasetInfo(dataset, download.second);
         } else {
-            infoLabel.setText("");
+            infoLabel.setText(unreadableConfigText());
         }
     }
+}
+
+// shown in the info panel instead of leaving it blank, which looked like a dataset with no description
+QString DatasetLoadWidget::unreadableConfigText() const {
+    return tr("<b>This dataset’s config could not be read.</b> %1").arg(Network::lastError().toHtmlEscaped());
 }
 
 void DatasetLoadWidget::updateDatasetInfo(const QUrl & url, const QString & info) try {
@@ -487,6 +493,7 @@ bool DatasetLoadWidget::loadDataset(const boost::optional<bool> loadOverlay, QUr
         path = datasetUrl;
     }
     auto resp = Network::singleton().refresh(path);
+    const auto why = Network::lastError();// before the retries below replace it
     if (!Dataset::isGoogleBrainmaps(path) && !resp.first) {
         qDebug() << "no config at" << path;
         if (path.isLocalFile()) {
@@ -510,7 +517,7 @@ bool DatasetLoadWidget::loadDataset(const boost::optional<bool> loadOverlay, QUr
                 QMessageBox warning{QApplication::activeWindow()};
                 warning.setIcon(QMessageBox::Warning);
                 warning.setText(tr("Unable to load Dataset."));
-                warning.setInformativeText(tr("Failed to read config file from %1").arg(path.toString()));
+                warning.setInformativeText(tr("Failed to read config file from %1").arg(path.toString()) + (why.isEmpty() ? "" : "\n\n" + why));
                 warning.exec();
                 open();
             }
@@ -655,6 +662,9 @@ bool DatasetLoadWidget::loadDataset(QString data, const boost::optional<bool> lo
         const auto info = Network::singleton().refresh(infoUrl);
         auto volume = std::make_shared<Dataset::Precomputed>();
         QString why;
+        if (!info.first) {
+            why = tr("its info could not be read: %1").arg(Network::lastError());
+        }
         if (!info.first || !precomputedload::parseInfo(info.second, *volume, why)) {
             layer.unsupportedFormat = why.isEmpty() ? tr("its info could not be read") : why;
             continue;
