@@ -489,6 +489,10 @@ public slots:
     /* Several labels as one undo step: those of a merged object, or of every object
      * selected. Each walks its own box, as above; Cancel stops the rest. */
     bool eraseObjects(const std::vector<quint64> & soids, QWidget * parent = nullptr);
+    /* Gives every voxel of these labels the id `to` instead, as one undo step: Erase's walk
+     * with another id than background, for a piece that belongs to another object. A label
+     * that is `to` already is left as it is. */
+    bool reassignObjects(const std::vector<quint64> & soids, quint64 to, QWidget * parent = nullptr);
     void pause();
     // a paused, stalled or partial scan, from where it stopped, unless the painting changed since
     void resume();
@@ -517,8 +521,10 @@ private:
         bool cancelled{false};
         bool ran{false};
     };
-    // one object's walk, for eraseObjects(), which reports the outcome
-    Erased eraseOne(quint64 soid, QWidget * parent);
+    // one object's walk, its voxels set to `to`, for replaceObjects(), which reports the outcome
+    Erased replaceOne(quint64 soid, quint64 to, QWidget * parent);
+    // eraseObjects() with `to` background, reassignObjects() with another id
+    bool replaceObjects(const std::vector<quint64> & soids, quint64 to, QWidget * parent);
     // starts the sweep, or continues it from the cache when one is there; see scan()
     void startScan(int mag);
     /* Tallies only the annotation's painted blocks, for a dataset with nothing to sweep. Runs

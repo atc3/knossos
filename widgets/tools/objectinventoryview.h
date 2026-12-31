@@ -156,6 +156,7 @@ class ObjectInventoryView : public QWidget {
     QHBoxLayout bottomLayout;
 
     QPushButton scanButton{tr("Scan")};// and Pause, and Resume
+    QPushButton reassignButton{tr("Reassign…")};
     QPushButton deleteButton{tr("Erase object")};
     QComboBox magCombo;
     QLabel magLabel{tr("detail")};
@@ -195,6 +196,9 @@ public:
     void jumpToNextEntry(bool forward);
     // erase the current row's object, after asking — the Erase button and ⌘⌫ both land here
     void eraseCurrentEntry();
+    /* Give the current row's object, or every selected row's, another id: the Reassign button.
+     * Asks for the id; the same walk as Erase, one undo step. */
+    void reassignCurrentEntry();
     /* Erase what is selected in the segmentation, after asking: Backspace in a viewport.
      * Every label of every selected object, as one undo step; see the definition. */
     void eraseSelectedObjects();
