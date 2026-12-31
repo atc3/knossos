@@ -84,7 +84,10 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QNetworkReply>
 #include <QPlainTextEdit>
+#include <QPointer>
+#include <QProgressDialog>
 #include <QTextEdit>
 #include <QAbstractItemView>
 #include <QPropertyAnimation>
@@ -821,8 +824,8 @@ void MainWindow::createMenus() {
     fileMenu.addSeparator();
     addApplicationShortcut(fileMenu, QIcon(":/resources/icons/menubar/create-annotation.png"), tr("Create New Annotation"), this, &MainWindow::newAnnotationSlot, QKeySequence::New);
     addApplicationShortcut(fileMenu, QIcon(":/resources/icons/menubar/open-annotation.png"), tr("Open Annotation …"), this, &MainWindow::openSlot, QKeySequence::Open);
-    fileMenu.addAction(QIcon(":/resources/icons/menubar/open-annotation.png"), tr("Open Annotation From URL …"), this, &MainWindow::openUrlSlot)
-            ->setToolTip(tr("Download a .k.zip or .nml from the web (https:// or gs://) into the annotations folder and open it."));
+    addApplicationShortcut(fileMenu, QIcon(":/resources/icons/menubar/open-annotation.png"), tr("Open Annotation From URL …"), this, &MainWindow::openUrlSlot, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O))
+            .setToolTip(tr("Download a .k.zip or .nml from the web (https:// or gs://) into the annotations folder and open it."));
     auto & recentfileMenu = *fileMenu.addMenu(QIcon(":/resources/icons/menubar/open-recent.png"), tr("Recent Annotation File(s)"));
     int i = 0;
     for (auto & elem : historyEntryActions) {
@@ -1952,6 +1955,57 @@ private:
 };
 }
 
+namespace {
+enum class DownloadStop { None, Cancelled, Stalled };
+constexpr int URL_STALL_MS = 30000;
+
+/* Open Annotation From URL's download.
+ *
+ * A starter .k.zip runs to tens of MB, and this used to be a status bar line and nothing else: no
+ * progress to speak of, no Cancel, and no limit, so a connection that stopped sending kept
+ * KNOSSOS waiting for good. Now a progress dialog with Cancel comes up after half a second (a
+ * copy from the disk cache opens without one), and the download gives up once no data has
+ * arrived for 30 s. */
+QPair<bool, QByteArray> downloadAnnotation(QWidget * parent, const QUrl & url, const QString & name, DownloadStop & stop) {
+    QProgressDialog progress{QObject::tr("Downloading %1 …").arg(name), QObject::tr("Cancel"), 0, 0, parent};
+    progress.setWindowTitle(QObject::tr("Open Annotation From URL"));
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(500);
+    progress.setAutoClose(false);
+    progress.setAutoReset(false);
+    QPointer<QNetworkReply> reply;
+    auto error = QNetworkReply::NoError;
+    bool cancelled = false;
+    auto & network = Network::singleton();
+    const auto showProgress = [&progress, &name](const qint64 received, const qint64 total){
+        progress.setMaximum(total > 0 ? static_cast<int>(total / 1024) : 0);// KiB, which an int holds; 0 is a busy bar
+        progress.setValue(static_cast<int>(received / 1024));
+        progress.setLabelText(total > 0 ? QObject::tr("Downloading %1 … %2 of %3 MB").arg(name).arg(received / 1e6, 0, 'f', 1).arg(total / 1e6, 0, 'f', 1)
+                                        : QObject::tr("Downloading %1 … %2 MB").arg(name).arg(received / 1e6, 0, 'f', 1));
+    };
+    /* From the reply itself: Network::progressChanged comes only from Google hosts. Elsewhere
+     * the first reply is watched for an auth refusal instead, and its progress never reported. */
+    const auto started = QObject::connect(&network, &Network::startedNetworkRequest, &progress, [&reply, &error, &progress, showProgress](QNetworkReply & r){
+        reply = &r;
+        QObject::connect(&r, &QNetworkReply::errorOccurred, &progress, [&error](const QNetworkReply::NetworkError code){ error = code; });
+        QObject::connect(&r, &QNetworkReply::downloadProgress, &progress, showProgress);
+    });
+    QObject::connect(&progress, &QProgressDialog::canceled, &progress, [&cancelled, &reply](){
+        cancelled = true;
+        if (reply) {
+            reply->abort();
+        }
+    });
+    progress.setValue(0);// starts the clock for the half second
+    const auto result = network.refresh(url, URL_STALL_MS);
+    QObject::disconnect(started);
+    stop = cancelled ? DownloadStop::Cancelled
+         : !result.first && (error == QNetworkReply::TimeoutError || error == QNetworkReply::OperationCanceledError) ? DownloadStop::Stalled// the latter before Qt 6.12
+         : DownloadStop::None;
+    return result;
+}
+}
+
 void MainWindow::openUrlSlot() {
     QSettings settings;
     QDialog dialog{this};
@@ -2006,8 +2060,16 @@ bool MainWindow::openAnnotationUrl(QUrl url) {
     }
 
     statusBar()->showMessage(tr("Downloading %1 …").arg(name));
-    const auto download = state->viewer->suspend([&url]{ return Network::singleton().refresh(url); });
+    DownloadStop stop{DownloadStop::None};
+    const auto download = state->viewer->suspend([this, &url, &name, &stop]{ return downloadAnnotation(this, url, name, stop); });
     statusBar()->clearMessage();
+    if (stop == DownloadStop::Cancelled) {
+        statusBar()->showMessage(tr("Download of %1 cancelled.").arg(name), 5000);
+        return false;
+    }
+    if (stop == DownloadStop::Stalled) {
+        return fail(tr("The download stalled: no data arrived for %1 s.").arg(URL_STALL_MS / 1000));
+    }
     if (!download.first) {
         return fail(tr("The download failed: %1").arg(QString::fromUtf8(download.second.left(300))));
     }
