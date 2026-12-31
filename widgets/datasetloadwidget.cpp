@@ -479,6 +479,7 @@ void DatasetLoadWidget::processButtonClicked() {
  */
 bool DatasetLoadWidget::loadDataset(const boost::optional<bool> loadOverlay, QUrl path, const bool silent) {
     WidgetDisabler d{*this};// don’t allow widget interaction while Network has an event loop running
+    lastLoadError.clear();
     if (path.isEmpty() && datasetUrl.isEmpty()) {//no dataset available to load
         open();
         return false;
@@ -504,6 +505,7 @@ bool DatasetLoadWidget::loadDataset(const boost::optional<bool> loadOverlay, QUr
 
         }
         if (!resp.first) {
+            lastLoadError = tr("Failed to read config file from %1").arg(path.toString());
             if (!silent) {
                 QMessageBox warning{QApplication::activeWindow()};
                 warning.setIcon(QMessageBox::Warning);
@@ -528,6 +530,7 @@ bool DatasetLoadWidget::loadDataset(const boost::optional<bool> loadOverlay, QUr
 }
 
 bool DatasetLoadWidget::loadDataset(QString data, const boost::optional<bool> loadOverlay, QUrl path, const bool silent) {
+    lastLoadError.clear();
     bool keepAnnotation = silent;
     if (!silent && !Annotation::singleton().isEmpty()) {
         QMessageBox question{QApplication::activeWindow()};
@@ -549,6 +552,7 @@ bool DatasetLoadWidget::loadDataset(QString data, const boost::optional<bool> lo
         if (!pair.first) {
             // was a bare return, which left the dialog sitting there looking broken
             qDebug() << "getBrainmapsToken failed";
+            lastLoadError = tr("%1 needs a Google Brainmaps access token, and this build cannot obtain one.").arg(path.toString());
             if (!silent) {
                 QMessageBox warning{QApplication::activeWindow()};
                 warning.setIcon(QMessageBox::Warning);
@@ -579,6 +583,7 @@ bool DatasetLoadWidget::loadDataset(QString data, const boost::optional<bool> lo
             data = config.second;
         } else {
             qDebug() << "download failed";
+            lastLoadError = tr("Failed to read config file from %1").arg(path.toString());
             return false;
         }
     }
@@ -595,10 +600,14 @@ bool DatasetLoadWidget::loadDataset(QString data, const boost::optional<bool> lo
                 open();
             }
             qDebug() << "Failed to load dataset" << path << e.what();
+            lastLoadError = tr("The config file at %1 could not be read: %2").arg(path.toString()).arg(e.what());
             return Dataset::list_t{};
         }
     }();
     if (layers.empty()) {
+        if (lastLoadError.isEmpty()) {
+            lastLoadError = tr("The config file at %1 lists no layers.").arg(path.toString());
+        }
         return false;
     }
     if (Dataset::isHeidelbrain(path)) {
@@ -625,6 +634,7 @@ bool DatasetLoadWidget::loadDataset(QString data, const boost::optional<bool> lo
                 open();
             }
             qDebug() << "no mags";
+            lastLoadError = tr("No magnifications could be detected at %1.").arg(path.toString());
             return false;
         }
     } else if (Dataset::isGoogleBrainmaps(path)) {

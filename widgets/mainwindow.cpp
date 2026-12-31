@@ -1763,7 +1763,9 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
             QMessageBox fileErrorBox{QApplication::activeWindow()};
             fileErrorBox.setIcon(QMessageBox::Warning);
             fileErrorBox.setText(tr("Loading failed."));
-            auto informative = tr("One of the files could not be loaded successfully.");
+            // the reason in plain view when it is one a user can act on (offline, a moved file)
+            auto informative = dynamic_cast<const DatasetUnavailable *>(&error) != nullptr ? QString::fromStdString(error.what())
+                                                                                           : tr("One of the files could not be loaded successfully.");
             if (restored) {
                 informative += ' ' + tr("The annotation is back as it was before the merge.");
             } else if (!keptAt.isEmpty()) {

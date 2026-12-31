@@ -128,7 +128,16 @@ void loadDatasetFromAnnotation(QIODevice & file, bool needOverlay, bool merge = 
     if (embedded) {
         Annotation::singleton().embeddedDataset = path;
     } else if (experimentName != Dataset::current().experimentname || (overlay && !Segmentation::singleton().enabled)) {
-        state->viewer->window->widgetContainer.datasetLoadWidget.loadDataset(overlay, path, true);
+        auto & loader = state->viewer->window->widgetContainer.datasetLoadWidget;
+        /* loadDataset is silent here and says nothing when it fails, e.g. offline or with the
+         * .k.toml moved. Going on would open the annotation on the dataset already loaded, so
+         * fail the open with the reason (see DatasetUnavailable). An annotation that names no
+         * dataset path still opens on the current dataset, as before. */
+        if (!loader.loadDataset(overlay, path, true) && !path.isEmpty()) {
+            const auto name = experimentName.isEmpty() ? QObject::tr("its dataset") : QObject::tr("its dataset, %1,").arg(experimentName);
+            throw DatasetUnavailable(QObject::tr("The annotation could not be opened: %1 did not load. %2")
+                                     .arg(name).arg(loader.lastLoadError.isEmpty() ? path : loader.lastLoadError).toStdString());
+        }
     }
     if (!merge) {
         Annotation::singleton().updateMovementArea(movementAreaMin, movementAreaMax);//range checked

@@ -187,6 +187,8 @@ protected:
     virtual void dropEvent(QDropEvent * e) override;
 public:
     QUrl datasetUrl;//meh
+    // why the last loadDataset() returned false, for callers that load silently
+    QString lastLoadError;
 
     explicit DatasetLoadWidget(QWidget *parent = 0);
     bool loadDataset(const boost::optional<bool> loadOverlay = boost::none, QUrl path = {}, const bool silent = false);
