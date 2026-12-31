@@ -47,8 +47,8 @@ Viewport3D::Viewport3D(QWidget *parent, ViewportType viewportType) : ViewportBas
     r90Button.setMinimumSize(35, 20);
     r180Button.setMinimumSize(40, 20);
     resetButton.setMinimumSize(45, 20);
-    resetButton.setToolTip("Ctrl+0");
     resetAction.setShortcut(QKeySequence("Ctrl+0"));
+    resetButton.setToolTip(resetAction.shortcut().toString(QKeySequence::NativeText));
     resetAction.setShortcutContext(Qt::WidgetShortcut);
     QObject::connect(&resetAction, &QAction::triggered, &resetButton, &QPushButton::clicked);
 

@@ -30,6 +30,7 @@
 
 #include <QFileDialog>
 #include <QHBoxLayout>
+#include <QKeySequence>
 #include <QMessageBox>
 
 
@@ -40,9 +41,10 @@ TreesTab::TreesTab(QWidget *parent) : QWidget(parent) {
     boxSelectDepthSpin.setPrefix(tr("± "));
     boxSelectDepthSpin.setSuffix(tr(" slices"));
     boxSelectDepthSpin.setToolTip(tr("Shift+drag in a slice viewport selects the nodes inside the box and up to this many slices\n"
-                                     "in front of and behind it, counted at the magnification on screen; Ctrl+drag toggles them.\n"
+                                     "in front of and behind it, counted at the magnification on screen; %1+drag toggles them.\n"
                                      "In Merge Tracing their trees are selected too, ready for the watershed.\n"
-                                     "0 is the slice on screen only. The depth cutoff above decides only which nodes are drawn."));
+                                     "0 is the slice on screen only. The depth cutoff above decides only which nodes are drawn.")
+                                  .arg(QKeySequence(Qt::CTRL).toString(QKeySequence::NativeText).remove('+')));// Ctrl, or ⌘ on a Mac
 
     renderQualityCombo.addItems({tr("High (slow)"), tr("Default (very fast)"), tr("Low (fastest)")});
     renderQualityCombo.setToolTip(tr("<b>Skeleton rendering quality:</b><br/>"
