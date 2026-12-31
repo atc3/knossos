@@ -2218,27 +2218,41 @@ void MainWindow::saveAsSlot(const bool onlySelectedTrees, const bool saveTime, c
     const auto & suggestedFile = saveFileDirectory.isEmpty() ? annotationFileDefaultPath() : saveFileDirectory + '/' + annotationFileDefaultName();
 
     QString fileName = state->viewer->suspend([this, suggestedFile]{
-        return QFileDialog::getSaveFileName(this, "Save the KNOSSSOS annotation file", suggestedFile
+        return QFileDialog::getSaveFileName(this, tr("Save the KNOSSOS annotation file"), suggestedFile
 #ifndef Q_OS_MACOS
-                                            , "KNOSSOS annotation file (*.k.zip)"
+                                            , tr("KNOSSOS annotation file (*.k.zip)")
 #endif
                                             );
     });
 
     if (!fileName.isEmpty()) {
-        const auto prevFilename = fileName;
-        QRegularExpression kzipRegex(R"regex((\.k)|(\.zip))regex"); // any occurance of .k and .zip
-        if (fileName.contains(kzipRegex)) {
-            fileName.remove(kzipRegex);
-
-            if (prevFilename != fileName + ".k.zip") {
-                const auto message = tr("The supplied filename has been changed: \n%1 to\n%2.k.zip").arg(prevFilename).arg(fileName);
-                QMessageBox box{QApplication::activeWindow()};
-                box.setIcon(QMessageBox::Information);
-                box.setText(tr("Fixed filename"));
-                box.setInformativeText(message);
-                box.exec();
+        const auto chosen = fileName;
+        // Only a trailing .k.zip, .zip or .k comes off: "cortex.k3" keeps its ".k".
+        static const QRegularExpression kzipSuffix{R"regex((\.k)?(\.zip)?$)regex"};
+        fileName.remove(kzipSuffix);
+        const auto target = fileName + ".k.zip";
+        /* The dialog asked about replacing `chosen`, not `target`. On macOS it has no filter to
+         * add the extension for it, so typing "cell_12" there checked for a file called
+         * cell_12 and then saved over cell_12.k.zip without a word. */
+        if (target != chosen && QFileInfo::exists(target)) {
+            QMessageBox box{this};
+            box.setIcon(QMessageBox::Warning);
+            box.setText(tr("“%1” already exists. Do you want to replace it?").arg(QFileInfo(target).fileName()));
+            box.setInformativeText(tr("Annotations are saved with the .k.zip extension, so “%1” would be saved as “%2”, "
+                                      "replacing the file that is there now.").arg(QFileInfo(chosen).fileName(), QFileInfo(target).fileName()));
+            auto * replace = box.addButton(tr("Replace"), QMessageBox::DestructiveRole);
+            box.addButton(QMessageBox::Cancel);
+            box.setDefaultButton(QMessageBox::Cancel);
+            state->viewer->suspend([&box]{ return box.exec(); });
+            if (box.clickedButton() != replace) {
+                return;
             }
+        } else if (fileName != chosen && target != chosen) {
+            QMessageBox box{QApplication::activeWindow()};
+            box.setIcon(QMessageBox::Information);
+            box.setText(tr("Fixed filename"));
+            box.setInformativeText(tr("The supplied filename has been changed: \n%1 to\n%2").arg(chosen, target));
+            box.exec();
         }
         saveFileDirectory = QFileInfo(fileName).absolutePath();
         saveInBackground(fileName + ".k.zip", false, onlySelectedTrees, saveTime, saveDatasetPath);
