@@ -30,6 +30,7 @@
 #include <QComboBox>
 #include <QDebug>
 #include <QHeaderView>
+#include <QKeySequence>
 #include <QInputDialog>
 #include <QPushButton>
 #include <QSettings>
@@ -38,7 +39,8 @@
 void CommentsModel::fill() {
     beginResetModel();
     for (int i = 0; i < 9; ++i) {
-        CommentSetting::comments.emplace_back(tr("Ctrl + %1").arg(i + 1));
+        // the label of MainWindow's Ctrl+1 … Ctrl+9 (⌘1 … ⌘9 on a Mac)
+        CommentSetting::comments.emplace_back(QKeySequence(QString("Ctrl+%1").arg(i + 1)).toString(QKeySequence::NativeText));
     }
     endResetModel();
 }
