@@ -186,6 +186,9 @@ class ObjectInventoryView : public QWidget {
     QAction * markVisitedAction{nullptr};
     QAction * unmarkVisitedAction{nullptr};
     QAction * markAboveAction{nullptr};
+    QAction * copyIdsAction{nullptr};
+    QAction * reassignAction{nullptr};
+    QAction * eraseAction{nullptr};
     QTimer repaintTimer;// coalesces the State column refresh, never a full-table repaint
 
 public:
@@ -234,6 +237,9 @@ private:
     void refreshVisibleRows();
     void rebuildMagCombo();
     void showContextMenu(const QPoint &);
+    // the ids Erase and Reassign act on: the selected rows, else the current one
+    std::vector<quint64> idsToActOn() const;
+    void copyIds();
     /* Asks, then erases `ids` as one undo step. `notListed`: labels asked for that have no
      * row, so no box to walk; named in the question so that nothing is left out silently. */
     void confirmAndErase(const std::vector<quint64> & ids, const std::vector<quint64> & notListed = {});
