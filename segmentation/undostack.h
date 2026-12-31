@@ -55,6 +55,7 @@
 #include <vector>
 
 class QWidget;
+struct DeletedSkeleton;// skeleton/skeletonizer.h
 
 /* Something outside the overlay that an operation changed along with its voxels — a tree's
  * properties, an inventory row — and that undo has to put back with them, or the two drift
@@ -90,6 +91,10 @@ struct UndoEntry {
      * the objects while the node went on claiming the fragment, so the node goes too. There
      * is no skeleton undo to put it back, so a step like this cannot be redone. */
     std::optional<std::uint64_t> placedNodeId;
+    /* Merge tracing nodes deleted in this step, which undo puts back before restoring the graph.
+     * The same as a placement the other way round, and like one it cannot be redone. See
+     * DeletedSkeleton. */
+    std::shared_ptr<const DeletedSkeleton> deletedSkeleton;
     /* Restored after the voxels and the graph, newest first, so where two cover the same
      * thing the oldest — the state before the whole step — is what remains. */
     std::vector<std::shared_ptr<const UndoSide>> sides;
@@ -147,6 +152,8 @@ public:
     std::uint64_t scopeSerial() const { return scopes; }
     // marks the open scope as the placement of this merge tracing node; see UndoEntry
     void notePlacedNode(const std::uint64_t nodeId) { if (depth != 0) { pending.placedNodeId = nodeId; } }
+    // marks the open scope as the deletion of these merge tracing nodes; see UndoEntry
+    void noteDeletedSkeleton(std::shared_ptr<const DeletedSkeleton> deleted) { if (depth != 0) { pending.deletedSkeleton = std::move(deleted); } }
 
     /* One history step for an operation over many objects, each written in its own scope.
      *

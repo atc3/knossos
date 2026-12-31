@@ -39,6 +39,7 @@ A new **Segmentation Shape Interpolation** mode, natively and on the scale of wh
 - Undo and redo after a magnification change (zooming out far enough switches it) restore the blocks of the magnification you painted at. They used to write those blocks over the ones on screen at the new magnification, and redo then wrote those back into yours.
 - A 3D square brush stroke that covers a whole block undoes. The block it filled outright used to be missing from the step, so undo left it painted.
 - **Merges are undoable** — from the Segmentation tab's Merge, and in Merge Tracing mode (where undo removes the node that caused the merge).
+- **Deleting merge tracing nodes or trees is an undo step.** Deleting a node that claims a fragment takes its merge with it, and undo now puts the node back, with the same id, and the merge with it. The deletion used to happen outside the history, so a later undo restored the merges from before it with no node left to claim them: delete a node, press ⌘Z, and its fragment came back merged with nothing to say why. The same goes for a whole tree, from the Skeletons tab or ⌘+fn+delete, whose prompt now says undo brings it back. Like placing a node, the deletion can be undone but not redone.
 
 ### Object inventory
 An **Inventory** tab in the annotation window lists every object in the segmentation layer with a position, so existing annotations can be found rather than hunted for.

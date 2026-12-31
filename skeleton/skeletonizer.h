@@ -181,6 +181,35 @@ struct SkeletonState {
     bool saveMatlabCoordinates{true};
 };
 
+/* What a deletion of merge tracing nodes removed, held by its undo step (UndoEntry::deletedSkeleton).
+ *
+ * Such nodes claim fragments, and deleting the last claim on one unmerges it. That used to happen
+ * outside the undo history, so the history still held the merge: the next undo restored the graph
+ * of an older step and brought the fragment back into the object, with no node claiming it. Now
+ * the deletion is a step of its own, and undoing it puts the nodes back, with their ids, links and
+ * properties, before the graph is restored. Like a placement, it cannot be redone. */
+struct DeletedSkeleton {
+    struct Tree {
+        std::uint64_t id;
+        boost::optional<QColor> color;// only a colour set by hand; otherwise the id gives it again
+        QVariantHash properties;
+        bool render;
+    };
+    struct Node {
+        std::uint64_t id, treeId;
+        float radius;
+        Coordinate position;
+        int inMag;
+        ViewportType inVp;
+        std::uint64_t time;
+        QVariantHash properties;// the comment and the claimed fragment included
+        bool branch, active;
+    };
+    std::vector<Tree> trees;// deleted whole: made again before the nodes
+    std::vector<Node> nodes;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> segments;// source, target
+};
+
 class Skeletonizer : public QObject {
     Q_OBJECT
     QSet<QString> textProperties;
@@ -266,6 +295,9 @@ public:
     void activateKeepingSelection(treeListElement & tree, nodeListElement * node = nullptr);
     void deleteSelectedTrees();
     void deleteSelectedNodes();
+    // delTree() as a step in the undo history when the tree claims fragments; see DeletedSkeleton
+    void deleteTreeRecorded(decltype(treeListElement::treeID) treeID);
+    void restoreDeleted(const DeletedSkeleton & deleted);
 
     bool delTree(decltype(treeListElement::treeID) treeID);
     void clearSkeleton();

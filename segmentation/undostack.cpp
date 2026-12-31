@@ -395,7 +395,7 @@ void UndoStack::endScope() {
      * A merge tracing placement is kept whether or not it merged: those steps undo by
      * removing nodes, and they must come off in the order they went on, or an older node
      * would be cut out of the middle of a tree. */
-    if (pending.cubes.empty() && !pending.placedNodeId && Segmentation::singleton().mergeRevision == mergeRevisionAtScopeStart) {
+    if (pending.cubes.empty() && !pending.placedNodeId && !pending.deletedSkeleton && Segmentation::singleton().mergeRevision == mergeRevisionAtScopeStart) {
         return;
     }
     accountForEntry(pending);
@@ -595,6 +595,10 @@ void UndoStack::applyEntry(UndoEntry & entry, std::deque<UndoEntry> & opposite, 
                 Skeletonizer::singleton().delNode(0, node);
             }
         }
+        // and deleted ones come back, counting their fragments again; the graph below then merges them exactly as before
+        if (entry.deletedSkeleton) {
+            Skeletonizer::singleton().restoreDeleted(*entry.deletedSkeleton);
+        }
         // the object graph rides along, otherwise objects whose voxels just vanished stay
         // in the segmentation table
         restoreGraph(entry);
@@ -612,10 +616,11 @@ void UndoStack::applyEntry(UndoEntry & entry, std::deque<UndoEntry> & opposite, 
     state->viewer->reslice_notify();
     Annotation::singleton().setUnsavedChanges(true);
 
-    if (entry.placedNodeId) {
+    if (entry.placedNodeId || entry.deletedSkeleton) {
         /* Nothing to redo with: the node is gone and there is no skeleton undo to bring it
          * back. Clearing the redo tail too, since replaying an older step past a placement
-         * that cannot be replayed would put the history out of order. */
+         * that cannot be replayed would put the history out of order. A deletion undone is
+         * a placement the other way round, and is not redone either. */
         opposite.clear();
         return;
     }
