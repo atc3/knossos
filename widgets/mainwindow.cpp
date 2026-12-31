@@ -85,6 +85,8 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPlainTextEdit>
+#include <QTextEdit>
+#include <QAbstractItemView>
 #include <QPropertyAnimation>
 #include <QRegularExpression>
 #include <QSettings>
@@ -120,12 +122,54 @@ QAction & addApplicationShortcut(Menu & menu, const QIcon & icon, const QString 
     return action;
 }
 
+namespace {
+/* Return in a text field, spin box or table goes to that widget, not to an application shortcut.
+ *
+ * Accept Interpolated Shape is an application shortcut on Return, and Qt offers a key to a
+ * matching shortcut before the focused widget sees it. A QLineEdit claims only printable and
+ * editing keys in its ShortcutOverride, not Return. So in Shape Interpolation, Return did nothing
+ * in the coordinate boxes, the paint-id field, the inventory's id boxes or a table's cell editor:
+ * the action's own check for a field returned, but only after the key was used up. Claiming the
+ * override hands the key to the widget instead. A viewport has the focus while painting, and
+ * there Return still accepts. */
+bool takesReturn(const QWidget * widget) {
+    for (auto * w = widget; w != nullptr; w = w->parentWidget()) {
+        if (qobject_cast<const QLineEdit *>(w) != nullptr || qobject_cast<const QAbstractSpinBox *>(w) != nullptr
+                || qobject_cast<const QPlainTextEdit *>(w) != nullptr || qobject_cast<const QTextEdit *>(w) != nullptr
+                || qobject_cast<const QAbstractItemView *>(w) != nullptr) {// a table, or an editor open in one
+            return true;
+        }
+        if (w->isWindow()) {
+            break;
+        }
+    }
+    return false;
+}
+
+class ReturnToFields : public QObject {
+public:
+    using QObject::QObject;
+    bool eventFilter(QObject * watched, QEvent * event) override {
+        if (event->type() == QEvent::ShortcutOverride && watched == QApplication::focusWidget()) {
+            const auto & key = static_cast<const QKeyEvent &>(*event);
+            if ((key.key() == Qt::Key_Return || key.key() == Qt::Key_Enter) && (key.modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier
+                    && takesReturn(QApplication::focusWidget())) {
+                event->accept();
+                return true;
+            }
+        }
+        return false;
+    }
+};
+}
+
 MainWindow::MainWindow(QWidget * parent) : QMainWindow{parent}, evilHack{[this](){ state->mainWindow = this; return true; }()}, widgetContainer{this} {// make state->mainWindow available to widgets
     updateTitlebar();
     this->setWindowIcon(QIcon(":/resources/icons/logo.ico"));
 
     skeletonFileHistory.reserve(FILE_DIALOG_HISTORY_MAX_ENTRIES);
     claimSession();
+    qApp->installEventFilter(new ReturnToFields(this));
 
     QObject::connect(state->viewer, &Viewer::coordinateChangedSignal, this, &MainWindow::updateCoordinateBar);
     static auto updatePositionLabel = [this]{
@@ -1166,8 +1210,7 @@ void MainWindow::createMenus() {
         if (ShapeInterpolation::singleton().sliceCount() < 2) {
             return;// nothing to accept; stay quiet rather than nagging on a stray Return
         }
-        // Return is an application shortcut, so it would otherwise steal the key from the
-        // coordinate spin boxes and any other line edit while a chain is running
+        // never with a field in focus: ReturnToFields gives those the key before this runs
         if (qobject_cast<QAbstractSpinBox *>(QApplication::focusWidget()) != nullptr
                 || qobject_cast<QLineEdit *>(QApplication::focusWidget()) != nullptr) {
             return;

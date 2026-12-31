@@ -21,6 +21,7 @@ A new **Segmentation Shape Interpolation** mode, natively and on the scale of wh
 - **← / →** jump between key slices, **Delete** removes one, **Ctrl+Shift+C / V** copies a slice's outline onto another, **Esc** ends the chain, **S** toggles with paint mode.
 - Slice alignment, so a structure drifting sideways does not pinch: by best overlap (the translation that lines the two outlines up most, which follows an irregular shape where a branch would pull its centroid off), on centroids, or none — Action ▸ Align Slices.
 - Writes only the blocks the shape reaches, and works above magnification 1.
+- **Return** accepts the interpolated shape while a viewport has the focus. In a text field, a spin box or a table it now goes to that widget: before, the accept shortcut used up the key, so Return did nothing in the coordinate boxes, the paint-id field, the inventory's id boxes or a cell being edited.
 
 ### Painting and filling
 - **Flood fills** that respect what is loaded: **G** / **Shift+G** fill in 2D / 3D under the mouse pointer. A fill stops at the edge of the loaded blocks instead of silently writing into unloaded ones; 2D fills can optionally load more blocks and continue. A fill still running after 2 s (usually one started in the background by mistake) pauses and asks whether to keep filling, keep what it has filled, or undo it.
