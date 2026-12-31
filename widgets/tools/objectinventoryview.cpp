@@ -800,6 +800,12 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
     minVoxelsSpin.setRange(0, 1000000000);
     minVoxelsSpin.setSingleStep(50);
     minVoxelsSpin.setToolTip(tr("Hide anything smaller than this, so the walk is not mostly specks."));
+    /* Each change rebuilds the list, and under the Route order re-plans the route: about 0.15 s
+     * on 279k rows. So a typed size applies on Return or on leaving the box, not per keystroke
+     * (typing 5000 was four rebuilds), and arrow or wheel steps apply once they pause. */
+    minVoxelsSpin.setKeyboardTracking(false);
+    minVoxelsTimer.setSingleShot(true);
+    minVoxelsTimer.setInterval(250);
     hideKnownCheck.setToolTip(tr("Hide objects the annotation already has, so the list drains as you work."));
     hideVisitedCheck.setToolTip(tr("Hide objects you have already stepped to."));
     hideErasedCheck.setToolTip(tr("Hide objects whose State says erased: none of it is left, however it was removed.\n"
@@ -993,7 +999,20 @@ ObjectInventoryView::ObjectInventoryView(QWidget * parent) : QWidget(parent) {
         refreshStatus();
     });
 
-    QObject::connect(&minVoxelsSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this]() { applyFilterFromControls(); });
+    QObject::connect(&minVoxelsSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this]() {
+        if (minVoxelsSpin.hasFocus()) {
+            minVoxelsTimer.start();// a step: wait for the next one
+        } else {
+            applyFilterFromControls();// set from code or the settings: at once
+        }
+    });
+    QObject::connect(&minVoxelsTimer, &QTimer::timeout, this, [this]() { applyFilterFromControls(); });
+    QObject::connect(&minVoxelsSpin, &QSpinBox::editingFinished, this, [this]() {
+        if (minVoxelsTimer.isActive()) {// Return or leaving the box: no need to wait
+            minVoxelsTimer.stop();
+            applyFilterFromControls();
+        }
+    });
     QObject::connect(&hideKnownCheck, &QCheckBox::toggled, this, [this]() { applyFilterFromControls(); });
     QObject::connect(&hideVisitedCheck, &QCheckBox::toggled, this, [this]() { applyFilterFromControls(); });
     QObject::connect(&hideErasedCheck, &QCheckBox::toggled, this, [this]() { applyFilterFromControls(); });

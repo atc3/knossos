@@ -172,6 +172,7 @@ class ObjectInventoryView : public QWidget {
     QLabel tagLabel{tr("tag")};
     QComboBox tagCombo;// no tag filter, any tag, or one tag; see refreshTagCombo()
     QTimer tagRefreshTimer;// coalesces a batch of tag changes into one refresh
+    QTimer minVoxelsTimer;// coalesces arrow and wheel steps of the minimum size into one rebuild
     QPushButton rerouteButton{tr("Re-route")};
     QPair<QString, QString> appliedIdRange;// what the id filter was last applied with
 
