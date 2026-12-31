@@ -106,7 +106,7 @@ void SaveTab::loadSettings(const QSettings & settings) {
     autoincrementFileNameButton.setChecked(settings.value(AUTOINC_FILENAME, true).toBool());
     emit autoincrementFileNameButton.toggled(autoincrementFileNameButton.isChecked());
     saveTimeButton.setChecked(settings.value(SAVE_ANNOTATION_TIME, true).toBool());
-    saveTimeButton.setChecked(settings.value(SAVE_DATASET_PATH, true).toBool());
+    saveDatasetPathButton.setChecked(settings.value(SAVE_DATASET_PATH, true).toBool());
 
     // autosaveGroup.toggled will handle the autosave timer and its time (therefore load the time first)
     autosaveIntervalSpinBox.setValue(settings.value(SAVING_INTERVAL, 5).toInt());
