@@ -522,7 +522,32 @@ SegmentationView::SegmentationView(QWidget * const parent) : QWidget(parent), ca
         QObject::connect(contextMenu.addAction("Unlock"), &QAction::triggered, [](){ Segmentation::singleton().setSelectedObjectsMutability(false); });
         addDisabledSeparator(contextMenu);
         QObject::connect(contextMenu.addAction("Restore default color"), &QAction::triggered, &Segmentation::singleton(), &Segmentation::restoreDefaultColorForSelectedObjects);
-        deleteAction(contextMenu, table, "Delete", &Segmentation::singleton(), &Segmentation::deleteSelectedObjects);
+        deleteAction(contextMenu, table, "Delete", [](){// also the Delete key
+            /* Deleting objects takes their merges, comments and categories with it (the voxels
+             * stay), so it asks first, as Erase does in the inventory: one object defaults to
+             * Delete, several to Cancel. And it is one step in History, like a merge. */
+            auto & seg = Segmentation::singleton();
+            const auto count = static_cast<int>(seg.selectedObjectsCount());
+            if (count == 0) {
+                return;
+            }
+            QMessageBox prompt{QApplication::activeWindow()};
+            prompt.setIcon(QMessageBox::Question);
+            prompt.setText(count == 1 ? QObject::tr("Delete object %1?").arg(seg.objects[seg.selectedObjectIndices.front()].id)
+                                      : QObject::tr("Delete %1 objects?").arg(count));
+            prompt.setInformativeText(QObject::tr("Their merges, comments and categories go with them; the painted voxels stay. "
+                                                  "Undo (%1) brings them back.").arg(QKeySequence(QKeySequence::Undo).toString(QKeySequence::NativeText)));
+            auto * confirm = prompt.addButton(QObject::tr("Delete"), QMessageBox::AcceptRole);
+            auto * cancel = prompt.addButton(QMessageBox::Cancel);
+            prompt.setDefaultButton(count == 1 ? confirm : cancel);
+            prompt.exec();
+            if (prompt.clickedButton() != confirm) {
+                return;
+            }
+            const UndoScope undoScope(count == 1 ? QObject::tr("Delete object") : QObject::tr("Delete %1 objects").arg(count));
+            seg.deleteSelectedObjects();
+            ++seg.mergeRevision;// a change to the graph alone, as a merge is: so the step is kept
+        });
         contextMenu.setDefaultAction(contextMenu.actions().front());
     };
     createContextMenu(objectsContextMenu, objectsTable);

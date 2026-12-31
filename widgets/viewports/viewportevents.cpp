@@ -933,8 +933,24 @@ void ViewportBase::handleKeyPress(const QKeyEvent *event) {
         });
     } else if(event->key() == Qt::Key_Delete) {
         if (ctrl) {
-            if (state->skeletonState->activeTree != nullptr) {
-                Skeletonizer::singleton().delTree(state->skeletonState->activeTree->treeID);
+            /* Cmd+fn+delete on a Mac, one key from Cmd+delete (erase the inventory's object), and
+             * in every mode. A tree has no undo, so it asks, as Delete trees in the Skeletons tab
+             * does, naming the tree. */
+            if (const auto * tree = state->skeletonState->activeTree; tree != nullptr && !event->isAutoRepeat()) {
+                const auto treeID = tree->treeID;
+                QMessageBox prompt{QApplication::activeWindow()};
+                prompt.setIcon(QMessageBox::Question);
+                prompt.setText(tree->getComment().isEmpty() ? tr("Delete tree %1?").arg(treeID)
+                                                            : tr("Delete tree %1, “%2”?").arg(treeID).arg(tree->getComment()));
+                prompt.setInformativeText((tree->nodes.size() == 1 ? tr("It has 1 node.") : tr("It has %1 nodes.").arg(tree->nodes.size()))
+                                          + ' ' + tr("Deleting a tree can't be undone."));
+                auto * confirm = prompt.addButton(tr("Delete"), QMessageBox::AcceptRole);
+                prompt.addButton(QMessageBox::Cancel);
+                prompt.setDefaultButton(confirm);
+                prompt.exec();
+                if (prompt.clickedButton() == confirm && Skeletonizer::singleton().findTreeByTreeID(treeID) != nullptr) {
+                    Skeletonizer::singleton().delTree(treeID);
+                }
             }
         } else if (Annotation::singleton().annotationMode.testFlag(AnnotationMode::NodeEditing) && !state->skeletonState->selectedNodes.empty()) {
             bool deleteNodes = true;

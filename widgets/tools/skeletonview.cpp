@@ -62,8 +62,9 @@ void question(Func func, const QString & acceptButtonText, const QString & text,
     prompt.setIcon(QMessageBox::Question);
     prompt.setText(text);
     prompt.setInformativeText(extraText);
-    const auto & confirmButton = *prompt.addButton(acceptButtonText, QMessageBox::AcceptRole);
+    auto & confirmButton = *prompt.addButton(acceptButtonText, QMessageBox::AcceptRole);
     prompt.addButton(QMessageBox::Cancel);
+    prompt.setDefaultButton(&confirmButton);// Return confirms, as for Erase in the inventory; Escape cancels
     prompt.exec();
     if (prompt.clickedButton() == &confirmButton) {
         func();
@@ -827,7 +828,7 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
 
     treeView.setContextMenuPolicy(Qt::CustomContextMenu);//enables signal for custom context menu
     QObject::connect(&treeView, &QTreeView::customContextMenuRequested, [this](const QPoint & pos){
-        int i = 0, copyActionIndex, deleteActionIndex;
+        int i = 0, copyActionIndex;
 
         bool containsMesh{false};
         for(const auto & selectedTree : state->skeletonState->selectedTrees) {
@@ -837,7 +838,6 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
             }
         }
         const auto & selectedTrees = state->skeletonState->selectedTrees;
-        const auto nodeEditing = Annotation::singleton().annotationMode.testFlag(AnnotationMode::NodeEditing);
         const auto tracingAdvanced = Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_TracingAdvanced);
         mergeAction->setVisible(tracingAdvanced);
         moveNodesAction->setVisible(tracingAdvanced);
@@ -872,12 +872,13 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
         treeContextMenu.actions().at(i++)->setEnabled(selectedTrees.size() == 1);//export to px swc
         treeContextMenu.actions().at(i++)->setEnabled(selectedTrees.size() == 1);//swc separator
         treeContextMenu.actions().at(i++)->setVisible(selectedTrees.size() > 0 && containsMesh);//remove mesh
-        treeContextMenu.actions().at(deleteActionIndex = i++)->setEnabled(nodeEditing && selectedTrees.size() > 0);//delete
+        // by the action, not its place: what is at index i here is the separator before Watershed
+        deleteTreesAction->setEnabled(selectedTrees.size() > 0);// in any mode: see its action
         //display the context menu at pos in screen coordinates instead of widget coordinates of the content of the currently focused table
         treeContextMenu.exec(treeView.viewport()->mapToGlobal(pos));
         // make shortcuted actions always available for when ctx menu isn’t shown
         treeContextMenu.actions().at(copyActionIndex)->setEnabled(true);
-        treeContextMenu.actions().at(deleteActionIndex)->setEnabled(true);
+        deleteTreesAction->setEnabled(true);
     });
     nodeView.setContextMenuPolicy(Qt::CustomContextMenu);//enables signal for custom context menu
     QObject::connect(&nodeView, &QTreeView::customContextMenuRequested, [this](const QPoint & pos){
@@ -991,11 +992,16 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
     addDisabledSeparator(treeContextMenu);
     QObject::connect(treeContextMenu.addAction(tr("&Watershed: split the objects of these trees")), &QAction::triggered, [this](){ runWatershed(false); });
     QObject::connect(treeContextMenu.addAction(tr("Watershed &all skeletons")), &QAction::triggered, [this](){ runWatershed(true); });
-    deleteAction(treeContextMenu, treeView, tr("&Delete trees"), [](){// this is also a shortcut and needs checks here
-        if (Annotation::singleton().annotationMode.testFlag(AnnotationMode::NodeEditing) && !state->skeletonState->selectedTrees.empty()) {
+    /* In every work mode, as Erase is in the inventory: deleting a tree from this table is
+     * deliberate, and it is asked about first. It needed a mode with node editing, so in the
+     * painting modes Delete did nothing and the menu entry was greyed out. Deleting a tree does
+     * the same in any mode: what it undoes of a merge trace follows its nodes, not the mode. */
+    deleteTreesAction = &deleteAction(treeContextMenu, treeView, tr("&Delete trees"), [](){// this is also a shortcut and needs checks here
+        if (!state->skeletonState->selectedTrees.empty()) {
             question([](){ Skeletonizer::singleton().deleteSelectedTrees(); }, tr("Delete"), tr("Delete selected trees?"));
         }
     });
+    alsoOnBackspace(*deleteTreesAction);
 
     QObject::connect(nodeContextMenu.addAction("&Jump to node"), &QAction::triggered, [](){
         Skeletonizer::singleton().jumpToNode(*state->skeletonState->selectedNodes.front());
@@ -1152,7 +1158,7 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
             Skeletonizer::singleton().propagateComments(node, {node.getComment()}, false);
         });
     });
-    deleteAction(nodeContextMenu, nodeView, tr("&Delete nodes"), [](){// this is also a shortcut and needs checks here
+    auto & deleteNodesAction = deleteAction(nodeContextMenu, nodeView, tr("&Delete nodes"), [](){// this is also a shortcut and needs checks here
         if (Annotation::singleton().annotationMode.testFlag(AnnotationMode::NodeEditing) && !state->skeletonState->selectedNodes.empty()) {
             if (state->skeletonState->selectedNodes.size() == 1) {//don’t ask for one node
                 Skeletonizer::singleton().deleteSelectedNodes();
@@ -1161,6 +1167,7 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
             }
         }
     });
+    alsoOnBackspace(deleteNodesAction);
 
     treeContextMenu.setDefaultAction(treeContextMenu.actions().front());
     QObject::connect(&treeView, &QAbstractItemView::doubleClicked, [this](const QModelIndex & index){

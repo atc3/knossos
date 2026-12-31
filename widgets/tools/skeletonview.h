@@ -196,6 +196,7 @@ class SkeletonView : public QWidget {
     // advanced tree actions
     QAction *moveNodesAction;
     QAction *mergeAction;
+    QAction *deleteTreesAction{nullptr};
     // advanced node actions
     QAction *swapSynapseDirectionAction;
     QAction *extractComponentAction;
