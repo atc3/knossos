@@ -28,6 +28,7 @@ A new **Segmentation Shape Interpolation** mode, natively and on the scale of wh
 - **Paint the background (0):** select background as the paint id, so the brush and fills erase.
 - **Overwrite control** (toolbar): paint over anything, only unlabelled voxels, or only unlabelled voxels not touching another label, which keeps a one-voxel gap around each object.
 - A **paint-id field** in the toolbar; brush strokes are continuous between mouse samples; the brush size is remembered across launches.
+- **[ / ]** make the brush smaller / larger, and **=** raises the overlay opacity as **-** lowers it. Before, a US keyboard (a Mac's included) had no key that enlarged the brush: Shift+= reaches KNOSSOS as + and raised the opacity instead, so Increase Brush Size (Shift++) could not be pressed. Shift+- and Shift++ still work where they did.
 - **Lock painting to a magnification** (Action menu).
 
 ### Undo

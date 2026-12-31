@@ -26,6 +26,7 @@
 		<tr><td><span class="sh">G</span></td><td>2D fill where the mouse is pointing (falls back to the crosshair if the pointer is outside the xy/xz/zy viewports)</td></tr>
 		<tr><td><span class="sh">Shift + G</span></td><td>3D fill where the mouse is pointing</td></tr>
 		<tr><td><span class="sh">Shift +  <img src=":/resources/cheatsheet/middleclick.png" alt="Middle click"/> scroll</span></td><td>Change brush size</td></tr>
+		<tr><td><span class="sh">[</span> / <span class="sh">]</span></td><td>Smaller / larger brush. <span class="sh">Shift + -</span> also shrinks it, and <span class="sh">Shift + +</span> enlarges it on keyboards with a separate + key</td></tr>
 		<tr><td><span class="sh"><img src=":/resources/cheatsheet/rightclick.png" alt="Right click"/></span></td><td>Draw</td></tr>
 		<tr><td><span class="sh">Shift + <img src=":/resources/cheatsheet/leftclick.png" alt="Left click"/></span></td><td>Draw (alternative to right click; always paints, never erases)</td></tr>
 		<tr><td><span class="sh">Shift + <img src=":/resources/cheatsheet/rightclick.png" alt="Right click"/></span></td><td>Erase</td></tr>
@@ -37,7 +38,7 @@
 		<tr><td><span class="sh">Ctrl + Z</span></td><td>Undo the last segmentation edit</td></tr>
 		<tr><td><span class="sh">Ctrl + Shift + Z</span></td><td>Redo</td></tr>
 		<tr><td><span class="sh">-</span></td><td>Overlay: decrease opacity</td></tr>
-		<tr><td><span class="sh">+</span></td><td>Overlay: increase opacity</td></tr>
+		<tr><td><span class="sh">+</span> / <span class="sh">=</span></td><td>Overlay: increase opacity</td></tr>
 		<tr><td><span class="sh">Hold space</span></td><td>Reveal raw data temporarily</td></tr>
 		<tr><td><span class="sh"><img src=":/resources/cheatsheet/leftclick.png" alt="Left click"/></span></td><td>Select object</td></tr>
 		<tr><td><span class="sh">Ctrl + +</span></td><td>Zoom in</td></tr>
