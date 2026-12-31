@@ -52,9 +52,24 @@ static void copyAction(QMenu & menu, QTreeView & view) {
 }
 
 template<typename... Args>
-void deleteAction(QMenu & menu, QTreeView & view, QString text, Args &&... args) {
+QAction & deleteAction(QMenu & menu, QTreeView & view, QString text, Args &&... args) {
     auto & deleteAction = *menu.addAction(QIcon(":/resources/icons/menubar/trash.png"), text);
     QObject::connect(widgetShortcut(view, deleteAction, Qt::Key_Delete), &QAction::triggered, args...);
+    return deleteAction;
+}
+
+/* Backspace as well as Delete, still only while the table itself has the focus, so not from an
+ * open cell editor. Backspace is the key a Mac keyboard labels delete (Delete there is
+ * fn+delete). Only for a deletion that asks first or can be undone: Backspace is the key
+ * pressed most, and the Segmentation tab's object table deletes with neither, so it keeps
+ * Delete alone. */
+static void alsoOnBackspace(QAction & action) {
+#ifdef Q_OS_MACOS
+    action.setShortcuts({QKeySequence{Qt::Key_Backspace}, QKeySequence{Qt::Key_Delete}});// the menu shows the first
+#else
+    action.setShortcuts({QKeySequence{Qt::Key_Delete}, QKeySequence{Qt::Key_Backspace}});
+#endif
+    action.setAutoRepeat(false);// held down: once
 }
 
 static void addDisabledSeparator(QMenu & contextMenu) {

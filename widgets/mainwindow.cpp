@@ -85,6 +85,8 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPlainTextEdit>
+#include <QTextEdit>
+#include <QAbstractItemView>
 #include <QPropertyAnimation>
 #include <QRegularExpression>
 #include <QSettings>
@@ -120,12 +122,54 @@ QAction & addApplicationShortcut(Menu & menu, const QIcon & icon, const QString 
     return action;
 }
 
+namespace {
+/* Return in a text field, spin box or table goes to that widget, not to an application shortcut.
+ *
+ * Accept Interpolated Shape is an application shortcut on Return, and Qt offers a key to a
+ * matching shortcut before the focused widget sees it. A QLineEdit claims only printable and
+ * editing keys in its ShortcutOverride, not Return. So in Shape Interpolation, Return did nothing
+ * in the coordinate boxes, the paint-id field, the inventory's id boxes or a table's cell editor:
+ * the action's own check for a field returned, but only after the key was used up. Claiming the
+ * override hands the key to the widget instead. A viewport has the focus while painting, and
+ * there Return still accepts. */
+bool takesReturn(const QWidget * widget) {
+    for (auto * w = widget; w != nullptr; w = w->parentWidget()) {
+        if (qobject_cast<const QLineEdit *>(w) != nullptr || qobject_cast<const QAbstractSpinBox *>(w) != nullptr
+                || qobject_cast<const QPlainTextEdit *>(w) != nullptr || qobject_cast<const QTextEdit *>(w) != nullptr
+                || qobject_cast<const QAbstractItemView *>(w) != nullptr) {// a table, or an editor open in one
+            return true;
+        }
+        if (w->isWindow()) {
+            break;
+        }
+    }
+    return false;
+}
+
+class ReturnToFields : public QObject {
+public:
+    using QObject::QObject;
+    bool eventFilter(QObject * watched, QEvent * event) override {
+        if (event->type() == QEvent::ShortcutOverride && watched == QApplication::focusWidget()) {
+            const auto & key = static_cast<const QKeyEvent &>(*event);
+            if ((key.key() == Qt::Key_Return || key.key() == Qt::Key_Enter) && (key.modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier
+                    && takesReturn(QApplication::focusWidget())) {
+                event->accept();
+                return true;
+            }
+        }
+        return false;
+    }
+};
+}
+
 MainWindow::MainWindow(QWidget * parent) : QMainWindow{parent}, evilHack{[this](){ state->mainWindow = this; return true; }()}, widgetContainer{this} {// make state->mainWindow available to widgets
     updateTitlebar();
     this->setWindowIcon(QIcon(":/resources/icons/logo.ico"));
 
     skeletonFileHistory.reserve(FILE_DIALOG_HISTORY_MAX_ENTRIES);
     claimSession();
+    qApp->installEventFilter(new ReturnToFields(this));
 
     QObject::connect(state->viewer, &Viewer::coordinateChangedSignal, this, &MainWindow::updateCoordinateBar);
     static auto updatePositionLabel = [this]{
@@ -1166,8 +1210,7 @@ void MainWindow::createMenus() {
         if (ShapeInterpolation::singleton().sliceCount() < 2) {
             return;// nothing to accept; stay quiet rather than nagging on a stray Return
         }
-        // Return is an application shortcut, so it would otherwise steal the key from the
-        // coordinate spin boxes and any other line edit while a chain is running
+        // never with a field in focus: ReturnToFields gives those the key before this runs
         if (qobject_cast<QAbstractSpinBox *>(QApplication::focusWidget()) != nullptr
                 || qobject_cast<QLineEdit *>(QApplication::focusWidget()) != nullptr) {
             return;
@@ -1284,7 +1327,7 @@ void MainWindow::createMenus() {
     });
 
     actionMenu.addSeparator();
-    clearMergelistAction = actionMenu.addAction(QIcon(":/resources/icons/menubar/trash.png"), "Clear Merge List", &Segmentation::singleton(), &Segmentation::clear);
+    clearMergelistAction = actionMenu.addAction(QIcon(":/resources/icons/menubar/trash.png"), tr("Discard All Segmentation Edits…"), this, &MainWindow::discardSegmentationEdits);
     //proof reading mode
     modeSwitchSeparator = actionMenu.addSeparator();
     /* No shortcuts on these two: 1 and 2 now switch to whatever the mode list's first and
@@ -2469,6 +2512,13 @@ void MainWindow::toggleSynapseState() {
 }
 
 void MainWindow::clearSkeletonSlot() {
+    if (Annotation::singleton().unsavedChanges && !state->skeletonState->trees.empty()) {
+        // unsaved work goes with the trees: offer to save it first, as quitting does
+        if (saveChangesFirst(tr("Clearing the skeleton removes every tree and node, and can't be undone."))) {
+            Skeletonizer::singleton().clearSkeleton();
+        }
+        return;
+    }
     if (Annotation::singleton().unsavedChanges || !state->skeletonState->trees.empty()) {
         QMessageBox question{QApplication::activeWindow()};
         question.setIcon(QMessageBox::Question);
@@ -2481,6 +2531,38 @@ void MainWindow::clearSkeletonSlot() {
             Skeletonizer::singleton().clearSkeleton();
         }
     }
+}
+
+/* Action ▸ Discard All Segmentation Edits. It was called Clear Merge List and did this in one
+ * click without a word: every painted voxel goes (the loader drops its edited cubes), every
+ * merge, and the undo history, which can't step back over it. So unsaved work is offered a
+ * save first; with nothing unsaved it still asks. Afterwards it forgets what was split and the
+ * inventory's piece rows, as a merge load that drops the segmentation does. */
+void MainWindow::discardSegmentationEdits() {
+    waitForSave();
+    const auto consequence = tr("Discarding removes every painted voxel and merge, and the undo history.");
+    if (Annotation::singleton().unsavedChanges) {
+        if (!saveChangesFirst(consequence)) {
+            return;
+        }
+    } else {
+        const auto & filename = Annotation::singleton().annotationFilename;
+        QMessageBox prompt{QApplication::activeWindow()};
+        prompt.setIcon(QMessageBox::Warning);
+        prompt.setText(tr("Discard all segmentation edits?"));
+        prompt.setInformativeText(consequence + ' ' + (filename.isEmpty() ? tr("This can't be undone.")
+                                                                           : tr("The saved file, “%1”, keeps them.").arg(QFileInfo{filename}.fileName())));
+        const auto * discard = prompt.addButton(tr("Discard"), QMessageBox::DestructiveRole);
+        prompt.setDefaultButton(prompt.addButton(QMessageBox::Cancel));
+        prompt.exec();
+        if (prompt.clickedButton() != discard) {
+            return;
+        }
+    }
+    Segmentation::singleton().clear();
+    skelwsForgetSplits();
+    objinv::Inventory::singleton().segmentationDropped();
+    Annotation::singleton().setUnsavedChanges(true);// it no longer matches its file
 }
 
 void MainWindow::loadCustomPreferences(const QString & fileName, const bool fromAnnotation) {
