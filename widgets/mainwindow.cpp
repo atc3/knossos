@@ -940,6 +940,13 @@ void MainWindow::createMenus() {
         []() { Segmentation::singleton().brush.setRadius(Segmentation::singleton().brush.getRadius() + 0.5 * Dataset::current().scales[0].x); }, Qt::SHIFT | Qt::Key_Plus);
     shrinkBrushAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Decrease Brush Size (Shift + Scroll)"), &Segmentation::singleton(),
         []() { Segmentation::singleton().brush.setRadius(Segmentation::singleton().brush.getRadius() - 0.5 * Dataset::current().scales[0].x); }, Qt::SHIFT | Qt::Key_Minus);
+    /* On a US layout Shift+= arrives as Shift+= or +, never Shift++, so the brush could not be
+     * enlarged from the keyboard there (Shift+= raised the opacity instead). ] and [ work on any
+     * layout that has them unshifted; = raises the opacity as - lowers it. Shift+= stays the
+     * opacity's: giving it to the brush too would match two actions, and Qt then runs neither. */
+    enlargeBrushAction->setShortcuts({QKeySequence{Qt::Key_BracketRight}, QKeySequence{Qt::SHIFT | Qt::Key_Plus}});
+    shrinkBrushAction->setShortcuts({QKeySequence{Qt::Key_BracketLeft}, QKeySequence{Qt::SHIFT | Qt::Key_Minus}});
+    increaseOpacityAction->setShortcuts({QKeySequence{Qt::Key_Plus}, QKeySequence{Qt::Key_Equal}});
 
     actionMenu.addSeparator();
     undoAction = &addApplicationShortcut(actionMenu, QIcon(), tr("Undo segmentation edit"), this, [this]() {
