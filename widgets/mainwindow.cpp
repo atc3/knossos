@@ -2199,6 +2199,11 @@ bool MainWindow::reopenMergeRecovery(const QString & path, const QString & filen
 }
 
 void MainWindow::finishSave(const QString & filename) {
+    if (Annotation::singleton().autoFilenameIncrementBool && Annotation::singleton().keepNumberedCopies > 0) {
+        if (const auto removed = pruneNumberedCopies(filename, Annotation::singleton().keepNumberedCopies); !removed.isEmpty()) {
+            qDebug() << "removed older numbered copies:" << removed;
+        }
+    }
     Annotation::singleton().annotationFilename = filename;
     updateRecentFile(filename);
     updateTitlebar();

@@ -80,6 +80,8 @@ public:
     QTimer autoSaveTimer;
     bool authenticatedByConf{false};
     bool autoFilenameIncrementBool = true;
+    // with auto increment: how many numbered copies of a file a save leaves (0: all); see pruneNumberedCopies
+    int keepNumberedCopies = 20;
     bool savePlyAsBinary{true};
     bool unsavedChanges = false;
     // every change counts, also those while already unsaved: a save written in the background

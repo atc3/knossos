@@ -80,6 +80,7 @@ const QString VISIBLE = "visible";
 
 // Autosave
 const QString AUTOINC_FILENAME = "autoinc_filename";
+const QString KEEP_NUMBERED_COPIES = "keep_numbered_copies";
 const QString AUTO_SAVING = "auto_saving";
 const QString PLY_SAVE_AS_BIN = "ply_save_as_bin";
 const QString SAVE_ANNOTATION_TIME = "save_annotation_time";

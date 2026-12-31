@@ -486,6 +486,40 @@ void nmlExport(const QString & filename) {
     if case2 an initial revision will be inserted.
     This method is actually only needed for the save or save as slots, if incrementFileName is selected
 */
+/* With auto increment every save, and so every autosave, writes another full copy: on a
+ * 279k-row project that is 16 to 34 MB every five minutes, and nothing ever removed them. This
+ * keeps the newest `keep` numbered copies of the file just written, the file itself among them,
+ * and removes older ones. Only siblings in the same folder named <stem>.<number>.k.zip, with the
+ * same stem and a lower number, count: an unnumbered file (a downloaded starter), another
+ * annotation, and copies numbered higher (after reopening an older one) are never touched.
+ * Returns the names removed. */
+QStringList pruneNumberedCopies(const QString & savedFile, const int keep) {
+    static const QRegularExpression numbered{R"(^(.+)\.([0-9]+)\.k\.zip$)"};
+    QStringList removed;
+    const QFileInfo saved{savedFile};
+    const auto match = numbered.match(saved.fileName());
+    if (keep <= 0 || !match.hasMatch()) {
+        return removed;
+    }
+    const auto stem = match.captured(1);
+    const auto number = match.captured(2).toULongLong();
+    std::vector<std::pair<qulonglong, QString>> older;
+    const auto dir = saved.dir();
+    for (const auto & name : dir.entryList({"*.k.zip"}, QDir::Files)) {
+        const auto sibling = numbered.match(name);
+        if (sibling.hasMatch() && sibling.captured(1) == stem && sibling.captured(2).toULongLong() < number) {
+            older.emplace_back(sibling.captured(2).toULongLong(), name);
+        }
+    }
+    std::sort(std::begin(older), std::end(older), [](const auto & lhs, const auto & rhs){ return lhs.first > rhs.first; });
+    for (std::size_t i = static_cast<std::size_t>(keep) - 1; i < older.size(); ++i) {// keep - 1 older ones stay
+        if (QFile::remove(dir.filePath(older[i].second))) {
+            removed << older[i].second;
+        }
+    }
+    return removed;
+}
+
 QString updatedFileName(QString fileName) {
     QRegularExpression versionRegEx{R"regex((\.)(?P<version>[0-9]+)(\.k.zip))regex"};
     const auto match = versionRegEx.match(fileName);
