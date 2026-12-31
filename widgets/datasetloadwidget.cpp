@@ -327,9 +327,10 @@ DatasetLoadWidget::DatasetLoadWidget(QWidget *parent) : DialogVisibilityNotify(D
         QUrl dataset;
         bad = bad || (dataset = tableWidget.selectionModel()->selectedIndexes().front().data().toString()).isEmpty();
         decltype(Network::singleton().refresh(std::declval<QUrl>())) download;
+        const bool fetched = !bad;
         bad = bad || !(download = Network::singleton().refresh(dataset)).first;
         if (bad) {
-            infoLabel.setText("");
+            infoLabel.setText(fetched ? unreadableConfigText() : QString{});
         } else {
             updateDatasetInfo(dataset, download.second);
         }
@@ -379,9 +380,14 @@ void DatasetLoadWidget::datasetCellChanged(const QModelIndex & topLeft, const QM
         if (download.first) {
             updateDatasetInfo(dataset, download.second);
         } else {
-            infoLabel.setText("");
+            infoLabel.setText(unreadableConfigText());
         }
     }
+}
+
+// shown in the info panel instead of leaving it blank, which looked like a dataset with no description
+QString DatasetLoadWidget::unreadableConfigText() const {
+    return tr("<b>This dataset’s config could not be read.</b> %1").arg(Network::lastError().toHtmlEscaped());
 }
 
 void DatasetLoadWidget::updateDatasetInfo(const QUrl & url, const QString & info) try {
@@ -479,6 +485,7 @@ void DatasetLoadWidget::processButtonClicked() {
  */
 bool DatasetLoadWidget::loadDataset(const boost::optional<bool> loadOverlay, QUrl path, const bool silent) {
     WidgetDisabler d{*this};// don’t allow widget interaction while Network has an event loop running
+    lastLoadError.clear();
     if (path.isEmpty() && datasetUrl.isEmpty()) {//no dataset available to load
         open();
         return false;
@@ -486,6 +493,7 @@ bool DatasetLoadWidget::loadDataset(const boost::optional<bool> loadOverlay, QUr
         path = datasetUrl;
     }
     auto resp = Network::singleton().refresh(path);
+    const auto why = Network::lastError();// before the retries below replace it
     if (!Dataset::isGoogleBrainmaps(path) && !resp.first) {
         qDebug() << "no config at" << path;
         if (path.isLocalFile()) {
@@ -504,11 +512,12 @@ bool DatasetLoadWidget::loadDataset(const boost::optional<bool> loadOverlay, QUr
 
         }
         if (!resp.first) {
+            lastLoadError = tr("Failed to read config file from %1").arg(path.toString());
             if (!silent) {
                 QMessageBox warning{QApplication::activeWindow()};
                 warning.setIcon(QMessageBox::Warning);
                 warning.setText(tr("Unable to load Dataset."));
-                warning.setInformativeText(tr("Failed to read config file from %1").arg(path.toString()));
+                warning.setInformativeText(tr("Failed to read config file from %1").arg(path.toString()) + (why.isEmpty() ? "" : "\n\n" + why));
                 warning.exec();
                 open();
             }
@@ -528,6 +537,7 @@ bool DatasetLoadWidget::loadDataset(const boost::optional<bool> loadOverlay, QUr
 }
 
 bool DatasetLoadWidget::loadDataset(QString data, const boost::optional<bool> loadOverlay, QUrl path, const bool silent) {
+    lastLoadError.clear();
     bool keepAnnotation = silent;
     if (!silent && !Annotation::singleton().isEmpty()) {
         QMessageBox question{QApplication::activeWindow()};
@@ -549,6 +559,7 @@ bool DatasetLoadWidget::loadDataset(QString data, const boost::optional<bool> lo
         if (!pair.first) {
             // was a bare return, which left the dialog sitting there looking broken
             qDebug() << "getBrainmapsToken failed";
+            lastLoadError = tr("%1 needs a Google Brainmaps access token, and this build cannot obtain one.").arg(path.toString());
             if (!silent) {
                 QMessageBox warning{QApplication::activeWindow()};
                 warning.setIcon(QMessageBox::Warning);
@@ -579,6 +590,7 @@ bool DatasetLoadWidget::loadDataset(QString data, const boost::optional<bool> lo
             data = config.second;
         } else {
             qDebug() << "download failed";
+            lastLoadError = tr("Failed to read config file from %1").arg(path.toString());
             return false;
         }
     }
@@ -595,10 +607,14 @@ bool DatasetLoadWidget::loadDataset(QString data, const boost::optional<bool> lo
                 open();
             }
             qDebug() << "Failed to load dataset" << path << e.what();
+            lastLoadError = tr("The config file at %1 could not be read: %2").arg(path.toString()).arg(e.what());
             return Dataset::list_t{};
         }
     }();
     if (layers.empty()) {
+        if (lastLoadError.isEmpty()) {
+            lastLoadError = tr("The config file at %1 lists no layers.").arg(path.toString());
+        }
         return false;
     }
     if (Dataset::isHeidelbrain(path)) {
@@ -625,6 +641,7 @@ bool DatasetLoadWidget::loadDataset(QString data, const boost::optional<bool> lo
                 open();
             }
             qDebug() << "no mags";
+            lastLoadError = tr("No magnifications could be detected at %1.").arg(path.toString());
             return false;
         }
     } else if (Dataset::isGoogleBrainmaps(path)) {
@@ -645,6 +662,9 @@ bool DatasetLoadWidget::loadDataset(QString data, const boost::optional<bool> lo
         const auto info = Network::singleton().refresh(infoUrl);
         auto volume = std::make_shared<Dataset::Precomputed>();
         QString why;
+        if (!info.first) {
+            why = tr("its info could not be read: %1").arg(Network::lastError());
+        }
         if (!info.first || !precomputedload::parseInfo(info.second, *volume, why)) {
             layer.unsupportedFormat = why.isEmpty() ? tr("its info could not be read") : why;
             continue;

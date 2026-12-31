@@ -37,6 +37,28 @@
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QSplitter>
+#include <QHeaderView>
+
+namespace {
+QVariantList columnWidths(const QHeaderView & header) {
+    QVariantList widths;
+    for (int i = 0; i < header.count(); ++i) {
+        widths << header.sectionSize(i);
+    }
+    return widths;
+}
+void restoreColumnWidths(QHeaderView & header, const QVariant & saved) {
+    const auto widths = saved.toList();
+    if (widths.size() != header.count()) {
+        return;// a column added or removed since: the defaults fit the table as it is now
+    }
+    for (int i = 0; i < widths.size(); ++i) {
+        if (const auto width = widths[i].toInt(); width > 0 && !header.isSectionHidden(i)) {
+            header.resizeSection(i, width);
+        }
+    }
+}
+}
 
 AnnotationWidget::AnnotationWidget(QWidget *parent) : DialogVisibilityNotify(ANNOTATION_WIDGET, parent) {
     setWindowIcon(QIcon(":/resources/icons/annotation.png"));
@@ -117,6 +139,20 @@ void AnnotationWidget::loadSettings() {
     skeletonTab.treeCommentFilter.setText(settings.value(SEARCH_FOR_TREE, "").toString());
     skeletonTab.nodeCommentFilter.setText(settings.value(SEARCH_FOR_NODE, "").toString());
     skeletonTab.hideEmptyTreesCheck.setChecked(settings.value(HIDE_EMPTY_TREES, true).toBool());
+    /* The window as it was left: which tab, the tables' column widths, and where the splitters
+     * sit and which way they run (double-clicking a handle turns it). Each used to start over at
+     * every launch. The Inventory keeps its own columns (ObjectInventoryView::loadSettings). */
+    const auto tab = settings.value(ANNOTATION_TAB).toString();
+    for (int i = 0; i < tabs.count(); ++i) {
+        if (tabs.tabText(i) == tab) {
+            tabs.setCurrentIndex(i);
+        }
+    }
+    restoreColumnWidths(*skeletonTab.treeView.header(), settings.value(TREE_COLUMNS));
+    restoreColumnWidths(*skeletonTab.nodeView.header(), settings.value(NODE_COLUMNS));
+    restoreColumnWidths(*segmentationTab.objectsTable.header(), settings.value(OBJECT_COLUMNS));
+    skeletonTab.splitter.restoreState(settings.value(SKELETON_SPLITTER).toByteArray());
+    segmentationTab.splitter.restoreState(settings.value(SEGMENTATION_SPLITTER).toByteArray());
     settings.endGroup();
 
     commentsTab.loadSettings();
@@ -131,6 +167,12 @@ void AnnotationWidget::saveSettings() {
     settings.setValue(SEARCH_FOR_TREE, skeletonTab.treeCommentFilter.text());
     settings.setValue(SEARCH_FOR_NODE, skeletonTab.nodeCommentFilter.text());
     settings.setValue(HIDE_EMPTY_TREES, skeletonTab.hideEmptyTreesCheck.isChecked());
+    settings.setValue(ANNOTATION_TAB, tabs.tabText(tabs.currentIndex()));
+    settings.setValue(TREE_COLUMNS, columnWidths(*skeletonTab.treeView.header()));
+    settings.setValue(NODE_COLUMNS, columnWidths(*skeletonTab.nodeView.header()));
+    settings.setValue(OBJECT_COLUMNS, columnWidths(*segmentationTab.objectsTable.header()));
+    settings.setValue(SKELETON_SPLITTER, skeletonTab.splitter.saveState());
+    settings.setValue(SEGMENTATION_SPLITTER, segmentationTab.splitter.saveState());
     settings.endGroup();
 
     commentsTab.saveSettings();

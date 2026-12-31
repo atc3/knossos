@@ -80,6 +80,7 @@ const QString VISIBLE = "visible";
 
 // Autosave
 const QString AUTOINC_FILENAME = "autoinc_filename";
+const QString KEEP_NUMBERED_COPIES = "keep_numbered_copies";
 const QString AUTO_SAVING = "auto_saving";
 const QString PLY_SAVE_AS_BIN = "ply_save_as_bin";
 const QString SAVE_ANNOTATION_TIME = "save_annotation_time";
@@ -191,6 +192,12 @@ const QString WALK_FRAMES = "walk_frames";
 const QString SEARCH_FOR_NODE = "search_for_node";
 const QString SEARCH_FOR_TREE = "search_for_tree";
 const QString HIDE_EMPTY_TREES = "hide_empty_trees";
+const QString ANNOTATION_TAB = "tab";// the Annotation window's tab in front, by its title
+const QString TREE_COLUMNS = "tree_columns";// widths, one per column
+const QString NODE_COLUMNS = "node_columns";
+const QString OBJECT_COLUMNS = "object_columns";
+const QString SKELETON_SPLITTER = "skeleton_splitter";// QSplitter::saveState: sizes and orientation
+const QString SEGMENTATION_SPLITTER = "segmentation_splitter";
 
 // Comments Highlighting
 const QString CUSTOM_COMMENT_APPEND = "append_comment";

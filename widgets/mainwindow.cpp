@@ -1809,7 +1809,9 @@ bool MainWindow::openFileDispatch(QStringList fileNames, const bool mergeAll, co
             QMessageBox fileErrorBox{QApplication::activeWindow()};
             fileErrorBox.setIcon(QMessageBox::Warning);
             fileErrorBox.setText(tr("Loading failed."));
-            auto informative = tr("One of the files could not be loaded successfully.");
+            // the reason in plain view when it is one a user can act on (offline, a moved file)
+            auto informative = dynamic_cast<const DatasetUnavailable *>(&error) != nullptr ? QString::fromStdString(error.what())
+                                                                                           : tr("One of the files could not be loaded successfully.");
             if (restored) {
                 informative += ' ' + tr("The annotation is back as it was before the merge.");
             } else if (!keptAt.isEmpty()) {
@@ -2055,7 +2057,11 @@ bool MainWindow::openAnnotationUrl(QUrl url) {
     const auto download = state->viewer->suspend([&url]{ return Network::singleton().refresh(url); });
     statusBar()->clearMessage();
     if (!download.first) {
-        return fail(tr("The download failed: %1").arg(QString::fromUtf8(download.second.left(300))));
+        /* The reason, such as the status the server answered. The body of its error page used to be
+         * all there was to go on, and was often empty, or an XML document repeating the status. */
+        const auto why = Network::lastError();
+        return fail(why.isEmpty() ? tr("The download failed: %1").arg(QString::fromUtf8(download.second.left(300)))
+                                  : tr("The download failed. %1").arg(why));
     }
     const auto & bytes = download.second;
     if (name.endsWith(".zip", Qt::CaseInsensitive) && !bytes.startsWith("PK")) {
@@ -2245,6 +2251,11 @@ bool MainWindow::reopenMergeRecovery(const QString & path, const QString & filen
 }
 
 void MainWindow::finishSave(const QString & filename) {
+    if (Annotation::singleton().autoFilenameIncrementBool && Annotation::singleton().keepNumberedCopies > 0) {
+        if (const auto removed = pruneNumberedCopies(filename, Annotation::singleton().keepNumberedCopies); !removed.isEmpty()) {
+            qDebug() << "removed older numbered copies:" << removed;
+        }
+    }
     Annotation::singleton().annotationFilename = filename;
     updateRecentFile(filename);
     updateTitlebar();

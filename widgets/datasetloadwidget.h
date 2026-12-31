@@ -181,12 +181,15 @@ class DatasetLoadWidget : public DialogVisibilityNotify {
     void datasetCellChanged(const QModelIndex &topLeft, const QModelIndex &, const QVector<int> &);
     Dataset::list_t infos;
     void updateDatasetInfo(const QUrl &url, const QString &info);
+    QString unreadableConfigText() const;
     void updateDatasetInfo(const Dataset::list_t & datas);
 protected:
     virtual void dragEnterEvent(QDragEnterEvent * e) override;
     virtual void dropEvent(QDropEvent * e) override;
 public:
     QUrl datasetUrl;//meh
+    // why the last loadDataset() returned false, for callers that load silently
+    QString lastLoadError;
 
     explicit DatasetLoadWidget(QWidget *parent = 0);
     bool loadDataset(const boost::optional<bool> loadOverlay = boost::none, QUrl path = {}, const bool silent = false);

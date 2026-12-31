@@ -106,6 +106,7 @@ public:
 
 class SegmentationView : public QWidget {
 Q_OBJECT
+    friend class AnnotationWidget;// saves and restores the splitter and the object table's columns
     QVBoxLayout layout;
     /* Folds the brush controls under the options in a narrow window, rather than holding
      * the Annotation window at the width of both side by side. */

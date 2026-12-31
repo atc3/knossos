@@ -25,14 +25,23 @@
 #include <QByteArray>
 #include <QHash>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
+
+/* An annotation's own dataset would not load. Opened anyway, on whatever dataset happens to be
+ * loaded, its nodes and painting would land in the wrong volume and the next save would write
+ * that dataset's path into it, so the open fails instead, with this as the reason. */
+struct DatasetUnavailable : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 QString annotationFileDefaultName();
 QString annotationFileDefaultPath();
@@ -76,4 +85,5 @@ void annotationWrite(AnnotationSnapshot & snapshot);
 void annotationFileSave(const QString & filename, const bool onlySelectedTrees = false, const bool saveTime = true, const bool saveDatasetPath = true);
 void nmlExport(const QString & filename);
 QString updatedFileName(QString fileName);
+QStringList pruneNumberedCopies(const QString & savedFile, int keep);
 std::vector<std::tuple<uint8_t, uint8_t, uint8_t>> loadLookupTable(const QString & path);

@@ -105,8 +105,9 @@ void merging(const QMouseEvent *event, ViewportOrtho & vp) {
  * KNOSSOS already refused this — both for the annotation-wide brush lock and for a running
  * interpolation chain — but silently, so the brush simply did nothing and there was no way
  * to tell why. Offering the switch turns it into one click rather than an error. The
- * dialog is shown once per drag; a stroke is dozens of stamps. */
-bool magBlocksPainting(ViewportOrtho & vp) {
+ * dialog is shown once per drag; a stroke is dozens of stamps. A fill is one gesture, so
+ * it asks every time. */
+bool magBlocksPainting(ViewportOrtho & vp, const bool fill) {
     const auto currentMag = Dataset::datasets[Segmentation::singleton().layerId].magIndex;
     auto & si = ShapeInterpolation::singleton();
     std::optional<std::size_t> wanted;
@@ -121,13 +122,14 @@ bool magBlocksPainting(ViewportOrtho & vp) {
     if (!wanted) {
         return false;
     }
-    if (!vp.magWarningShownThisStroke) {
-        vp.magWarningShownThisStroke = true;
+    if (fill || !vp.magWarningShownThisStroke) {
+        vp.magWarningShownThisStroke = vp.magWarningShownThisStroke || !fill;
         state->viewer->mainWindow.warnShapeInterpolation(reason);
         QMessageBox prompt{QApplication::activeWindow()};
         prompt.setIcon(QMessageBox::Warning);
         prompt.setText(reason);
-        prompt.setInformativeText(QObject::tr("You are viewing magnification %1, so nothing was painted.")
+        prompt.setInformativeText((fill ? QObject::tr("You are viewing magnification %1, so nothing was filled.")
+                                        : QObject::tr("You are viewing magnification %1, so nothing was painted."))
                                       .arg(magFromIndex(currentMag)));
         auto * confirm = prompt.addButton(QObject::tr("Switch to mag %1").arg(magFromIndex(*wanted)), QMessageBox::AcceptRole);
         prompt.addButton(QObject::tr("Stay here"), QMessageBox::RejectRole);
@@ -140,7 +142,7 @@ bool magBlocksPainting(ViewportOrtho & vp) {
 }
 
 void segmentation_brush_work(const QMouseEvent *event, ViewportOrtho & vp) {
-    if (magBlocksPainting(vp)) {
+    if (magBlocksPainting(vp, false)) {
         return;
     }
     const Coordinate coord = getCoordinateFromOrthogonalClick(event->pos(), vp);
@@ -252,12 +254,17 @@ void segmentation_brush_work(const QMouseEvent *event, ViewportOrtho & vp) {
  * dropped. This one stops at the edge of the loaded blocks and says so. */
 void segmentation_flood_fill(const Coordinate & coord, ViewportOrtho & vp, const bool threeDimensional) {
     auto & seg = Segmentation::singleton();
-    if (Annotation::singleton().magLock && Dataset::datasets[seg.layerId].magIndex != Annotation::singleton().magLock.value()) {
-        return;
-    }
     if (vp.viewportType != VIEWPORT_XY && vp.viewportType != VIEWPORT_XZ && vp.viewportType != VIEWPORT_ZY) {
         // a 2D fill needs an axis-aligned plane to stay in; the arbitrary viewport has none
         state->viewer->mainWindow.statusBar()->showMessage(QObject::tr("Fill: use one of the xy/xz/zy viewports."), 5000);
+        return;
+    }
+    /* The same check as the brush's, with its explanation and offer to switch. A fill used to
+     * return here without a word when painting was locked to another magnification, so G and
+     * middle click simply did nothing. It also never checked a running interpolation chain's
+     * magnification, so a fill at another one went ahead and was then read into the chain's
+     * key slices. */
+    if (magBlocksPainting(vp, true)) {
         return;
     }
     /* Filling with the background id is an erase: the connected region the seed lands in
@@ -971,8 +978,8 @@ void ViewportBase::handleKeyPress(const QKeyEvent *event) {
         /* Backspace, the Mac's delete key, erases the selected object after asking: the
          * inventory's Erase button without going to its row. Delete (fn+⌫ on a Mac) stays
          * node deletion, above. Not in shape interpolation, where Backspace removes a key
-         * slice in the viewport across the chain (handleShapeInterpolationKey()) and erasing
-         * the object being painted from either of the others would be a nasty surprise.
+         * slice of the chain (handleShapeInterpolationKey()), and erasing the object being
+         * painted would be a nasty surprise.
          * Ctrl/Cmd+Backspace is the shortcut for the inventory's current row. */
         const auto meta = event->modifiers().testFlag(Qt::MetaModifier);
         if (!event->isAutoRepeat() && !ctrl && !alt && !meta
@@ -1001,11 +1008,31 @@ void ViewportBase::handleKeyPress(const QKeyEvent *event) {
 
 /* While a shape-interpolation chain is running, the arrow keys jump between painted key
  * slices instead of panning in-plane, matching Paintera's bindings. D/F/E/R and the mouse
- * wheel keep stepping through slices freely, so nothing is actually lost. */
+ * wheel keep stepping through slices freely, so nothing is actually lost.
+ *
+ * In every slice viewport, not only the chain's own: the keys act on the chain, along its
+ * axis, wherever the pointer happens to be. They used to work only over the viewport the
+ * chain was started in, so with the pointer over a cross-section Esc did not end it,
+ * Backspace did not remove the key slice, and ← / → panned that view instead.
+ *
+ * Held, a key acts once. Only the first press used to come here, and the repeats went on to
+ * the ordinary arrow handling, so holding → jumped one key slice and then panned sideways. */
 bool ViewportOrtho::handleShapeInterpolationKey(const QKeyEvent *event) {
     auto & si = ShapeInterpolation::singleton();
-    if (!si.active() || static_cast<int>(viewportType) != si.normalAxisViewport()) {
+    if (!si.active()) {
         return false;
+    }
+    const auto key = event->key();
+    if (key != Qt::Key_Left && key != Qt::Key_Right && key != Qt::Key_Delete && key != Qt::Key_Backspace && key != Qt::Key_Escape) {
+        return false;
+    }
+    // Ctrl/Cmd/Alt combinations keep their own meaning, such as Cmd+fn+delete deleting a tree; Shift
+    // is part of the chain's keys, and macOS gives the arrow keys the keypad modifier
+    if (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) {
+        return false;
+    }
+    if (event->isAutoRepeat()) {
+        return true;
     }
     const auto shift = event->modifiers().testFlag(Qt::ShiftModifier);
     const auto depth = axisGet(state->viewerState->currentPosition, si.normalAxis());
@@ -1061,7 +1088,7 @@ bool ViewportOrtho::handleShapeInterpolationKey(const QKeyEvent *event) {
 
 void ViewportOrtho::handleKeyPress(const QKeyEvent *event) {
     if (Annotation::singleton().annotationMode.testFlag(AnnotationMode::Mode_ShapeInterpolation)
-            && !event->isAutoRepeat() && handleShapeInterpolationKey(event)) {
+            && handleShapeInterpolationKey(event)) {
         return;
     }
     //events
