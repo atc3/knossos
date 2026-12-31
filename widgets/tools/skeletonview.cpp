@@ -1163,9 +1163,13 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
     });
 
     treeContextMenu.setDefaultAction(treeContextMenu.actions().front());
+    /* Double-click goes to the row clicked. It used to trigger the menu's default action, which
+     * goes to the first selected tree and does nothing while disabled, as it stayed after the
+     * menu had been opened on several trees. */
     QObject::connect(&treeView, &QAbstractItemView::doubleClicked, [this](const QModelIndex & index){
-        if (index.column() == 0) {
-            treeContextMenu.defaultAction()->trigger();
+        const auto row = treeSortAndCommentFilterProxy.mapToSource(index).row();
+        if (index.column() == 0 && row >= 0 && static_cast<std::size_t>(row) < treeModel.cache.size()) {
+            goToTree(&treeModel.cache[row].get());
         }
     });
     // Enter in the tree table presses Go to (eventFilter). The window is a dialog, so making Go to its
@@ -1176,9 +1180,10 @@ SkeletonView::SkeletonView(QWidget * const parent) : QWidget{parent}
         goToButton.setDefault(now == &treeView);
     });
     nodeContextMenu.setDefaultAction(nodeContextMenu.actions().front());
-    QObject::connect(&nodeView, &QAbstractItemView::doubleClicked, [this](const QModelIndex & index){
-        if (index.column() == 0) {
-            nodeContextMenu.defaultAction()->trigger();
+    QObject::connect(&nodeView, &QAbstractItemView::doubleClicked, [this](const QModelIndex & index){// the row clicked, as for trees
+        const auto row = nodeSortAndCommentFilterProxy.mapToSource(index).row();
+        if (index.column() == 0 && row >= 0 && static_cast<std::size_t>(row) < nodeModel.cache.size()) {
+            Skeletonizer::singleton().jumpToNode(nodeModel.cache[row].get());
         }
     });
 }
