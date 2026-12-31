@@ -2009,7 +2009,11 @@ bool MainWindow::openAnnotationUrl(QUrl url) {
     const auto download = state->viewer->suspend([&url]{ return Network::singleton().refresh(url); });
     statusBar()->clearMessage();
     if (!download.first) {
-        return fail(tr("The download failed: %1").arg(QString::fromUtf8(download.second.left(300))));
+        /* The reason, such as the status the server answered. The body of its error page used to be
+         * all there was to go on, and was often empty, or an XML document repeating the status. */
+        const auto why = Network::lastError();
+        return fail(why.isEmpty() ? tr("The download failed: %1").arg(QString::fromUtf8(download.second.left(300)))
+                                  : tr("The download failed. %1").arg(why));
     }
     const auto & bytes = download.second;
     if (name.endsWith(".zip", Qt::CaseInsensitive) && !bytes.startsWith("PK")) {

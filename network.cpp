@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -244,6 +245,57 @@ std::pair<int, int> Network::checkOnlineMags(const QUrl& url) {
     return {lowestAvailableMag, highestAvailableMag};
 }
 
+namespace {
+// per thread: the loader thread downloads through blockDownloadExtractData() too
+thread_local QString lastNetworkError;
+} // namespace
+
+QString Network::lastError() {
+    return lastNetworkError;
+}
+
+/* A failed download used to be reported as only that: "Failed to read config file from …",
+ * or a blank info panel in Choose Dataset. Whether the address was wrong, the data was not
+ * public, the server was down or the computer was offline could only be read from the
+ * terminal, so every one of those looked the same. */
+QString describeReplyError(const QNetworkReply& reply) {
+    const auto status = reply.attribute(QNetworkRequest::HttpStatusCodeAttribute);
+    if (status.isValid() && status.toInt() >= 400) {
+        const auto code = status.toInt();
+        auto phrase = reply.attribute(QNetworkRequest::HttpReasonPhraseAttribute).toString().trimmed();
+        if (phrase.isEmpty()) { // HTTP/2 sends none
+            static const std::map<int, const char*> phrases{
+                {400, "Bad Request"},     {401, "Unauthorized"},          {403, "Forbidden"},
+                {404, "Not Found"},       {408, "Request Timeout"},       {410, "Gone"},
+                {429, "Too Many Requests"}, {500, "Internal Server Error"}, {502, "Bad Gateway"},
+                {503, "Service Unavailable"}, {504, "Gateway Timeout"}};
+            const auto it = phrases.find(code);
+            phrase = it != std::end(phrases) ? it->second : "";
+        }
+        auto text = QObject::tr("The server answered %1 %2.").arg(code).arg(phrase).replace(" .", ".");
+        if (code == 401 || code == 403) {
+            text += " " + QObject::tr("It needs a login, or the data is not public.");
+        } else if (code == 404 || code == 410) {
+            text += " " + QObject::tr("There is nothing at that address.");
+        } else if (code == 429 || code >= 500) {
+            text += " " + QObject::tr("The server is busy or having trouble; try again later.");
+        }
+        return text;
+    }
+    if (reply.error() == QNetworkReply::OperationCanceledError) {
+        return QObject::tr("The download was cancelled or timed out.");
+    }
+    auto text = reply.errorString(); // “Host … not found”, “Connection refused”, “Error opening …: No such file or directory”
+    if (!text.endsWith('.')) {
+        text += '.';
+    }
+    if (reply.error() == QNetworkReply::HostNotFoundError || reply.error() == QNetworkReply::TemporaryNetworkFailureError
+            || reply.error() == QNetworkReply::NetworkSessionFailedError) {
+        text += " " + QObject::tr("Check the internet connection.");
+    }
+    return text;
+}
+
 QPair<bool, QByteArray> blockDownloadExtractData(QNetworkReply& reply,
                                                  QNetworkAccessManager* manager) {
     QEventLoop pause;
@@ -307,9 +359,11 @@ QPair<bool, QByteArray> blockDownloadExtractData(QNetworkReply& reply,
     }
     emit Network::singleton().finishedNetworkRequest();
 
+    lastNetworkError.clear();
     if (lastDataReply->error() != QNetworkReply::NoError) {
         qDebug() << lastDataReply->attribute(QNetworkRequest::HttpStatusCodeAttribute)
                  << lastDataReply->error() << lastDataReply->errorString();
+        lastNetworkError = describeReplyError(*lastDataReply);
     }
     lastDataReply->deleteLater();
     return {lastDataReply->error() == QNetworkReply::NoError, lastDataReply->readAll()};
