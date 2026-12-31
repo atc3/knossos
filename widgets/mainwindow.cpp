@@ -1271,9 +1271,10 @@ void MainWindow::createMenus() {
         QMessageBox prompt{this};
         prompt.setIcon(QMessageBox::Question);
         prompt.setText(tr("Erase the %n painted key slice(s) of this chain?", "", static_cast<int>(si.sliceCount())));
-        prompt.setInformativeText(tr("This cannot be undone — KNOSSOS keeps no undo history for segmentation."));
+        // it is one step in History (writeAll opens an UndoScope), which brings the chain back too
+        prompt.setInformativeText(tr("Undo (%1) brings them back.").arg(QKeySequence(QKeySequence::Undo).toString(QKeySequence::NativeText)));
         auto * confirm = prompt.addButton(tr("Erase"), QMessageBox::AcceptRole);
-        prompt.addButton(tr("Cancel"), QMessageBox::RejectRole);
+        prompt.setDefaultButton(prompt.addButton(tr("Cancel"), QMessageBox::RejectRole));
         prompt.exec();
         if (prompt.clickedButton() == confirm) {
             const auto result = state->viewer->suspend([this]{ return ShapeInterpolation::singleton().eraseSlices(this); });
