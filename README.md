@@ -19,6 +19,7 @@ A new **Segmentation Shape Interpolation** mode, natively and on the scale of wh
 - The axis follows the viewport you start in; the other two viewports show a cross-section through the chain.
 - Adopt an existing label as a key slice by clicking it (left replaces, right adds a piece), with the whole outline picked up across blocks, not just what is on screen. Paint or erase on an interpolated slice to correct only the part you touch.
 - **← / →** jump between key slices, **Delete** removes one, **Ctrl+Shift+C / V** copies a slice's outline onto another, **Esc** ends the chain, **S** toggles with paint mode.
+- **Action ▸ Discard Painted Slices** erases what the chain painted, as one undo step. Its prompt now says ⌘Z brings the slices back, and Cancel is the default, so Return keeps them. Before, it said the erase could not be undone, though it could, and had no default button.
 - Slice alignment, so a structure drifting sideways does not pinch: by best overlap (the translation that lines the two outlines up most, which follows an irregular shape where a branch would pull its centroid off), on centroids, or none — Action ▸ Align Slices.
 - Writes only the blocks the shape reaches, and works above magnification 1.
 - **Return** accepts the interpolated shape while a viewport has the focus. In a text field, a spin box or a table it now goes to that widget: before, the accept shortcut used up the key, so Return did nothing in the coordinate boxes, the paint-id field, the inventory's id boxes or a cell being edited.
