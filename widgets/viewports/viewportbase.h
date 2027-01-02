@@ -186,8 +186,6 @@ protected:
     virtual void zoom(const float zoomStep) = 0;
     virtual float zoomStep() const = 0;
     void applyZoom(const QWheelEvent *event, float direction = 1.0f);
-    // A trackpad pinch: `magnification` above 1 spreads the fingers, i.e. zooms in.
-    virtual void pinchZoom(const QPointF & pos, float magnification) = 0;
     // rendering
     virtual void initializeGL() override;
     virtual void hideVP();
@@ -220,7 +218,6 @@ protected:
     virtual void keyPressEvent(QKeyEvent *event) override;
     virtual void keyReleaseEvent(QKeyEvent *event) override;
     virtual void wheelEvent(QWheelEvent *event) override { handleWheelEvent(event); }
-    virtual bool event(QEvent *event) override;
 
     float zoomSpeed{0.25f};
     QPoint mouseDown;

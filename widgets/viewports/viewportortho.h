@@ -49,7 +49,6 @@ class ViewportOrtho : public ViewportBase {
     floatCoordinate handleMovement(const QPoint & pos);
     virtual void zoom(const float zoomStep) override;
     virtual float zoomStep() const override { return 0.75; }
-    virtual void pinchZoom(const QPointF &, const float magnification) override { zoom(1 / magnification); }
 
     void renderViewportFast();
     void renderViewportFast(const struct Dataset & dset, class TextureLayer & layer);
