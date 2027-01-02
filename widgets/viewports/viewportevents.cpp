@@ -48,7 +48,6 @@
 
 #include <QApplication>
 #include <QMessageBox>
-#include <QNativeGestureEvent>
 #include <QStatusBar>
 
 #include <optional>
@@ -850,28 +849,6 @@ void ViewportOrtho::handleMouseReleaseMiddle(const QMouseEvent *event) {
     ViewportBase::handleMouseReleaseMiddle(event);
 }
 
-bool ViewportBase::event(QEvent *event) {
-    if (event->type() == QEvent::NativeGesture) {
-        const auto & gesture = static_cast<const QNativeGestureEvent &>(*event);
-        if (gesture.gestureType() == Qt::ZoomNativeGesture) {
-            // value() is the change since the previous event of the pinch: 0.02 means 2 % larger
-            pinchZoom(mapFromGlobal(gesture.globalPosition()), std::clamp(1 + gesture.value(), 0.5, 2.0));
-            state->viewer->run();
-            event->accept();
-            return true;
-        }
-    }
-    return QOpenGLWidget::event(event);
-}
-
-namespace {
-// The coasting a trackpad adds after the fingers lift. Zooming may coast; stepping through
-// slices and resizing the brush or a node must stop where the fingers stopped.
-bool isMomentum(const QWheelEvent & event) {
-    return event.phase() == Qt::ScrollMomentum;
-}
-}
-
 void ViewportBase::handleWheelEvent(const QWheelEvent *event) {
     if (QApplication::activeWindow() != nullptr) {//only if active widget belongs to application
         activateWindow();//steal keyboard focus
@@ -879,9 +856,7 @@ void ViewportBase::handleWheelEvent(const QWheelEvent *event) {
     setFocus();//get keyboard focus for this widget for viewport specific shortcuts
     // on mac scrolling is rotated with shift
     const auto scroll = std::abs(event->angleDelta().y()) > std::abs(event->angleDelta().x()) ? event->angleDelta().y() : event->angleDelta().x();
-    if (isMomentum(*event)) {
-        // the radius stops where the fingers stopped; see isMomentum()
-    } else if (Annotation::singleton().annotationMode.testFlag(AnnotationMode::NodeEditing)
+    if (Annotation::singleton().annotationMode.testFlag(AnnotationMode::NodeEditing)
             && event->modifiers().testFlag(Qt::ShiftModifier)
             && state->skeletonState->activeNode != nullptr)
     {//change node radius
@@ -900,31 +875,19 @@ void ViewportBase::applyZoom(const QWheelEvent *event, float direction) {
     zoom(std::pow(2, event->angleDelta().y() / 8. / 15. * zoomSpeed * direction));
 }
 
-void Viewport3D::zoomAround(const QPointF & pos, const float step) {
-    const QPointF mouseRel{pos - 0.5 * QPointF(width(), height())};
-    const auto oldZoom = zoomFactor;
-    zoom(step);
-    const auto oldFactor = state->skeletonState->volBoundary() / oldZoom;
-    const auto newFactor = state->skeletonState->volBoundary() / zoomFactor;
-    translateX += mouseRel.x() * (oldFactor - newFactor) / width();
-    translateY += mouseRel.y() * (oldFactor - newFactor) / height();
-}
-
-void Viewport3D::pinchZoom(const QPointF & pos, const float magnification) {
-    if (Segmentation::singleton().volume_render_toggle) {
-        Segmentation::singleton().volume_mouse_zoom *= magnification;
-    } else {
-        zoomAround(pos, magnification);
-    }
-}
-
 void Viewport3D::handleWheelEvent(const QWheelEvent *event) {
     if (event->modifiers() == Qt::NoModifier) {
         if(Segmentation::singleton().volume_render_toggle) {
             auto& seg = Segmentation::singleton();
             seg.volume_mouse_zoom *= 1 + 0.1 * event->angleDelta().y() / 120.;
         } else {
-            zoomAround(event->position(), std::pow(2, event->angleDelta().y() / 8. / 15. * zoomSpeed));
+            const QPointF mouseRel{event->position() - 0.5 * QPointF(width(), height())};
+            const auto oldZoom = zoomFactor;
+            applyZoom(event);
+            const auto oldFactor = state->skeletonState->volBoundary() / oldZoom;
+            const auto newFactor = state->skeletonState->volBoundary() / zoomFactor;
+            translateX += mouseRel.x() * (oldFactor - newFactor) / width();
+            translateY += mouseRel.y() * (oldFactor - newFactor) / height();
         }
     }
     ViewportBase::handleWheelEvent(event);
@@ -933,7 +896,7 @@ void Viewport3D::handleWheelEvent(const QWheelEvent *event) {
 void ViewportOrtho::handleWheelEvent(const QWheelEvent *event) {
     if (event->modifiers() == Qt::CTRL) { // Orthogonal VP or outside VP
         applyZoom(event, -1.0f);
-    } else if (event->modifiers() == Qt::NoModifier && !isMomentum(*event)) {
+    } else if (event->modifiers() == Qt::NoModifier) {
         const auto scroll = state->viewerState->dropFrames * event->angleDelta().y() / 120.;
         state->viewer->userMove(Dataset::current().scaleFactor.componentMul(n) * -1 * scroll, USERMOVE_DRILL, n);
     }
